@@ -36,12 +36,16 @@ public partial class PendingChangesBar : UserControl
     private bool _exitAnimating;
     private bool _popupClosing;
     private bool _deferredExitForHoverHold;
+    private bool _wantSpin;
     private bool _spinning;
+    private bool _seen;
+    private int _lastCount;
     private double _lockedPopupHeight;
     private Window? _popupOwner;
 
-    /// <summary>Поколения анимации ухода: отменённые анимации игнорируют устаревшие Completed.</summary>
+    /// <summary>Поколения анимации ухода и Popover: отменённые анимации игнорируют устаревшие Completed.</summary>
     private int _exitAnimGen;
+    private int _popupAnimGen;
 
     public PendingChangesBar()
     {
@@ -49,6 +53,12 @@ public partial class PendingChangesBar : UserControl
 
         _hoverCloseTimer = new DispatcherTimer { Interval = HoverHoldCloseDelay };
         _hoverCloseTimer.Tick += OnHoverCloseTick;
+
+        OnScreen.Watch(this, seen =>
+        {
+            _seen = seen;
+            SyncSpin();
+        });
 
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
@@ -76,9 +86,14 @@ public partial class PendingChangesBar : UserControl
     /// <summary>Переключает развёрнутый и свёрнутый (66 px) вид боковой панели.</summary>
     public void SetCompact(bool compact)
     {
+        bool changed = _compact != compact;
         _compact = compact;
         ExpandedPanel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         CollapsedPanel.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+
+        // Если сейчас идёт вращение спиннера, переносим часы на видимую иконку.
+        if (changed && _wantSpin)
+            SyncSpin(forceRebind: true);
 
         // Пересчитываем позицию открытого Popover, чтобы он оставался справа от меню.
         if (ChangesPopup.IsOpen)
@@ -163,11 +178,14 @@ public partial class PendingChangesBar : UserControl
             EnterHoverHold();
         }
 
+        bool badgeWasVisible = ExpandedBadge.Visibility == Visibility.Visible;
         string badgeText = count > 99 ? "99+" : count.ToString(System.Globalization.CultureInfo.InvariantCulture);
         ExpandedCountText.Text = badgeText;
         ExpandedStatusButton.ToolTip = $"Изменения, ожидающие перезапуск движка ({count})";
         CollapsedCountText.Text = badgeText;
         CollapsedListButton.ToolTip = $"Изменения, ожидающие перезапуск движка ({count})";
+        bool countBumped = badgeWasVisible && count > _lastCount && count > 0;
+        _lastCount = count;
 
         if (!_hoverHoldActive)
         {
@@ -194,6 +212,9 @@ public partial class PendingChangesBar : UserControl
         CollapsedBadge.Visibility = badgeVisibility;
         ExpandedBadge.Opacity = badgeOpacity;
         CollapsedBadge.Opacity = badgeOpacity;
+
+        if (countBumped && badgeVisibility == Visibility.Visible && Motion.Enabled && IsLoaded)
+            PopBadge();
 
         CancelAllButton.Visibility = !_hoverHoldActive && count > 0 ? Visibility.Visible : Visibility.Collapsed;
         CancelAllButton.IsEnabled = !restarting;
@@ -298,14 +319,39 @@ public partial class PendingChangesBar : UserControl
         }
     }
 
-    /// <summary>Полоса въезжает слева: съезжает по X и проявляется.</summary>
+    /// <summary>Короткий отклик счётчика, когда добавляется ещё одна неприменённая правка.</summary>
+    private void PopBadge()
+    {
+        var scale = _compact ? CollapsedBadgeScale : ExpandedBadgeScale;
+        var pop = new DoubleAnimation(1.18, 1.0, new Duration(TimeSpan.FromMilliseconds(160)))
+        {
+            EasingFunction = Motion.EaseOut,
+            FillBehavior = FillBehavior.Stop,
+        };
+        pop.Freeze();
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, pop);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, pop);
+    }
+
+    /// <summary>Полоса въезжает слева: съезжает по X и проявляется, освобождая часы по завершении.</summary>
     private void BeginEnterAnimation()
     {
         double offset = _compact ? 66.0 : 236.0;
-        var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
+        BarSlide.X = 0;
+        BarVisualRoot.Opacity = 1;
 
-        var slide = new DoubleAnimation(-offset, 0, EnterDuration) { EasingFunction = easeOut };
-        var fade = new DoubleAnimation(0, 1, new Duration(TimeSpan.FromMilliseconds(220))) { EasingFunction = easeOut };
+        var slide = new DoubleAnimation(-offset, 0, EnterDuration)
+        {
+            EasingFunction = Motion.EaseOut,
+            FillBehavior = FillBehavior.Stop,
+        };
+        var fade = new DoubleAnimation(0, 1, new Duration(TimeSpan.FromMilliseconds(220)))
+        {
+            EasingFunction = Motion.EaseOut,
+            FillBehavior = FillBehavior.Stop,
+        };
+        slide.Freeze();
+        fade.Freeze();
 
         BarSlide.BeginAnimation(TranslateTransform.XProperty, slide);
         BarVisualRoot.BeginAnimation(OpacityProperty, fade);
@@ -333,18 +379,18 @@ public partial class PendingChangesBar : UserControl
         BarVisibilityChanged?.Invoke(false);
 
         double offset = _compact ? 66.0 : 236.0;
-        var easeIn = new CubicEase { EasingMode = EasingMode.EaseIn };
 
         var slide = new DoubleAnimation(0, -offset, ExitDuration)
         {
-            EasingFunction = easeIn,
+            EasingFunction = Motion.EaseIn,
             BeginTime = beginDelay ?? TimeSpan.Zero,
         };
         var fade = new DoubleAnimation(1, 0, new Duration(TimeSpan.FromMilliseconds(240)))
         {
-            EasingFunction = easeIn,
+            EasingFunction = Motion.EaseIn,
             BeginTime = beginDelay ?? TimeSpan.Zero,
         };
+        fade.Freeze();
 
         slide.Completed += (_, _) =>
         {
@@ -380,49 +426,76 @@ public partial class PendingChangesBar : UserControl
 
     private void StartSpin()
     {
-        if (_spinning || !Motion.Enabled)
-            return;
-
-        _spinning = true;
-        var expandedAnim = new DoubleAnimation(0, 360, new Duration(TimeSpan.FromMilliseconds(900)))
-        {
-            RepeatBehavior = RepeatBehavior.Forever,
-        };
-        var collapsedAnim = new DoubleAnimation(0, 360, new Duration(TimeSpan.FromMilliseconds(900)))
-        {
-            RepeatBehavior = RepeatBehavior.Forever,
-        };
-        ExpandedSpin.BeginAnimation(RotateTransform.AngleProperty, expandedAnim);
-        CollapsedSpin.BeginAnimation(RotateTransform.AngleProperty, collapsedAnim);
+        _wantSpin = true;
+        SyncSpin();
     }
 
     private void StopSpin()
     {
-        if (!_spinning)
+        _wantSpin = false;
+        SyncSpin();
+    }
+
+    /// <summary>
+    /// Вращает только видимую иконку перезапуска и только пока окно на экране:
+    /// вторая скрытая копия и свёрнутое окно не гоняют бесконечные часы WPF впустую.
+    /// </summary>
+    private void SyncSpin(bool forceRebind = false)
+    {
+        bool shouldSpin = _wantSpin && _seen && Motion.Enabled;
+
+        if (!shouldSpin)
+        {
+            if (!_spinning)
+                return;
+
+            _spinning = false;
+            ExpandedSpin.BeginAnimation(RotateTransform.AngleProperty, null);
+            ExpandedSpin.Angle = 0;
+            CollapsedSpin.BeginAnimation(RotateTransform.AngleProperty, null);
+            CollapsedSpin.Angle = 0;
+            return;
+        }
+
+        if (_spinning && !forceRebind)
             return;
 
-        _spinning = false;
-        ExpandedSpin.BeginAnimation(RotateTransform.AngleProperty, null);
-        ExpandedSpin.Angle = 0;
-        CollapsedSpin.BeginAnimation(RotateTransform.AngleProperty, null);
-        CollapsedSpin.Angle = 0;
+        _spinning = true;
+        var active = _compact ? CollapsedSpin : ExpandedSpin;
+        var inactive = _compact ? ExpandedSpin : CollapsedSpin;
+
+        inactive.BeginAnimation(RotateTransform.AngleProperty, null);
+        inactive.Angle = 0;
+
+        var spinAnim = new DoubleAnimation(0, 360, new Duration(TimeSpan.FromMilliseconds(900)))
+        {
+            RepeatBehavior = RepeatBehavior.Forever,
+        };
+        spinAnim.Freeze();
+        active.BeginAnimation(RotateTransform.AngleProperty, spinAnim);
     }
 
     private void OnTogglePopover(object sender, RoutedEventArgs e)
     {
-        if (ChangesPopup.IsOpen)
+        // Если Popover открыт и не в процессе закрытия — закрываем; если нажали повторно
+        // во время короткой анимации закрытия — перебиваем закрытие и плавно открываем обратно.
+        if (ChangesPopup.IsOpen && !_popupClosing)
         {
             ClosePopoverAnimated(pushOutBar: _deferredExitForHoverHold || _service.Phase == PendingWidgetPhase.Exiting);
             return;
         }
 
+        _popupAnimGen++;
         _popupClosing = false;
         _hoverHoldActive = false;
         _hoverCloseTimer.Stop();
         ResetPopupTransforms();
         SyncFromService();
         if (_service.Phase != PendingWidgetPhase.Dirty)
+        {
+            ChangesPopup.IsOpen = false;
             return;
+        }
 
         AttachPopupOwner();
         ChangesPopup.IsOpen = true;
@@ -430,14 +503,9 @@ public partial class PendingChangesBar : UserControl
         if (!Motion.Enabled || !IsLoaded)
             return;
 
-        // Popover выезжает из кнопки списка: сдвиг по X плюс мягкое проявление.
-        var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
-
-        var slide = new DoubleAnimation(-20, 0, PopupOpenDuration) { EasingFunction = easeOut };
-        var fade = new DoubleAnimation(0, 1, new Duration(TimeSpan.FromMilliseconds(180))) { EasingFunction = easeOut };
-
-        PopupSlide.BeginAnimation(TranslateTransform.XProperty, slide);
-        PopupSurface.BeginAnimation(OpacityProperty, fade);
+        // Popover выезжает из кнопки списка: сдвиг по X плюс мягкое проявление,
+        // без удержания часов после завершения (FillBehavior.Stop).
+        Motion.PopupOpen(PopupSurface, PopupSlide, fromX: -18, fromY: 0, ms: (int)PopupOpenDuration.TimeSpan.TotalMilliseconds);
     }
 
     /// <summary>
@@ -455,6 +523,8 @@ public partial class PendingChangesBar : UserControl
 
         if (!Motion.Enabled || !IsLoaded)
         {
+            _popupAnimGen++;
+            _popupClosing = false;
             _hoverHoldActive = false;
             PopupCard.MinHeight = 0;
             _lockedPopupHeight = 0;
@@ -470,17 +540,20 @@ public partial class PendingChangesBar : UserControl
         if (_popupClosing)
             return;
 
+        int gen = ++_popupAnimGen;
         _popupClosing = true;
         _hoverCloseTimer.Stop();
 
-        var easeIn = new CubicEase { EasingMode = EasingMode.EaseIn };
-
-        var slide = new DoubleAnimation(0, -20, PopupCloseDuration) { EasingFunction = easeIn };
-        var fade = new DoubleAnimation(1, 0, new Duration(TimeSpan.FromMilliseconds(160))) { EasingFunction = easeIn };
+        var slide = new DoubleAnimation(PopupSlide.X, -18, PopupCloseDuration) { EasingFunction = Motion.EaseIn };
+        var fade = new DoubleAnimation(PopupSurface.Opacity, 0, new Duration(TimeSpan.FromMilliseconds(160)))
+        {
+            EasingFunction = Motion.EaseIn,
+        };
+        fade.Freeze();
 
         slide.Completed += (_, _) =>
         {
-            if (!_popupClosing)
+            if (!_popupClosing || _popupAnimGen != gen)
                 return;
 
             _popupClosing = false;
@@ -602,6 +675,7 @@ public partial class PendingChangesBar : UserControl
     private void OnPopupClosed(object? sender, EventArgs e)
     {
         DetachPopupOwner();
+        _popupAnimGen++;
         _popupClosing = false;
         _hoverCloseTimer.Stop();
         _hoverHoldActive = false;

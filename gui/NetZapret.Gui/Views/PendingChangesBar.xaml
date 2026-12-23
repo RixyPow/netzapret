@@ -192,7 +192,11 @@
                                 CornerRadius="8"
                                 Padding="4,0"
                                 Background="{DynamicResource AccentFill}"
-                                IsHitTestVisible="False">
+                                IsHitTestVisible="False"
+                                RenderTransformOrigin="0.5,0.5">
+                            <Border.RenderTransform>
+                                <ScaleTransform x:Name="ExpandedBadgeScale" ScaleX="1" ScaleY="1" />
+                            </Border.RenderTransform>
                             <TextBlock x:Name="ExpandedCountText"
                                        Text="0"
                                        FontSize="10"
@@ -258,7 +262,11 @@
                                 CornerRadius="8"
                                 Padding="4,0"
                                 Background="{DynamicResource AccentFill}"
-                                IsHitTestVisible="False">
+                                IsHitTestVisible="False"
+                                RenderTransformOrigin="0.5,0.5">
+                            <Border.RenderTransform>
+                                <ScaleTransform x:Name="CollapsedBadgeScale" ScaleX="1" ScaleY="1" />
+                            </Border.RenderTransform>
                             <TextBlock x:Name="CollapsedCountText"
                                        Text="0"
                                        FontSize="10"

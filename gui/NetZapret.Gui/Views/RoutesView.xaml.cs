@@ -676,8 +676,11 @@ public partial class RoutesView : UserControl, IConfigRefreshable
             }
             else
             {
-                // Прерываем и подгрузку значков, и порционную достройку карточек на скрытой вкладке.
+                // Прерываем и подгрузку значков, и порционную достройку карточек,
+                // и таймер/маркер перетаскивания на скрытой вкладке.
                 _searchDebounce.Stop();
+                StopHover();
+                ClearMark();
                 _fill++;
                 CancelSafely(Interlocked.Exchange(ref _icons, null));
             }

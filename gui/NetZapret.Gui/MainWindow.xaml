@@ -354,6 +354,9 @@
         <Grid x:Name="PaletteLayer" Grid.ColumnSpan="2" Visibility="Collapsed" Background="Transparent"
               MouseLeftButtonDown="OnPaletteBackdrop">
             <Grid x:Name="PaletteBox" HorizontalAlignment="Left" VerticalAlignment="Top" Width="560">
+                <Grid.RenderTransform>
+                    <TranslateTransform x:Name="PaletteSlide" Y="0" />
+                </Grid.RenderTransform>
                 <!--
                     Тень — отдельным пустым слоем: DropShadowEffect на карточке
                     с текстом снял бы с текста ClearType (как у Card, 27.10).

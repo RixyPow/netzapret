@@ -169,6 +169,9 @@ public partial class RoutesView
         {
             shared._reading++;
             shared._fill++;
+            shared._searchDebounce.Stop();
+            shared.StopHover();
+            shared.ClearMark();
             CancelSafely(Interlocked.Exchange(ref shared._icons, null));
 
             if (shared.Parent is System.Windows.Controls.ContentControl host)

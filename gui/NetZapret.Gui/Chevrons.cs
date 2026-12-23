@@ -1,4 +1,6 @@
+using System.Windows;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 
 namespace NetZapret.Gui;
@@ -30,25 +32,54 @@ internal static class Chevrons
     /// <summary>Угол для свёрнутого.</summary>
     public const double Shut = 0;
 
+    private static readonly Duration TurnDuration = new(TimeSpan.FromMilliseconds(170));
+
     /// <summary>Какой угол положен состоянию.</summary>
     public static double Angle(bool open) => open ? Open : Shut;
 
     /// <summary>
-    /// Повернуть стрелку под состояние.
+    /// Повернуть стрелку под состояние (плавно на загруженном элементе при включённых анимациях).
     /// </summary>
     /// <remarks>
     /// Заводит свой <see cref="RotateTransform"/> один раз на стрелку, а не правит
     /// замороженный из стиля; повторные повороты меняют угол на месте без новых
-    /// выделений.
+    /// выделений. При повторном щелчке на лету анимация стартует от текущего
+    /// промежуточного угла и отпускает часы через <see cref="FillBehavior.Stop"/>.
     /// </remarks>
     public static void Turn(Path arrow, bool open)
     {
         arrow.RenderTransformOrigin = new System.Windows.Point(0.5, 0.5);
-        double angle = Angle(open);
+        double target = Angle(open);
 
-        if (arrow.RenderTransform is RotateTransform { IsFrozen: false } existing)
-            existing.Angle = angle;
-        else
-            arrow.RenderTransform = new RotateTransform(angle);
+        if (arrow.RenderTransform is not RotateTransform { IsFrozen: false } turn)
+        {
+            turn = new RotateTransform(target);
+            arrow.RenderTransform = turn;
+            return;
+        }
+
+        if (!arrow.IsLoaded || !Motion.Enabled)
+        {
+            turn.BeginAnimation(RotateTransform.AngleProperty, null);
+            turn.Angle = target;
+            return;
+        }
+
+        double from = turn.Angle;
+        turn.Angle = target;
+
+        if (Math.Abs(from - target) < 0.1)
+        {
+            turn.BeginAnimation(RotateTransform.AngleProperty, null);
+            return;
+        }
+
+        var anim = new DoubleAnimation(from, target, TurnDuration)
+        {
+            EasingFunction = Motion.EaseOut,
+            FillBehavior = FillBehavior.Stop,
+        };
+        anim.Freeze();
+        turn.BeginAnimation(RotateTransform.AngleProperty, anim);
     }
 }

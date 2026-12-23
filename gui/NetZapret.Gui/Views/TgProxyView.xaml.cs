@@ -321,13 +321,15 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
             return;
         }
 
-        var blink = new System.Windows.Media.Animation.DoubleAnimation(1, 0.2, TimeSpan.FromSeconds(0.8))
+        var blink = new System.Windows.Media.Animation.DoubleAnimation(1, 0.25, TimeSpan.FromSeconds(0.9))
         {
             AutoReverse = true,
             RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever,
+            EasingFunction = Motion.SineInOut,
         };
 
         System.Windows.Media.Animation.Timeline.SetDesiredFrameRate(blink, 30);
+        blink.Freeze();
         HealthDot.BeginAnimation(OpacityProperty, blink);
     }
 
@@ -338,6 +340,8 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
 
         HowCard.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         HowButton.Content = open ? "Скрыть пояснение" : "Как это работает?";
+        if (open && IsLoaded)
+            Motion.Reveal(HowCard, dy: -6, ms: 170);
     }
 
     /// <summary>Раскрывает или сворачивает блок ручной настройки и текущих параметров прокси.</summary>
@@ -348,6 +352,8 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
         ManualBody.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         ManualToggleWord.Text = open ? "Скрыть" : "Показать";
         Chevrons.Turn(ManualChevron, open);
+        if (open && IsLoaded)
+            Motion.Reveal(ManualBody, dy: -6, ms: 170);
     }
 
     private bool? _narrow;

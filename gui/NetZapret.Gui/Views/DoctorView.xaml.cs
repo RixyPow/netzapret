@@ -459,6 +459,8 @@ public partial class DoctorView : UserControl
     {
         _detailsOpen = !_detailsOpen;
         FillDetails();
+        if (_detailsOpen && IsLoaded)
+            Motion.Reveal(DetailsBody, dy: -6, ms: 170);
     }
 
     private void OnSearch(object sender, TextChangedEventArgs e) => FillDetails();
@@ -719,6 +721,7 @@ public partial class DoctorView : UserControl
 
     internal void ShowChain(RouteLink program, RouteLink rule, RouteLink path, RouteLink dns, RouteLink target)
     {
+        bool opening = AnswerCard.Visibility != Visibility.Visible;
         AnswerCard.Visibility = Visibility.Visible;
         Chain.Visibility = Visibility.Visible;
         AnswerMode.Visibility = Visibility.Collapsed;
@@ -728,6 +731,9 @@ public partial class DoctorView : UserControl
         LinkPath.Content = path;
         LinkDns.Content = dns;
         LinkTarget.Content = target;
+
+        if (opening && IsLoaded)
+            Motion.Reveal(AnswerCard, dy: -6, ms: 180);
     }
 
     /// <summary>Вопрос не разобран: вместо цепочки — что не так.</summary>

@@ -27,6 +27,11 @@ public partial class MainWindow
 
     private const double RailNarrow = 66;
 
+    private bool _railCompact;
+    private int _railAnimGen;
+    private bool _paletteClosing;
+    private int _paletteAnimGen;
+
     private void OnPaletteOpen(object sender, RoutedEventArgs e) => OpenPalette();
 
     /// <summary>
@@ -44,6 +49,9 @@ public partial class MainWindow
 
         PendingBar.ClosePopover();
 
+        _paletteAnimGen++;
+        _paletteClosing = false;
+
         var at = SearchButton.TranslatePoint(new Point(0, 0), Root);
 
         PaletteBox.Width = Math.Max(320, Math.Min(560, Root.ActualWidth - at.X - 24));
@@ -53,6 +61,7 @@ public partial class MainWindow
         PaletteInput.Text = string.Empty;
         ShowPalette(string.Empty);
         PaletteLayer.Visibility = Visibility.Visible;
+        Motion.PopupOpen(PaletteBox, PaletteSlide, fromY: -8, ms: 160);
 
         Dispatcher.BeginInvoke(() =>
         {
@@ -63,8 +72,56 @@ public partial class MainWindow
 
     private void ClosePalette()
     {
-        PaletteLayer.Visibility = Visibility.Collapsed;
+        int gen = ++_paletteAnimGen;
         PaletteInput.Text = string.Empty;
+
+        if (PaletteLayer.Visibility != Visibility.Visible)
+        {
+            _paletteClosing = false;
+            return;
+        }
+
+        if (!Motion.Enabled || !IsLoaded)
+        {
+            _paletteClosing = false;
+            PaletteBox.BeginAnimation(OpacityProperty, null);
+            PaletteBox.Opacity = 1;
+            PaletteSlide.BeginAnimation(TranslateTransform.YProperty, null);
+            PaletteSlide.Y = 0;
+            PaletteLayer.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        _paletteClosing = true;
+        var duration = new Duration(TimeSpan.FromMilliseconds(110));
+
+        var fade = new System.Windows.Media.Animation.DoubleAnimation(PaletteBox.Opacity, 0, duration)
+        {
+            EasingFunction = Motion.EaseIn,
+            FillBehavior = System.Windows.Media.Animation.FillBehavior.Stop,
+        };
+        var lift = new System.Windows.Media.Animation.DoubleAnimation(PaletteSlide.Y, -6, duration)
+        {
+            EasingFunction = Motion.EaseIn,
+            FillBehavior = System.Windows.Media.Animation.FillBehavior.Stop,
+        };
+        lift.Freeze();
+
+        fade.Completed += (_, _) =>
+        {
+            if (_paletteAnimGen != gen)
+                return;
+
+            _paletteClosing = false;
+            PaletteBox.BeginAnimation(OpacityProperty, null);
+            PaletteBox.Opacity = 1;
+            PaletteSlide.BeginAnimation(TranslateTransform.YProperty, null);
+            PaletteSlide.Y = 0;
+            PaletteLayer.Visibility = Visibility.Collapsed;
+        };
+
+        PaletteBox.BeginAnimation(OpacityProperty, fade);
+        PaletteSlide.BeginAnimation(TranslateTransform.YProperty, lift);
     }
 
     /// <summary>Строки палитры для запроса: дела с сайтом — первыми, затем задачи разделов.</summary>
@@ -185,7 +242,7 @@ public partial class MainWindow
 
     private void OnPaletteText(object sender, TextChangedEventArgs e)
     {
-        if (PaletteLayer.Visibility == Visibility.Visible)
+        if (PaletteLayer.Visibility == Visibility.Visible && !_paletteClosing)
             ShowPalette(PaletteInput.Text);
     }
 
@@ -238,7 +295,7 @@ public partial class MainWindow
     /// <summary>Ctrl+K — открыть и закрыть палитру откуда угодно; Esc — закрыть.</summary>
     private void OnWindowKey(object sender, KeyEventArgs e)
     {
-        bool open = PaletteLayer.Visibility == Visibility.Visible;
+        bool open = PaletteLayer.Visibility == Visibility.Visible && !_paletteClosing;
 
         if (e.Key == Key.K && Keyboard.Modifiers == ModifierKeys.Control)
         {
@@ -265,9 +322,9 @@ public partial class MainWindow
     /// Эмблема сворачивает и разворачивает меню (13.11, владелец; 12.11 она
     /// вела на «Главную», та — первым пунктом меню).
     /// </summary>
-    private void OnLogoClick(object sender, MouseButtonEventArgs e) => SetRail(!RailCompact.GetIsOn(RailBorder));
+    private void OnLogoClick(object sender, MouseButtonEventArgs e) => SetRail(!_railCompact);
 
-    private void OnRailToggle(object sender, RoutedEventArgs e) => SetRail(!RailCompact.GetIsOn(RailBorder));
+    private void OnRailToggle(object sender, RoutedEventArgs e) => SetRail(!_railCompact);
 
     /// <summary>Свернуть или развернуть меню — с движением — и запомнить.</summary>
     private void SetRail(bool compact)
@@ -304,13 +361,18 @@ public partial class MainWindow
     /// <para>
     /// Движение — шириной полосы (220 мс): разворот сразу показывает подписи,
     /// и полоса открывает их, как шторка; сворачивание прячет подписи в конце.
-    /// Без анимаций (Motion.Enabled) — сразу.
+    /// Повторный клик на лету отменяет прежний Completed по поколению и мягко
+    /// разворачивает движение обратно от текущей ширины без «залипания».
     /// </para>
     /// </remarks>
-    private void ApplyRail(bool compact, bool animate = false)
+    internal void ApplyRail(bool compact, bool animate = false)
     {
+        _railCompact = compact;
+        int gen = ++_railAnimGen;
+
         double target = compact ? RailNarrow : RailWide;
-        bool moving = animate && Motion.Enabled && RailBorder.IsLoaded && Math.Abs(RailBorder.ActualWidth - target) > 1;
+        double current = RailBorder.ActualWidth > 0 ? RailBorder.ActualWidth : RailBorder.Width;
+        bool moving = animate && Motion.Enabled && RailBorder.IsLoaded && Math.Abs(current - target) > 1;
 
         RailBorder.ClipToBounds = true;
 
@@ -324,13 +386,19 @@ public partial class MainWindow
             return;
         }
 
-        var motion = new System.Windows.Media.Animation.DoubleAnimation(RailBorder.ActualWidth, target, RailMotion)
+        RailBorder.Width = target;
+
+        var motion = new System.Windows.Media.Animation.DoubleAnimation(current, target, RailMotion)
         {
-            EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut },
+            EasingFunction = Motion.EaseOut,
+            FillBehavior = System.Windows.Media.Animation.FillBehavior.Stop,
         };
 
         motion.Completed += (_, _) =>
         {
+            if (_railAnimGen != gen)
+                return;
+
             RailBorder.BeginAnimation(WidthProperty, null);
             RailBorder.Width = target;
 
@@ -344,6 +412,7 @@ public partial class MainWindow
     /// <summary>Подписи и то, что в свёрнутом меню не помещается; места значков не трогает.</summary>
     internal void ShowRailParts(bool compact)
     {
+        _railCompact = compact;
         RailCompact.SetIsOn(RailBorder, compact);
         PendingBar.SetCompact(compact);
 

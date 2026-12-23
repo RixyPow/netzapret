@@ -180,7 +180,7 @@ public partial class WatchView : UserControl
 
     private readonly ObservableCollection<WatchRow> _rows = [];
     private readonly DispatcherTimer _flush = new() { Interval = FlushInterval };
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Button, DispatcherTimer> _answerTimers = new();
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Button, Action> _answerTimers = new();
     private volatile bool _seen;
     private volatile bool _needsRefill;
     private int _ticks;
@@ -1571,16 +1571,34 @@ public partial class WatchView : UserControl
     {
         button.Content = text;
 
-        if (_answerTimers.TryGetValue(button, out var prev))
-            prev.Stop();
+        if (_answerTimers.TryGetValue(button, out var prevCleanup))
+            prevCleanup();
 
         var back = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-        back.Tick += (_, _) =>
+        RoutedEventHandler? onUnloaded = null;
+
+        void Cleanup()
         {
             back.Stop();
-            button.Content = caption;
+            if (onUnloaded is not null)
+            {
+                button.Unloaded -= onUnloaded;
+                onUnloaded = null;
+            }
+        }
+
+        // Останавливаем таймер и снимаем подписку при выгрузке кнопки или повторном клике,
+        // чтобы уход с вкладки не держал WatchView и не копил старые делегаты на кнопке.
+        onUnloaded = (_, _) => Cleanup();
+        button.Unloaded += onUnloaded;
+
+        back.Tick += (_, _) =>
+        {
+            Cleanup();
+            if (button.IsLoaded)
+                button.Content = caption;
         };
-        _answerTimers.AddOrUpdate(button, back);
+        _answerTimers.AddOrUpdate(button, Cleanup);
         back.Start();
     }
 

@@ -145,14 +145,16 @@ public partial class MainWindow : Window
         _onConfigReverted = () => Dispatcher.BeginInvoke(RefreshActiveViewFromConfig);
         PendingChangesService.Current.ConfigReverted += _onConfigReverted;
 
-        // Лёгкий опрос штампов файлов раз в 2 с, пока окно видно,
-        // чтобы подхватывать правки из MCP / nz CLI / внешних окон без FileSystemWatcher.
+        // Лёгкий опрос штампов файлов раз в 2 с, только пока окно видно и не свёрнуто,
+        // чтобы подхватывать правки из MCP / nz CLI / внешних окон без холостых тиков в трее.
         _pendingPoll.Tick += (_, _) =>
         {
             if (IsVisible && WindowState != WindowState.Minimized)
                 PendingChangesService.Current.ScheduleRefresh();
+            else
+                _pendingPoll.Stop();
         };
-        _pendingPoll.Start();
+        SyncPendingPoll();
 
         Closed += (_, _) =>
         {
@@ -170,10 +172,18 @@ public partial class MainWindow : Window
         // Запуск в трей: окно появится позже — тогда и предложим.
         IsVisibleChanged += (_, _) => OfferUpdateOnce();
 
-        // Живой фон темы играет, только пока окно видно: в трее и свёрнутым
-        // он перерисовывал бы окно впустую.
-        IsVisibleChanged += (_, _) => BackdropVideo.Update();
-        StateChanged += (_, _) => BackdropVideo.Update();
+        // Живой фон темы играет и опрос штампов тикает, только пока окно видно:
+        // в трее и свёрнутым они будили бы поток окна впустую.
+        IsVisibleChanged += (_, _) =>
+        {
+            BackdropVideo.Update();
+            SyncPendingPoll(refreshIfActive: true);
+        };
+        StateChanged += (_, _) =>
+        {
+            BackdropVideo.Update();
+            SyncPendingPoll(refreshIfActive: true);
+        };
 
         _release.Tick += (_, _) => Release();
         IsVisibleChanged += (_, _) =>
@@ -186,6 +196,26 @@ public partial class MainWindow : Window
     private readonly Action _onUpdate;
     private readonly Action _onConfigReverted;
     private readonly DispatcherTimer _pendingPoll = new() { Interval = TimeSpan.FromSeconds(2) };
+    private System.Windows.Media.Color? _railFadeColor;
+    private System.Windows.Media.LinearGradientBrush? _railFadeBrush;
+
+    private void SyncPendingPoll(bool refreshIfActive = false)
+    {
+        bool active = IsVisible && WindowState != WindowState.Minimized;
+        if (active)
+        {
+            if (!_pendingPoll.IsEnabled)
+            {
+                _pendingPoll.Start();
+                if (refreshIfActive)
+                    PendingChangesService.Current.ScheduleRefresh();
+            }
+        }
+        else if (_pendingPoll.IsEnabled)
+        {
+            _pendingPoll.Stop();
+        }
+    }
 
     /// <summary>
     /// Плавно отделяет нижний край прокручиваемого списка разделов от виджета, когда ниже есть скрытые пункты.
@@ -212,17 +242,24 @@ public partial class MainWindow : Window
             && TryFindResource("RailFill") is System.Windows.Media.SolidColorBrush { Color.A: 255 } railBrush)
         {
             var c = railBrush.Color;
-            var fade = new System.Windows.Media.LinearGradientBrush
+            // Кэшируем замороженную кисть по цвету: ScrollChanged приходит на каждый шаг колеса.
+            if (_railFadeColor != c || _railFadeBrush is null)
             {
-                StartPoint = new Point(0, 0),
-                EndPoint = new Point(0, 1),
-            };
-            fade.GradientStops.Add(new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromArgb(0, c.R, c.G, c.B), 0.0));
-            fade.GradientStops.Add(new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromArgb(145, c.R, c.G, c.B), 0.55));
-            fade.GradientStops.Add(new System.Windows.Media.GradientStop(c, 1.0));
-            fade.Freeze();
+                var fade = new System.Windows.Media.LinearGradientBrush
+                {
+                    StartPoint = new Point(0, 0),
+                    EndPoint = new Point(0, 1),
+                };
+                fade.GradientStops.Add(new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromArgb(0, c.R, c.G, c.B), 0.0));
+                fade.GradientStops.Add(new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromArgb(145, c.R, c.G, c.B), 0.55));
+                fade.GradientStops.Add(new System.Windows.Media.GradientStop(c, 1.0));
+                fade.Freeze();
+                _railFadeColor = c;
+                _railFadeBrush = fade;
+            }
 
-            RailBottomFade.Fill = fade;
+            if (!ReferenceEquals(RailBottomFade.Fill, _railFadeBrush))
+                RailBottomFade.Fill = _railFadeBrush;
             RailBottomFade.Visibility = Visibility.Visible;
             RailBottomLine.Visibility = Visibility.Collapsed;
         }
@@ -917,11 +954,9 @@ public partial class MainWindow : Window
         ToastAct.Visibility = Visibility.Visible;
         ToastLater.Content = "Позже";
 
-        // Угасание от прошлого «Позже» могло ещё идти — снимаем, иначе оно
-        // спрятало бы только что показанное.
-        Toast.BeginAnimation(OpacityProperty, null);
+        // Угасание от прошлого «Позже» снимает сам Motion.Arrive через поколение.
         Toast.Visibility = Visibility.Visible;
-        Motion.Arrive(Toast, dy: 18);
+        Motion.Arrive(Toast, dy: 16);
 
         _toastTimer.Stop();
         _toastTimer.Interval = ToastLife;
@@ -943,12 +978,25 @@ public partial class MainWindow : Window
     {
         try
         {
-            var settings = AppSettings.Load(AppSettings.DefaultPath);
-            var current = UpdateCheck.Current;
-            bool due = UpdateGreeting.Due(settings, current);
+            // Чтение настроек при старте — в фоне, чтобы Loaded не блокировал UI-поток диском.
+            var (due, needsSave, current) = await Task.Run(() =>
+            {
+                var settings = AppSettings.Load(AppSettings.DefaultPath);
+                var ver = UpdateCheck.Current;
+                return (UpdateGreeting.Due(settings, ver), settings.LastRunVersion != ver, ver);
+            });
 
-            if (settings.LastRunVersion != current)
-                UpdateGreeting.Seen(settings, current).Save(AppSettings.DefaultPath);
+            if (!IsLoaded)
+                return;
+
+            // Редкую запись LastRunVersion (раз на обновление) делаем на UI-потоке
+            // поверх актуального файла, чтобы не затереть настройку, сохранённую окном за время Load.
+            if (needsSave)
+            {
+                var fresh = AppSettings.Load(AppSettings.DefaultPath);
+                if (fresh.LastRunVersion != current)
+                    UpdateGreeting.Seen(fresh, current).Save(AppSettings.DefaultPath);
+            }
 
             if (!due)
                 return;
@@ -961,9 +1009,8 @@ public partial class MainWindow : Window
                 return;
 
             GreetingTitle.Text = $"NetZapret обновлён до {current}";
-            GreetingToast.BeginAnimation(OpacityProperty, null);
             GreetingToast.Visibility = Visibility.Visible;
-            Motion.Arrive(GreetingToast, dy: 18);
+            Motion.Arrive(GreetingToast, dy: 16);
 
             Journal.Write("окно", $"уведомление после обновления до {current}");
         }
@@ -973,7 +1020,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnGreetingClose(object sender, RoutedEventArgs e) => Motion.Leave(GreetingToast);
+    private void OnGreetingClose(object sender, RoutedEventArgs e) => Motion.Leave(GreetingToast, dy: 10);
 
     private void OnGreetingStar(object sender, RoutedEventArgs e) => OpenLink(About.Repository);
 
@@ -1005,9 +1052,8 @@ public partial class MainWindow : Window
         ProblemToastLater.IsEnabled = true;
         ProblemToastClose.IsEnabled = true;
 
-        ProblemToast.BeginAnimation(OpacityProperty, null);
         ProblemToast.Visibility = Visibility.Visible;
-        Motion.Arrive(ProblemToast, dy: 18);
+        Motion.Arrive(ProblemToast, dy: 16);
     }
 
     /// <summary>Прячет карточку о проблеме движков, когда службы восстановились.</summary>
@@ -1018,7 +1064,7 @@ public partial class MainWindow : Window
             return;
 
         _problemNotice = null;
-        Motion.Leave(ProblemToast);
+        Motion.Leave(ProblemToast, dy: 10);
     }
 
     private void OnProblemToastClose(object sender, RoutedEventArgs e)
@@ -1027,7 +1073,7 @@ public partial class MainWindow : Window
             return;
 
         _problemNotice = null;
-        Motion.Leave(ProblemToast);
+        Motion.Leave(ProblemToast, dy: 10);
     }
 
     private async void OnProblemToastSend(object sender, RoutedEventArgs e) =>
@@ -1048,9 +1094,8 @@ public partial class MainWindow : Window
         {
             ProblemToastTitle.Text = "Отчёт для разработчика";
             ProblemToastBody.Text = "Собираю журналы, диагностику и настройки (без ключей и IP)…";
-            ProblemToast.BeginAnimation(OpacityProperty, null);
             ProblemToast.Visibility = Visibility.Visible;
-            Motion.Arrive(ProblemToast, dy: 18);
+            Motion.Arrive(ProblemToast, dy: 16);
         }
 
         ProblemToastSend.Content = "Собираю отчёт…";
@@ -1086,13 +1131,13 @@ public partial class MainWindow : Window
         }
 
         _problemNotice = null;
-        Motion.Leave(ProblemToast);
+        Motion.Leave(ProblemToast, dy: 10);
     }
 
     private void HideToast()
     {
         _toastTimer.Stop();
-        Motion.Leave(Toast);
+        Motion.Leave(Toast, dy: 10);
     }
 
     /// <summary>

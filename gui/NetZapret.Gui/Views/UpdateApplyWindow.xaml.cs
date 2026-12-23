@@ -565,8 +565,19 @@ internal sealed class StepRow
 
         var turn = new RotateTransform();
         ring.RenderTransform = turn;
-        turn.BeginAnimation(RotateTransform.AngleProperty,
-            new DoubleAnimation(0, 360, TimeSpan.FromSeconds(1.1)) { RepeatBehavior = RepeatBehavior.Forever });
+
+        // Вращаем только при включённых анимациях и снимаем бесконечные часы при выгрузке,
+        // чтобы заменённый шаг не гонял поток отрисовки после завершения.
+        if (Motion.Enabled)
+        {
+            var anim = new DoubleAnimation(0, 360, TimeSpan.FromSeconds(1.1))
+            {
+                RepeatBehavior = RepeatBehavior.Forever,
+            };
+            anim.Freeze();
+            turn.BeginAnimation(RotateTransform.AngleProperty, anim);
+            ring.Unloaded += (_, _) => turn.BeginAnimation(RotateTransform.AngleProperty, null);
+        }
 
         return ring;
     }

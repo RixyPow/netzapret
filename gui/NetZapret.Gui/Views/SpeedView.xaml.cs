@@ -190,6 +190,7 @@ public partial class SpeedView : UserControl
         Unloaded += (_, _) =>
         {
             _watch.Stop();
+            _copyReset?.Stop();
             StopFrames();
 
             if (_open == this)
@@ -607,6 +608,7 @@ public partial class SpeedView : UserControl
     }
 
     private int _historyGen;
+    private IReadOnlyList<SpeedEntry> _latestHistory = [];
 
     /// <summary>Таблица прошлых замеров и вывод из последнего.</summary>
     private async void ShowHistory()
@@ -626,6 +628,7 @@ public partial class SpeedView : UserControl
         if (!IsLoaded || gen != _historyGen)
             return;
 
+        _latestHistory = history;
         HistoryRows.Children.Clear();
         HistoryEmpty.Visibility = history.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
@@ -748,7 +751,8 @@ public partial class SpeedView : UserControl
 
     private void OnCopy(object sender, RoutedEventArgs e)
     {
-        var history = SpeedHistory.Load();
+        // Берём уже загруженную в фоне историю, чтобы клик не читал диск на UI-потоке.
+        var history = _latestHistory.Count > 0 ? _latestHistory : SpeedHistory.Load();
 
         if (history.Count == 0)
             return;
@@ -764,13 +768,18 @@ public partial class SpeedView : UserControl
             CopyButton.Content = "Буфер занят — ещё раз";
         }
 
-        _copyReset?.Stop();
-        _copyReset = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-        _copyReset.Tick += (_, _) =>
+        if (_copyReset is null)
         {
-            _copyReset?.Stop();
-            CopyButton.Content = "Скопировать результат";
-        };
+            _copyReset = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            _copyReset.Tick += (_, _) =>
+            {
+                _copyReset.Stop();
+                if (IsLoaded)
+                    CopyButton.Content = "Скопировать результат";
+            };
+        }
+
+        _copyReset.Stop();
         _copyReset.Start();
     }
 
@@ -939,6 +948,16 @@ public partial class SpeedView : UserControl
     private void Move(double target)
     {
         _target = target;
+
+        if (!Motion.Enabled)
+        {
+            StopFrames();
+            _shown = target;
+            double angle = SpeedGauge.Angle(_shown);
+            _needle.Angle = angle;
+            _value.Data = Arc(SpeedGauge.StartAngle, angle);
+            return;
+        }
 
         if (!_seen || _moving || _target == _shown)
             return;

@@ -114,6 +114,7 @@ public partial class OnboardingView : UserControl
 
     private void Show(int step)
     {
+        int previous = _step;
         _step = step;
 
         for (int i = 1; i <= LastStep; i++)
@@ -138,7 +139,9 @@ public partial class OnboardingView : UserControl
 
         StepLabel.Text = $"Шаг {step} из {LastStep}";
 
-        Arrive(Panel(step));
+        // Направленный сдвиг: вперёд шаг въезжает справа, назад — слева.
+        double dx = step < previous ? -20 : 20;
+        Arrive(Panel(step), dx);
 
         if (step == 2)
             ShowThemes();
@@ -235,8 +238,8 @@ public partial class OnboardingView : UserControl
 
     // --- Движение ------------------------------------------------------------
 
-    /// <summary>Шаг въезжает справа и проявляется.</summary>
-    private static void Arrive(FrameworkElement panel) => Motion.Arrive(panel, dx: 18, dy: 0, ms: 320);
+    /// <summary>Шаг въезжает по направлению перехода и проявляется.</summary>
+    private static void Arrive(FrameworkElement panel, double dx = 20) => Motion.Arrive(panel, dx: dx, dy: 0, ms: 260);
 
     // --- Шаг 1: знакомство ---------------------------------------------------
 

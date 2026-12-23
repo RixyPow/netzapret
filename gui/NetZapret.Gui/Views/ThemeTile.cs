@@ -179,9 +179,13 @@ public sealed record ThemeTile
                 return frame is null ? null : VideoPoster.Crop(frame, VideoPoster.Content(frame));
             }
 
+            // Читаем байтами, а не через UriSource: мимо COM-проверки зоны безопасности
+            // Windows и без удержания файлового дескриптора на картинке темы.
+            var bytes = File.ReadAllBytes(background.Image);
+            using var stream = new MemoryStream(bytes, writable: false);
             var picture = new BitmapImage();
             picture.BeginInit();
-            picture.UriSource = new Uri(background.Image);
+            picture.StreamSource = stream;
             picture.DecodePixelWidth = 240;
             picture.CacheOption = BitmapCacheOption.OnLoad;
             picture.EndInit();

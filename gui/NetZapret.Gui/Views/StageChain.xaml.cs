@@ -154,13 +154,21 @@ public partial class StageChain : UserControl
 
     private Brush Brush(string key) => TryFindResource(key) as Brush ?? Brushes.Gray;
 
-    /// <summary>Мягкая подложка (14 % цвета ступени) — как у плашки статуса в CheckView.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Color, Brush> TintCache = new();
+
+    /// <summary>Мягкая подложка (14 % цвета ступени) — потокобезопасный замороженный кэш по цвету.</summary>
     private static Brush Tint(Brush ink)
     {
         var color = ink is SolidColorBrush solid ? solid.Color : Colors.Gray;
+        if (TintCache.TryGetValue(color, out var cached))
+            return cached;
+
+        if (TintCache.Count >= 32)
+            TintCache.Clear();
+
         var brush = new SolidColorBrush(Color.FromArgb(36, color.R, color.G, color.B));
         brush.Freeze();
-        return brush;
+        return TintCache.GetOrAdd(color, brush);
     }
 
     private static class Glyphs

@@ -463,10 +463,18 @@ public partial class CheckView : UserControl
     private static BlockCheckComparison? _comparison;
 
     private ICollectionView? _view;
+    private readonly System.Windows.Threading.DispatcherTimer _searchDebounce = new() { Interval = TimeSpan.FromMilliseconds(100) };
 
     public CheckView()
     {
         InitializeComponent();
+
+        _searchDebounce.Tick += (_, _) =>
+        {
+            _searchDebounce.Stop();
+            if (IsLoaded)
+                ApplySearchFilter();
+        };
 
         DetailResources.Fixed += result =>
         {
@@ -476,6 +484,7 @@ public partial class CheckView : UserControl
 
         Unloaded += (_, _) =>
         {
+            _searchDebounce.Stop();
             Themes.Changed -= OnThemeChanged;
             Collected.CollectionChanged -= OnCollected;
 
@@ -1626,13 +1635,21 @@ public partial class CheckView : UserControl
     private static string Ms(TimeSpan t) =>
         t.TotalSeconds >= 1 ? $"{t.TotalSeconds:0.0} с" : $"{t.TotalMilliseconds:0} мс";
 
-    /// <summary>Подложка полосы статуса: цвет ступени на 14 %.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Color, Brush> TintCache = new();
+
+    /// <summary>Подложка полосы статуса: цвет ступени на 14 % (потокобезопасный замороженный кэш по цвету).</summary>
     private static Brush Tint(Brush ink)
     {
         var color = ink is SolidColorBrush solid ? solid.Color : Colors.Gray;
+        if (TintCache.TryGetValue(color, out var cached))
+            return cached;
+
+        if (TintCache.Count >= 32)
+            TintCache.Clear();
+
         var brush = new SolidColorBrush(Color.FromArgb(36, color.R, color.G, color.B));
         brush.Freeze();
-        return brush;
+        return TintCache.GetOrAdd(color, brush);
     }
 
     /// <summary>Сервис из справочника — до « · », иначе само имя.</summary>
@@ -2586,6 +2603,19 @@ public partial class CheckView : UserControl
 
     private void OnSearch(object sender, TextChangedEventArgs e)
     {
+        if (Search.Text.Length == 0 || !IsLoaded)
+        {
+            _searchDebounce.Stop();
+            ApplySearchFilter();
+            return;
+        }
+
+        _searchDebounce.Stop();
+        _searchDebounce.Start();
+    }
+
+    private void ApplySearchFilter()
+    {
         _query = Search.Text.Trim();
         _view?.Refresh();
         Recount();
@@ -2610,6 +2640,8 @@ public partial class CheckView : UserControl
     internal void CheckHost(string host)
     {
         Search.Text = host;
+        _searchDebounce.Stop();
+        ApplySearchFilter();
 
         if (!_running)
             _ = CheckOneAsync(host);
@@ -2622,6 +2654,11 @@ public partial class CheckView : UserControl
             return;
 
         e.Handled = true;
+        if (_searchDebounce.IsEnabled)
+        {
+            _searchDebounce.Stop();
+            ApplySearchFilter();
+        }
 
         if (_view is { IsEmpty: false })
         {
@@ -2673,6 +2710,7 @@ public partial class CheckView : UserControl
         bool fresh = cached is not null && (DateTime.UtcNow - cached.CapturedUtc) < TimeSpan.FromSeconds(5);
         var dnsInfo = row is not null && fresh ? AnalyzeDnsWithSnapshot(row.Host, cached!, _engine) : null;
 
+        bool openingDetail = row is not null && DetailPane.Visibility != Visibility.Visible;
         SummaryPane.Visibility = row is null ? Visibility.Visible : Visibility.Collapsed;
         DetailPane.Visibility = row is null ? Visibility.Collapsed : Visibility.Visible;
         if (DetailPane.Children.OfType<StageChain>().FirstOrDefault() is { } chain)
@@ -2680,6 +2718,9 @@ public partial class CheckView : UserControl
         DetailPane.DataContext = row;
         Details.ItemsSource = row is null ? null : DetailsOf(row, dnsInfo);
         DetailResources.Show(row?.Resources);
+
+        if (openingDetail && IsLoaded)
+            Motion.Reveal(DetailPane, dy: 0, ms: 150);
 
         PanelScroll.ScrollToTop();
         Recount();

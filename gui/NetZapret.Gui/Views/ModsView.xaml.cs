@@ -248,20 +248,34 @@ public partial class ModsView : UserControl
         RenderAll();
     }
 
+    private bool? _lastNarrowHeader;
+    private bool? _lastStackSearch;
+
     private void OnPageSize(object sender, SizeChangedEventArgs e)
     {
+        if (e.NewSize.Width <= 0)
+            return;
+
         bool narrow = e.NewSize.Width < 700;
-        HeaderActionsCol.Width = narrow ? new GridLength(0) : GridLength.Auto;
-        Grid.SetRow(HeaderActions, narrow ? 1 : 0);
-        Grid.SetColumn(HeaderActions, narrow ? 0 : 1);
-        Grid.SetColumnSpan(HeaderActions, narrow ? 2 : 1);
-        HeaderActions.Margin = narrow ? new Thickness(0, 12, 0, 0) : new Thickness(16, 0, 0, 0);
+        if (_lastNarrowHeader != narrow)
+        {
+            _lastNarrowHeader = narrow;
+            HeaderActionsCol.Width = narrow ? new GridLength(0) : GridLength.Auto;
+            Grid.SetRow(HeaderActions, narrow ? 1 : 0);
+            Grid.SetColumn(HeaderActions, narrow ? 0 : 1);
+            Grid.SetColumnSpan(HeaderActions, narrow ? 2 : 1);
+            HeaderActions.Margin = narrow ? new Thickness(0, 12, 0, 0) : new Thickness(16, 0, 0, 0);
+        }
 
         bool stackSearch = e.NewSize.Width < 580;
-        Grid.SetRow(SearchBox, stackSearch ? 1 : 0);
-        Grid.SetColumn(SearchBox, stackSearch ? 0 : 1);
-        Grid.SetColumnSpan(SearchBox, stackSearch ? 2 : 1);
-        SearchBox.Margin = stackSearch ? new Thickness(0, 10, 0, 0) : new Thickness(16, 0, 0, 0);
+        if (_lastStackSearch != stackSearch)
+        {
+            _lastStackSearch = stackSearch;
+            Grid.SetRow(SearchBox, stackSearch ? 1 : 0);
+            Grid.SetColumn(SearchBox, stackSearch ? 0 : 1);
+            Grid.SetColumnSpan(SearchBox, stackSearch ? 2 : 1);
+            SearchBox.Margin = stackSearch ? new Thickness(0, 10, 0, 0) : new Thickness(16, 0, 0, 0);
+        }
     }
 
     private void OnRuntimeChanged() => Dispatcher.BeginInvoke(() =>

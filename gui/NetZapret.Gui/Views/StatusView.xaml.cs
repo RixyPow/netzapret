@@ -1822,14 +1822,25 @@ public partial class StatusView : UserControl, IConfigRefreshable
         _warningsBusy = true;
         bool needsDesync = settings.NeedsDesync;
 
+        // Через Dispatcher.BeginInvoke вместо TaskScheduler.FromCurrentSynchronizationContext:
+        // безопасно и вне контекста синхронизации (например, в тестах или при закрытии окна).
         _ = Task.Run(() => CollectWarnings(needsDesync)).ContinueWith(task =>
         {
-            _warningsBusy = false;
-            _warningsAt = DateTimeOffset.Now;
+            // Наблюдаем исключение фоновой задачи, чтобы оно не стало UnobservedTaskException.
+            _ = task.Exception;
 
-            if (IsLoaded && task.IsCompletedSuccessfully)
-                SetWarnings(task.Result);
-        }, TaskScheduler.FromCurrentSynchronizationContext());
+            if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+                return;
+
+            _ = Dispatcher.BeginInvoke(() =>
+            {
+                _warningsBusy = false;
+                _warningsAt = DateTimeOffset.Now;
+
+                if (IsLoaded && task.IsCompletedSuccessfully)
+                    SetWarnings(task.Result);
+            });
+        }, TaskScheduler.Default);
     }
 
     /// <summary>Предупреждения о защитниках — из фоновой проверки раз в полминуты.</summary>
@@ -2377,6 +2388,8 @@ public partial class StatusView : UserControl, IConfigRefreshable
             settings.Save(AppSettings.DefaultPath);
 
             ApplyView(advanced, settings);
+            if (IsLoaded)
+                Motion.Reveal(Page, dy: 0, ms: 160);
             Update();
         }
         catch (Exception ex)

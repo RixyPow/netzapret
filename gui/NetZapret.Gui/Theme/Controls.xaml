@@ -579,6 +579,7 @@
         <Setter Property="Foreground" Value="{DynamicResource Text}" />
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="local:ControlsMotion.SmoothExpander" Value="True" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Expander">
@@ -597,16 +598,19 @@
                                                        Text="&#xE76C;"
                                                        FontFamily="{DynamicResource IconFont}" FontSize="11"
                                                        Foreground="{DynamicResource Muted}"
-                                                       Margin="2,1,8,0" VerticalAlignment="Center" />
+                                                       Margin="2,1,8,0" VerticalAlignment="Center"
+                                                       RenderTransformOrigin="0.5,0.5">
+                                                <TextBlock.RenderTransform>
+                                                    <RotateTransform x:Name="ChevronRotate"
+                                                                     Angle="{Binding IsChecked, RelativeSource={RelativeSource TemplatedParent}, Converter={x:Static local:ControlsMotion.ChevronAngle}}" />
+                                                </TextBlock.RenderTransform>
+                                            </TextBlock>
                                             <ContentPresenter Grid.Column="1" VerticalAlignment="Center"
                                                               Content="{Binding Header, RelativeSource={RelativeSource AncestorType=Expander}}"
                                                               ContentTemplate="{Binding HeaderTemplate, RelativeSource={RelativeSource AncestorType=Expander}}" />
                                         </Grid>
                                     </Border>
                                     <ControlTemplate.Triggers>
-                                        <Trigger Property="IsChecked" Value="True">
-                                            <Setter TargetName="Chevron" Property="Text" Value="&#xE70D;" />
-                                        </Trigger>
                                         <Trigger Property="IsMouseOver" Value="True">
                                             <Setter TargetName="HeaderBox" Property="Background" Value="{DynamicResource Raised}" />
                                             <Setter TargetName="Chevron" Property="Foreground" Value="{DynamicResource Text}" />
@@ -815,6 +819,7 @@
     <Style x:Key="RailItem" TargetType="RadioButton">
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="Margin" Value="0,2" />
+        <Setter Property="local:ControlsMotion.SmoothRailMark" Value="True" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
@@ -865,7 +870,12 @@
                         <Border x:Name="Mark"
                                 Width="3" HorizontalAlignment="Left"
                                 Margin="8,8,0,8" CornerRadius="1.5"
-                                Background="Transparent" />
+                                Background="Transparent"
+                                RenderTransformOrigin="0.5,0.5">
+                            <Border.RenderTransform>
+                                <ScaleTransform x:Name="MarkScale" ScaleY="1" />
+                            </Border.RenderTransform>
+                        </Border>
                     </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="local:RailBadge.Shown" Value="True">
@@ -1418,6 +1428,7 @@
         <Setter Property="Focusable" Value="False" />
         <Setter Property="Width" Value="42" />
         <Setter Property="Height" Value="24" />
+        <Setter Property="local:ControlsMotion.SmoothSwitch" Value="True" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ToggleButton">
@@ -1427,7 +1438,12 @@
                             BorderThickness="1.5">
                         <Ellipse x:Name="Knob" Width="18" Height="18"
                                  HorizontalAlignment="Left" Margin="2,0,0,0"
-                                 Fill="{DynamicResource Muted}" />
+                                 Fill="{DynamicResource Muted}">
+                            <Ellipse.RenderTransform>
+                                <TranslateTransform x:Name="KnobSlide"
+                                                    X="{Binding IsChecked, RelativeSource={RelativeSource TemplatedParent}, Converter={x:Static local:ControlsMotion.SwitchKnobX}}" />
+                            </Ellipse.RenderTransform>
+                        </Ellipse>
                     </Border>
 
                     <ControlTemplate.Triggers>
@@ -1437,12 +1453,12 @@
 
                         <!-- Стоит ниже IsMouseOver, чтобы при наведении на включённый тумблер
                              рамка не серела. Backdrop на кружке даёт высокий контраст и на светлом
-                             акценте тёмных тем (sloyka1), и на тёмном акценте светлых тем. -->
+                             акценте тёмных тем (sloyka1), и на тёмном акценте светлых тем.
+                             Положение кружка задаётся TranslateTransform (0 или 17 через привязку),
+                             чтобы переключение анимировалось на GPU без перекладки HorizontalAlignment. -->
                         <Trigger Property="IsChecked" Value="True">
                             <Setter TargetName="Track" Property="Background" Value="{DynamicResource Accent}" />
                             <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource Accent}" />
-                            <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right" />
-                            <Setter TargetName="Knob" Property="Margin" Value="0,0,2,0" />
                             <Setter TargetName="Knob" Property="Fill" Value="{DynamicResource Backdrop}" />
                         </Trigger>
 

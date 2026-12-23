@@ -67,6 +67,7 @@ public partial class HostsView : UserControl
 
     private bool _sideOpen;
     private int _reloadGen;
+    private readonly System.Windows.Threading.DispatcherTimer _searchDebounce = new() { Interval = TimeSpan.FromMilliseconds(100) };
 
     public HostsView()
     {
@@ -75,10 +76,18 @@ public partial class HostsView : UserControl
         ShowTab(list: false);
         PathText.Text = HostsFile.DefaultPath;
 
+        _searchDebounce.Tick += (_, _) =>
+        {
+            _searchDebounce.Stop();
+            if (IsLoaded)
+                Filter();
+        };
+
         Loaded += (_, _) => Reload();
         Unloaded += (_, _) =>
         {
             _reloadGen++;
+            _searchDebounce.Stop();
             Interlocked.Exchange(ref _work, null)?.Cancel();
         };
     }
@@ -198,7 +207,20 @@ public partial class HostsView : UserControl
         Filter();
     }
 
-    private void OnSearch(object sender, TextChangedEventArgs e) => Filter();
+    private void OnSearch(object sender, TextChangedEventArgs e)
+    {
+        // Сброс поиска или программная правка вне экрана срабатывают сразу;
+        // при живом наборе по таблице из сотен строк — дебаунс 100 мс.
+        if (Search.Text.Length == 0 || !IsLoaded)
+        {
+            _searchDebounce.Stop();
+            Filter();
+            return;
+        }
+
+        _searchDebounce.Stop();
+        _searchDebounce.Start();
+    }
 
     private void Filter()
     {

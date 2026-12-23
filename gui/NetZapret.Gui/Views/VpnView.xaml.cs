@@ -464,8 +464,16 @@ public partial class VpnView : UserControl, IConfigRefreshable
         {
             Mods.ModRuntime.Current.Changed -= onModsChanged;
             _reshowTimer?.Stop();
+            _serverSearchDebounce.Stop();
             Interlocked.Exchange(ref _work, null)?.Cancel();
             Interlocked.Exchange(ref _reading, null)?.Cancel();
+        };
+
+        _serverSearchDebounce.Tick += (_, _) =>
+        {
+            _serverSearchDebounce.Stop();
+            if (IsLoaded)
+                ApplyServerSearch();
         };
 
         _exitTimer.Tick += async (_, _) =>
@@ -1652,7 +1660,22 @@ public partial class VpnView : UserControl, IConfigRefreshable
     private static bool Same(object shown, object next) =>
         shown is ServerRow was && next is ServerRow now && was == now;
 
+    private readonly DispatcherTimer _serverSearchDebounce = new() { Interval = TimeSpan.FromMilliseconds(100) };
+
     private void OnServerSearch(object sender, TextChangedEventArgs e)
+    {
+        if (ServerSearch.Text.Length == 0 || !IsLoaded)
+        {
+            _serverSearchDebounce.Stop();
+            ApplyServerSearch();
+            return;
+        }
+
+        _serverSearchDebounce.Stop();
+        _serverSearchDebounce.Start();
+    }
+
+    private void ApplyServerSearch()
     {
         var next = ServerSearch.Text.Trim();
         if (next == _serverQuery)

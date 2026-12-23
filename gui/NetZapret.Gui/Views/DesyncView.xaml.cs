@@ -643,6 +643,8 @@ public partial class DesyncView : UserControl, IConfigRefreshable
     /// <summary>Ширина, ниже которой плитки параметров встают друг под друга.</summary>
     private const double ParamsSideBySide = 760;
 
+    private bool? _lastParamsSide;
+
     /// <summary>
     /// Плитки «Параметров работы» рядом или друг под другом.
     /// </summary>
@@ -653,6 +655,10 @@ public partial class DesyncView : UserControl, IConfigRefreshable
     private void OnParamsSize(object sender, SizeChangedEventArgs e)
     {
         bool side = ParamsGrid.ActualWidth >= ParamsSideBySide;
+        if (_lastParamsSide == side)
+            return;
+
+        _lastParamsSide = side;
 
         Grid.SetRow(CaptureTile, side ? 0 : 1);
         Grid.SetColumn(CaptureTile, side ? 2 : 0);
@@ -668,10 +674,16 @@ public partial class DesyncView : UserControl, IConfigRefreshable
     /// <summary>Ширина, ниже которой карточки автонастройки YouTube и Discord встают друг под друга.</summary>
     private const double TuneSideBySide = 860;
 
+    private bool? _lastTuneSide;
+
     /// <summary>Карточки автонастройки YouTube и Discord рядом на широком окне или друг под друга на узком.</summary>
     private void OnTuneSize(object sender, SizeChangedEventArgs e)
     {
         bool side = TuneGrid.ActualWidth >= TuneSideBySide;
+        if (_lastTuneSide == side)
+            return;
+
+        _lastTuneSide = side;
 
         Grid.SetRow(DiscordCard, side ? 0 : 1);
         Grid.SetColumn(DiscordCard, side ? 2 : 0);
@@ -966,6 +978,8 @@ public partial class DesyncView : UserControl, IConfigRefreshable
 
         FakesCard.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         Chevrons.Turn(FakesChevron, open);
+        if (open && IsLoaded)
+            Motion.Reveal(FakesCard, dy: -6, ms: 170);
     }
 
     /// <summary>
@@ -988,6 +1002,8 @@ public partial class DesyncView : UserControl, IConfigRefreshable
 
         Catalog.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         Chevrons.Turn(CatalogChevron, open);
+        if (open && IsLoaded)
+            Motion.Reveal(Catalog, dy: -6, ms: 170);
     }
 
     /// <summary>

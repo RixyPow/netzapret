@@ -106,6 +106,11 @@ public partial class ResolverPicker : UserControl
     {
         PopulateList(PickerSearch.Text);
         PickerScroll.ScrollToTop();
+        Motion.PopupOpen(
+            PickerPopupShell,
+            PickerSlide,
+            fromY: PickerPopup.Placement == PlacementMode.Top ? 6 : -6,
+            ms: 150);
         _ = Dispatcher.BeginInvoke(() =>
         {
             PickerSearch.Focus();
@@ -196,28 +201,8 @@ public partial class ResolverPicker : UserControl
         {
             Content = text,
             Tag = item.Tag,
-            Cursor = Cursors.Hand,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Margin = new Thickness(0, 1, 0, 1),
+            Style = (Style)Resources[selected ? "ResolverItemButtonSelected" : "ResolverItemButton"],
         };
-
-        var borderFactory = new FrameworkElementFactory(typeof(Border));
-        borderFactory.Name = "ItemShape";
-        borderFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
-        borderFactory.SetValue(Border.PaddingProperty, new Thickness(10, 7, 10, 7));
-        if (selected)
-            borderFactory.SetResourceReference(Border.BackgroundProperty, "Raised");
-        else
-            borderFactory.SetValue(Border.BackgroundProperty, Brushes.Transparent);
-
-        var presenterFactory = new FrameworkElementFactory(typeof(ContentPresenter));
-        borderFactory.AppendChild(presenterFactory);
-
-        var template = new ControlTemplate(typeof(Button)) { VisualTree = borderFactory };
-        var hoverTrigger = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-        hoverTrigger.Setters.Add(new Setter(Border.BackgroundProperty, new DynamicResourceExtension("Raised"), "ItemShape"));
-        template.Triggers.Add(hoverTrigger);
-        btn.Template = template;
 
         btn.Click += (_, _) => Pick(item.Tag);
         return btn;
