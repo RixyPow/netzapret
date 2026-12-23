@@ -53,7 +53,7 @@ public static class RulesShare
                 Value = r.Value,
                 Mode = r.Mode,
                 Recipe = r.Recipe,
-                UdpRecipe = r.Mode == RoutingMode.Desync && r.Match == MatchKind.Process ? r.UdpRecipe : null,
+                UdpRecipe = r.Mode == RoutingMode.Desync && r.Match is MatchKind.Process or MatchKind.IpSet ? r.UdpRecipe : null,
                 Server = r.Mode == RoutingMode.Proxy ? r.Server : null,
                 Dns = r.Dns,
                 Enabled = r.Enabled,

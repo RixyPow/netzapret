@@ -1115,6 +1115,9 @@ internal static class SupervisorHost
 
         // Профили по процессам (--applist): программы «напрямую» и программы со своим рецептом.
         var processDesync = ProcessDesyncLists.Read();
+
+        // Профили по спискам адресов (--ipset): выбранные руками TCP- и UDP-/игровые рецепты.
+        var ipSetDesync = IpSetDesyncLists.Read();
         if (modDirectApps.Count > 0)
         {
             var merged = ProcessDesyncLists.WithExtraDirect(processDesync, modDirectApps);
@@ -1187,7 +1190,14 @@ internal static class SupervisorHost
         // это расшифрованная игра на их адаптере (LocalNetworks.VirtualLans, 14.10).
         var lans = NetZapret.Core.Rules.LocalNetworks.VirtualLans;
 
-        var built = WinwsCommandLine.Build(preset, exclude, own, gameFilter, servers, fakeRange, udpOff, tun, settings.Capture, keep, lans, paths.Root, processDesync, tunnelServerDesync).ToList();
+        var built = WinwsCommandLine.Build(preset, exclude, own, gameFilter, servers, fakeRange, udpOff, tun, settings.Capture, keep, lans, paths.Root, processDesync, tunnelServerDesync, ipSetDesync).ToList();
+
+        if (ipSetDesync.HasAny)
+        {
+            Console.WriteLine($"Списки адресов со своими рецептами (--ipset): "
+                + $"TCP-профилей — {ipSetDesync.Profiles.Count}, "
+                + $"UDP/игровых профилей — {ipSetDesync.UdpProfiles.Count}.");
+        }
 
         if (processDesync.HasAny)
         {

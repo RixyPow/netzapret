@@ -756,8 +756,8 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         string? recipe = null;
         if (mode == RoutingMode.Desync && !string.IsNullOrWhiteSpace(request.Recipe))
         {
-            if (match is MatchKind.Ip or MatchKind.IpSet)
-                return new ModActionResult(false, "Рецепты десинка не применяются к адресным правилам (ip/ipset).");
+            if (match == MatchKind.Ip)
+                return new ModActionResult(false, "Рецепты десинка не применяются к одиночным IP/подсетям (match=ip).");
 
             var found = RecipeCatalog.Find(request.Recipe.Trim());
             if (found is null)
@@ -768,8 +768,8 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         string? udpRecipe = null;
         if (mode == RoutingMode.Desync && !string.IsNullOrWhiteSpace(request.UdpRecipe))
         {
-            if (match != MatchKind.Process)
-                return new ModActionResult(false, "UDP- и игровые рецепты применяются только к правилам программ (match=process).");
+            if (match is not (MatchKind.Process or MatchKind.IpSet))
+                return new ModActionResult(false, "UDP- и игровые рецепты применяются только к правилам программ (match=process) и списков адресов (match=ipset).");
 
             var foundUdp = UdpRecipeCatalog.Find(request.UdpRecipe.Trim());
             if (foundUdp is null)

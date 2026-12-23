@@ -931,7 +931,13 @@ public static class Doctor
             .Where(r => r.Enabled && !r.Off && r.Match == MatchKind.Process)
             .ToList();
 
-        if (processRules.Count == 0)
+        var ipSetDesyncRules = ruleSet.Rules
+            .Where(r => r.Enabled && !r.Off && r.Match == MatchKind.IpSet
+                && r.Mode == RoutingMode.Desync
+                && (!string.IsNullOrWhiteSpace(r.Recipe) || !string.IsNullOrWhiteSpace(r.UdpRecipe)))
+            .ToList();
+
+        if (processRules.Count == 0 && ipSetDesyncRules.Count == 0)
             return [];
 
         bool needsApplist = processRules.Any(r =>
@@ -940,24 +946,27 @@ public static class Doctor
             || (r.Mode == RoutingMode.Desync
                 && (!string.IsNullOrWhiteSpace(r.Recipe) || !string.IsNullOrWhiteSpace(r.UdpRecipe))));
 
-        var recipePrograms = processRules
+        var recipeTargets = processRules
+            .Concat(ipSetDesyncRules)
             .Where(r => r.Mode == RoutingMode.Desync
                 && !string.IsNullOrWhiteSpace(r.Recipe)
                 && !string.Equals(r.Recipe.Trim(), "pass", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(r.UdpRecipe?.Trim(), UdpRecipeCatalog.GameFilterId, StringComparison.OrdinalIgnoreCase))
-            .Select(r => r.Value)
+            .Select(r => r.Match == MatchKind.IpSet ? Path.GetFileName(r.Value) : r.Value)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        var wideUdpPrograms = processRules
+        var wideUdpTargets = processRules
+            .Concat(ipSetDesyncRules)
             .Where(r => r.Mode == RoutingMode.Desync
                 && UdpRecipeCatalog.Find(r.UdpRecipe) is { } udp
                 && (udp.NeedsWideUdp || udp.NeedsWideTcp))
-            .Select(r => r.Value)
+            .Select(r => r.Match == MatchKind.IpSet ? Path.GetFileName(r.Value) : r.Value)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
         var unknownUdp = processRules
+            .Concat(ipSetDesyncRules)
             .Where(r => r.Mode == RoutingMode.Desync
                 && !string.IsNullOrWhiteSpace(r.UdpRecipe)
                 && UdpRecipeCatalog.Find(r.UdpRecipe) is null)
@@ -971,26 +980,26 @@ public static class Doctor
                 + "правила десинка по программам (--applist) не применятся. Выберите другой пресет на вкладке «Десинк»."));
         }
 
-        if (wideUdpPrograms.Count > 0 && activePreset is not null
+        if (wideUdpTargets.Count > 0 && activePreset is not null
             && activePreset.GlobalArguments.Any(a => a.StartsWith("--wf-raw=", StringComparison.OrdinalIgnoreCase)))
         {
-            var sample = string.Join(", ", wideUdpPrograms.Take(4))
-                + (wideUdpPrograms.Count > 4 ? $" и ещё {wideUdpPrograms.Count - 4}" : string.Empty);
+            var sample = string.Join(", ", wideUdpTargets.Take(4))
+                + (wideUdpTargets.Count > 4 ? $" и ещё {wideUdpTargets.Count - 4}" : string.Empty);
             checks.Add(Warn($"В выбранном пресете «{activePreset.Name}» задан сырой фильтр перехвата (--wf-raw=): "
                 + $"автоматически расширить игровые порты 1024–65535 для {sample} не выйдет — выберите обычный пресет."));
         }
 
         if (unknownUdp.Count > 0)
         {
-            var sample = string.Join(", ", unknownUdp.Take(3).Select(r => $"{r.Value} («{r.UdpRecipe}»)"));
-            checks.Add(Warn($"Неизвестный UDP-рецепт у правил программ: {sample}. Выберите рецепт заново в «Маршрутах»."));
+            var sample = string.Join(", ", unknownUdp.Take(3).Select(r => $"{(r.Match == MatchKind.IpSet ? Path.GetFileName(r.Value) : r.Value)} («{r.UdpRecipe}»)"));
+            checks.Add(Warn($"Неизвестный UDP-рецепт в правилах маршрутов: {sample}. Выберите рецепт заново в «Маршрутах»."));
         }
 
-        if (recipePrograms.Count > 0 && settings.Capture == CaptureWidth.Sites)
+        if (recipeTargets.Count > 0 && settings.Capture == CaptureWidth.Sites)
         {
-            var sample = string.Join(", ", recipePrograms.Take(4))
-                + (recipePrograms.Count > 4 ? $" и ещё {recipePrograms.Count - 4}" : string.Empty);
-            checks.Add(Warn($"Для программ со своим рецептом десинка ({sample}) сейчас выбран узкий перехват «Только сайты» (80/443): "
+            var sample = string.Join(", ", recipeTargets.Take(4))
+                + (recipeTargets.Count > 4 ? $" и ещё {recipeTargets.Count - 4}" : string.Empty);
+            checks.Add(Warn($"Для маршрутов со своим рецептом десинка ({sample}) сейчас выбран узкий перехват «Только сайты» (80/443): "
                 + "нестандартные порты игр и клиентов в десинк не попадут. На вкладке «Десинк» выберите «Как в пресете» или «Шире»."));
         }
 

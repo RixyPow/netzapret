@@ -879,6 +879,27 @@ public partial class RoutesView : UserControl, IConfigRefreshable
 
         var mode = Describe(part);
         var recipe = ChosenRecipe(part);
+        var udpRecipe = part.Part.ByAddress ? ChosenUdpRecipe(part) : null;
+        string? modeTip = null;
+        if (recipe is not null && udpRecipe is not null)
+        {
+            var udpInfo = UdpRecipeCatalog.Find(udpRecipe);
+            var udpTip = udpInfo is not null
+                ? $"UDP и игры: {udpInfo.Title}\n{udpInfo.What}"
+                : $"UDP-рецепт «{udpRecipe}» не найден в каталоге.";
+            modeTip = RecipeLabel(recipe).Tip + "\n\n" + udpTip;
+        }
+        else if (recipe is not null)
+        {
+            modeTip = RecipeLabel(recipe).Tip;
+        }
+        else if (udpRecipe is not null)
+        {
+            var udpInfo = UdpRecipeCatalog.Find(udpRecipe);
+            modeTip = udpInfo is not null
+                ? $"UDP и игры: {udpInfo.Title}\n{udpInfo.What}"
+                : $"UDP-рецепт «{udpRecipe}» не найден в каталоге.";
+        }
 
         return new PartRow
         {
@@ -907,8 +928,9 @@ public partial class RoutesView : UserControl, IConfigRefreshable
             // сам по себе не говорит ничего: решает пресет, и решить он может
             // в том числе «не знаю такого имени».
             Mode = mode,
-            ModeTip = recipe is null ? null : RecipeLabel(recipe).Tip,
+            ModeTip = modeTip,
             Recipe = recipe,
+            UdpRecipe = udpRecipe,
 
             Color = (Brush)Application.Current.FindResource(color),
             Choice = choice,
@@ -3022,7 +3044,7 @@ public partial class RoutesView : UserControl, IConfigRefreshable
     /// Свой домен: «решает пресет» предлагается, только если пресет это имя
     /// знает. Иначе «десинк» без рецепта оставил бы его без обхода вовсе.
     /// </param>
-    private bool AskRecipe(string title, string domain, bool own, out string? recipe)
+    private bool AskRecipe(string title, string domain, bool own, out string? recipe, bool byAddress = false)
     {
         recipe = null;
 
@@ -3040,7 +3062,7 @@ public partial class RoutesView : UserControl, IConfigRefreshable
                 ? _preset
                 : new PresetReader().Load(presetPath);
 
-            var window = new RecipeWindow(title, domain, preset, presetOnlyIfKnown: own)
+            var window = new RecipeWindow(title, domain, preset, presetOnlyIfKnown: own, byAddress: byAddress)
             {
                 Owner = Window.GetWindow(this),
             };
@@ -3160,8 +3182,9 @@ public partial class RoutesView : UserControl, IConfigRefreshable
         {
             var parsed = RouteKeys.Parse(row.Key);
             bool isProgram = parsed is (RouteKeys.Program, _);
+            bool isIpSet = parsed is (RouteKeys.IpSet, _);
             bool canRecipe = parsed is (var kind, _) && RouteKeys.TakesRecipe(kind)
-                && (isProgram || row.Probe is { Length: > 0 });
+                && (isProgram || isIpSet || row.Probe is { Length: > 0 });
 
             var current = !row.Explicit && row.DefaultLabel is not null
                 ? PathPick.Default
@@ -3215,7 +3238,7 @@ public partial class RoutesView : UserControl, IConfigRefreshable
                 };
             }
 
-            var desyncNote = isProgram
+            var desyncNote = isProgram || isIpSet
                 ? row.Applied == 1 && !string.IsNullOrWhiteSpace(row.Recipe)
                     ? FormatProgramTcpNote(RecipeLabel(row.Recipe).Mode)
                     : "TCP: по секциям пресета"
@@ -3223,13 +3246,20 @@ public partial class RoutesView : UserControl, IConfigRefreshable
                     ? row.Mode
                     : canRecipe
                         ? "Чинит пресет; свой рецепт — кнопкой «Рецепт…», когда десинк выбран."
-                        : "Чинят секции пресета по адресам — своего рецепта у адресов нет.";
+                        : "Чинят секции пресета по адресам — своего рецепта у одиночных подсетей нет.";
 
             var existingDns = parsed is var (peekKind, peekValue)
                 ? UserRulesFile.Load().Entries
                     .FirstOrDefault(e => e.Match == RouteKeys.MatchOf(peekKind, peekValue) && e.Matches(peekValue))?.Dns
                 : null;
-            var dnsSettings = AppSettings.Load(AppSettings.DefaultPath);
+            var dnsSettings = currentSettings ?? AppSettings.Load(AppSettings.DefaultPath);
+            PathIpSetOptions? ipSetOptions = isIpSet
+                ? new PathIpSetOptions
+                {
+                    CaptureSitesOnly = dnsSettings.NeedsDesync && dnsSettings.Capture == CaptureWidth.Sites,
+                    UdpRecipe = row.UdpRecipe,
+                }
+                : null;
             var defaultRouteMode = row.Applied switch
             {
                 1 => RoutingMode.Desync,
@@ -3239,7 +3269,7 @@ public partial class RoutesView : UserControl, IConfigRefreshable
 
             var window = new PathWindow(row.Title, current, row.PoolId, row.DefaultLabel, canRecipe, desyncNote, _pools,
                 probe: row.Probe is { Length: > 0 } probe ? probe : null, specials: specials, program: programOptions,
-                dns: existingDns, dnsSettings: dnsSettings, defaultRouteMode: defaultRouteMode)
+                dns: existingDns, dnsSettings: dnsSettings, defaultRouteMode: defaultRouteMode, ipSet: ipSetOptions)
             {
                 Owner = Window.GetWindow(this),
             };
@@ -3268,10 +3298,10 @@ public partial class RoutesView : UserControl, IConfigRefreshable
             // Ушли с особого пути — его пины снимаются, пометка тоже.
             bool left = row.Special != RouteSpecial.None && LeaveSpecial(row, value, match);
 
-            // В sing-box DNS маршрутизируется по доменам, не по имени процесса (MatchKind.Process),
-            // поэтому для единых правил программ точечный dns: не записывается.
-            var selectedDns = isProgram ? null : window.SelectedDns;
-            bool dnsChanged = !isProgram
+            // В sing-box DNS маршрутизируется по доменам, не по имени процесса (MatchKind.Process)
+            // и не по спискам IP (MatchKind.IpSet), поэтому точечный dns: для них не записывается.
+            var selectedDns = isProgram || isIpSet ? null : window.SelectedDns;
+            bool dnsChanged = !(isProgram || isIpSet)
                 && !string.Equals(DnsProfiles.NormalizeId(existingDns), DnsProfiles.NormalizeId(selectedDns), StringComparison.OrdinalIgnoreCase);
 
             switch (window.Picked)
@@ -3304,9 +3334,9 @@ public partial class RoutesView : UserControl, IConfigRefreshable
                     Choose(row, PartRow.Off);
                     break;
 
-                case PathPick.Desync when window.RecipeWanted && (isProgram || row.Probe is { Length: > 0 }):
-                    AskLater(row.Key, value, isProgram ? string.Empty : row.Probe!, match, RoutingMode.Desync,
-                        udpRecipe: isProgram ? window.UdpRecipe : null,
+                case PathPick.Desync when window.RecipeWanted && (isProgram || isIpSet || row.Probe is { Length: > 0 }):
+                    AskLater(row.Key, value, (isProgram || isIpSet) ? string.Empty : row.Probe!, match, RoutingMode.Desync,
+                        udpRecipe: (isProgram || isIpSet) ? window.UdpRecipe : null,
                         dns: selectedDns);
                     break;
 
@@ -3315,8 +3345,9 @@ public partial class RoutesView : UserControl, IConfigRefreshable
                     Write(row.Key, value, match, RoutingMode.Desync, recipe: window.FoundRecipe, dns: selectedDns);
                     break;
 
-                case PathPick.Desync when isProgram:
+                case PathPick.Desync when isProgram || isIpSet:
                     if (row.Applied != 1
+                        || !row.Explicit
                         || !string.Equals(row.UdpRecipe ?? string.Empty, window.UdpRecipe ?? string.Empty, StringComparison.OrdinalIgnoreCase))
                     {
                         Write(row.Key, value, match, RoutingMode.Desync,
@@ -3699,7 +3730,7 @@ public partial class RoutesView : UserControl, IConfigRefreshable
             try
             {
                 var title = match == MatchKind.Process ? list : ServiceName(list);
-                if (!AskRecipe(title, example, key.StartsWith(RouteKeys.Own + "|", StringComparison.Ordinal), out var recipe))
+                if (!AskRecipe(title, example, key.StartsWith(RouteKeys.Own + "|", StringComparison.Ordinal), out var recipe, byAddress: match == MatchKind.IpSet))
                 {
                     // Отказ от выбора — отказ от всего действия. Список при
                     // этом остался на новом значении, и его надо вернуть.
@@ -3891,11 +3922,19 @@ public partial class RoutesView : UserControl, IConfigRefreshable
     /// хранится рядом: правило могли поправить в файле руками, и вторая копия
     /// разошлась бы с ним молча.
     /// </remarks>
-    private string? RecipeFor(string listPath) =>
+    private string? RecipeFor(string listPath, bool byAddress = false) =>
         _own.Entries.FirstOrDefault(e =>
-            e.Match == MatchKind.HostList
+            e.Match == (byAddress ? MatchKind.IpSet : MatchKind.HostList)
+            && !e.Off
             && e.Mode == RoutingMode.Desync
             && e.Matches(listPath))?.Recipe;
+
+    private string? UdpRecipeFor(string listPath) =>
+        _own.Entries.FirstOrDefault(e =>
+            e.Match == MatchKind.IpSet
+            && !e.Off
+            && e.Mode == RoutingMode.Desync
+            && e.Matches(listPath))?.UdpRecipe;
 
     /// <summary>
     /// Чем именно пойдёт эта часть.
@@ -3974,7 +4013,13 @@ public partial class RoutesView : UserControl, IConfigRefreshable
 
     /// <summary>Свой рецепт части каталога, если он действует; иначе <c>null</c>.</summary>
     private string? ChosenRecipe(ServiceRouting.PartStatus part) =>
-        !part.Off && part.Mode == RoutingMode.Desync && RecipeFor(part.Part.List) is { } stored && !string.IsNullOrWhiteSpace(stored)
+        !part.Off && part.Mode == RoutingMode.Desync && RecipeFor(part.Part.List, part.Part.ByAddress) is { } stored && !string.IsNullOrWhiteSpace(stored)
+            ? stored
+            : null;
+
+    /// <summary>Свой UDP-/игровой рецепт адресной части каталога, если он действует; иначе <c>null</c>.</summary>
+    private string? ChosenUdpRecipe(ServiceRouting.PartStatus part) =>
+        part.Part.ByAddress && !part.Off && part.Mode == RoutingMode.Desync && UdpRecipeFor(part.Part.List) is { } stored && !string.IsNullOrWhiteSpace(stored)
             ? stored
             : null;
 
@@ -3989,16 +4034,31 @@ public partial class RoutesView : UserControl, IConfigRefreshable
         if (part.Mode != RoutingMode.Desync)
             return part.DescribeMode();
 
+        var storedTcp = RecipeFor(part.Part.List, part.Part.ByAddress);
+        var storedUdp = part.Part.ByAddress ? UdpRecipeFor(part.Part.List) : null;
+        bool hasTcp = !string.IsNullOrWhiteSpace(storedTcp);
+        bool hasUdp = !string.IsNullOrWhiteSpace(storedUdp);
+
+        if (hasTcp && hasUdp)
+        {
+            var udpShort = UdpRecipeCatalog.Find(storedUdp)?.ShortTitle ?? storedUdp!.Trim();
+            return $"{RecipeLabel(storedTcp!).Mode} · {udpShort}";
+        }
+
         // Свой выбор важнее пресетовского: он и стоит первым в командной
         // строке. Хранится имя секции, показывается название приёма.
-        if (RecipeFor(part.Part.List) is { } stored && !string.IsNullOrWhiteSpace(stored))
-            return RecipeLabel(stored).Mode;
+        if (hasTcp)
+            return RecipeLabel(storedTcp!).Mode;
+
+        if (hasUdp)
+        {
+            var udpShort = UdpRecipeCatalog.Find(storedUdp)?.ShortTitle ?? storedUdp!.Trim();
+            return $"десинк: {udpShort}";
+        }
 
         if (_preset is null)
             return "десинк: пресет не выбран";
 
-        // Правила по адресам рецепта не получают: десинк отбирает трафик
-        // по имени в приветствии TLS, а в таких пакетах имени нет.
         if (part.Part.ByAddress)
             return "десинк";
 

@@ -76,10 +76,11 @@ internal static class RouteKeys
     /// Спрашивается ли для этой строки рецепт десинка.
     /// </summary>
     /// <remarks>
-    /// У правил по адресам не спрашивается: рецепт применяется по имени
-    /// в приветствии TLS либо по имени процесса (<c>--filter-applist</c>).
+    /// Домены, списки доменов, программы (<c>--filter-applist</c>) и списки адресов
+    /// (<c>--ipset</c>, ниже доменных секций пресета). Для одиночных подсетей <c>ip</c>
+    /// рецепта по-прежнему нет.
     /// </remarks>
-    public static bool TakesRecipe(string kind) => kind is HostList or Own or Program;
+    public static bool TakesRecipe(string kind) => kind is HostList or Own or Program or IpSet;
 
     /// <summary>
     /// Зоны, которыми задана строка.

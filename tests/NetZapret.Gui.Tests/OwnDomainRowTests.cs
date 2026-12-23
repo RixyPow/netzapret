@@ -119,12 +119,11 @@ public sealed class OwnDomainRowTests
     }
 
     [Fact]
-    public void A_recipe_is_asked_for_names_and_not_for_addresses()
+    public void A_recipe_is_asked_for_names_and_ipsets_but_not_single_subnets()
     {
-        // Рецепт применяется по имени в приветствии TLS. У правила
-        // по адресу имени нет, и любой рецепт отвечал бы «не помогает».
         Assert.True(RouteKeys.TakesRecipe(RouteKeys.Own));
         Assert.True(RouteKeys.TakesRecipe(RouteKeys.HostList));
-        Assert.False(RouteKeys.TakesRecipe(RouteKeys.IpSet));
+        Assert.True(RouteKeys.TakesRecipe(RouteKeys.IpSet));
+        Assert.False(RouteKeys.TakesRecipe(RouteKeys.Subnet));
     }
 }

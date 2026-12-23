@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using NetZapret.Core;
+using NetZapret.Core.Rules;
 using NetZapret.Gui.Views;
 using Xunit;
 
@@ -18,7 +19,7 @@ public sealed class ProgramRoutesGuiTests
         Assert.True(RouteKeys.TakesRecipe(RouteKeys.Program));
         Assert.True(RouteKeys.TakesRecipe(RouteKeys.HostList));
         Assert.True(RouteKeys.TakesRecipe(RouteKeys.Own));
-        Assert.False(RouteKeys.TakesRecipe(RouteKeys.IpSet));
+        Assert.True(RouteKeys.TakesRecipe(RouteKeys.IpSet));
         Assert.False(RouteKeys.TakesRecipe(RouteKeys.Subnet));
     }
 
@@ -104,6 +105,52 @@ public sealed class ProgramRoutesGuiTests
                 Assert.Contains(texts, t => t.Contains("Game Filter (игры TCP + UDP)", StringComparison.Ordinal));
                 // При выбранном game-filter перехват 1024-65535 расширяется сам — предупреждения про «Только сайты» нет.
                 Assert.DoesNotContain(texts, t => t.Contains("Только сайты", StringComparison.Ordinal));
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public void PathWindow_for_ipset_desync_shows_tcp_and_udp_recipe_controls_without_dns_picker()
+    {
+        Sta.Run(() =>
+        {
+            var window = new PathWindow(
+                title: "Игровые серверы (адреса)",
+                current: PathPick.Desync,
+                pool: null,
+                defaultLabel: "выключено",
+                canRecipe: true,
+                desyncNote: "TCP: по секциям пресета",
+                pools: null,
+                probe: null,
+                specials: null,
+                program: null,
+                dns: null,
+                dnsSettings: new AppSettings(),
+                defaultRouteMode: RoutingMode.Desync,
+                ipSet: new PathIpSetOptions
+                {
+                    CaptureSitesOnly = false,
+                    UdpRecipe = "game-udp-fake",
+                });
+
+            try
+            {
+                window.ApplyTemplate();
+
+                Assert.Equal("game-udp-fake", window.UdpRecipe);
+                Assert.Null(window.SelectedDns);
+
+                var texts = CollectTexts(window);
+                Assert.Contains(texts, t => t.Contains("Рецепт TCP", StringComparison.Ordinal));
+                Assert.Contains(texts, t => t.Contains("UDP и игры: Игровой UDP", StringComparison.Ordinal));
+                Assert.Contains(texts, t => t.Contains("Подделка игрового UDP", StringComparison.Ordinal));
+                // Для списков IP блок выбора доменного DNS не показывается.
+                Assert.DoesNotContain(texts, t => t.Contains("DNS для этого маршрута", StringComparison.Ordinal));
             }
             finally
             {

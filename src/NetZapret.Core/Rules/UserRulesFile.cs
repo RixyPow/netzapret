@@ -90,7 +90,7 @@ public sealed class UserRulesFile
                     Value = r.Value,
                     Mode = r.Mode,
                     Recipe = r.Recipe,
-                    UdpRecipe = r.Mode == RoutingMode.Desync && r.Match == MatchKind.Process ? r.UdpRecipe : null,
+                    UdpRecipe = r.Mode == RoutingMode.Desync && r.Match is MatchKind.Process or MatchKind.IpSet ? r.UdpRecipe : null,
                     Server = r.Mode == RoutingMode.Proxy ? r.Server : null,
                     Dns = r.Dns,
                     Enabled = r.Enabled,
@@ -188,9 +188,9 @@ public sealed class UserRulesFile
             // Рецепт хранится только у десинка: у прочих режимов ему нечего
             // означать, а оставленный при смене режима он всплыл бы потом
             // необъяснимой строкой в файле. Пул — так же, только у VPN.
-            // UDP-рецепт — только у программы в режиме десинка.
+            // UDP-рецепт — у программы и у списка адресов в режиме десинка.
             Recipe = mode == RoutingMode.Desync ? recipe : null,
-            UdpRecipe = mode == RoutingMode.Desync && match == MatchKind.Process && !string.IsNullOrWhiteSpace(udpRecipe)
+            UdpRecipe = mode == RoutingMode.Desync && match is MatchKind.Process or MatchKind.IpSet && !string.IsNullOrWhiteSpace(udpRecipe)
                 ? udpRecipe.Trim()
                 : null,
             Server = mode == RoutingMode.Proxy && !string.IsNullOrWhiteSpace(server) ? server.Trim() : null,
@@ -499,7 +499,7 @@ public sealed class UserRulesFile
                 if (!string.IsNullOrWhiteSpace(entry.Recipe))
                     builder.AppendLine($"    recipe: {Quote(entry.Recipe)}");
 
-                if (!entry.Off && entry.Mode == RoutingMode.Desync && entry.Match == MatchKind.Process
+                if (!entry.Off && entry.Mode == RoutingMode.Desync && entry.Match is MatchKind.Process or MatchKind.IpSet
                     && !string.IsNullOrWhiteSpace(entry.UdpRecipe))
                 {
                     builder.AppendLine($"    udp_recipe: {Quote(entry.UdpRecipe)}");

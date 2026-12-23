@@ -103,6 +103,18 @@ public sealed record PathProgramOptions
 }
 
 /// <summary>
+/// Дополнительные сведения для окна пути списка адресов (<see cref="MatchKind.IpSet"/>).
+/// </summary>
+public sealed record PathIpSetOptions
+{
+    /// <summary>Включён ли узкий перехват «Только сайты» (80/443) на вкладке «Десинк».</summary>
+    public bool CaptureSitesOnly { get; init; }
+
+    /// <summary>Выбранный UDP- или игровой рецепт списка адресов (<see cref="UdpRecipeCatalog"/>); <c>null</c> — по пресету.</summary>
+    public string? UdpRecipe { get; init; }
+}
+
+/// <summary>
 /// Путь маршрута отдельным окном: выключено, напрямую, десинк с рецептом,
 /// через VPN с пулом серверов.
 /// </summary>
@@ -160,6 +172,7 @@ public partial class PathWindow : Window
 
     private readonly PathSpecials _specials;
     private readonly PathProgramOptions? _program;
+    private readonly PathIpSetOptions? _ipSet;
     private bool _programAutoFill;
 
     private readonly bool _canRecipe;
@@ -204,15 +217,18 @@ public partial class PathWindow : Window
         string? dns = null,
         AppSettings? dnsSettings = null,
         RoutingMode? defaultRouteMode = null,
-        string? routerAddress = null)
+        string? routerAddress = null,
+        PathIpSetOptions? ipSet = null)
     {
         InitializeComponent();
 
         _specials = specials ?? new PathSpecials();
         _program = program;
+        _ipSet = ipSet;
         _programAutoFill = program?.AutoFill ?? true;
-        UdpRecipe = string.IsNullOrWhiteSpace(program?.UdpRecipe) ? null : program.UdpRecipe.Trim();
-        SelectedDns = program is null ? DnsProfiles.NormalizeId(dns) : null;
+        var initialUdp = program?.UdpRecipe ?? ipSet?.UdpRecipe;
+        UdpRecipe = string.IsNullOrWhiteSpace(initialUdp) ? null : initialUdp.Trim();
+        SelectedDns = program is null && ipSet is null ? DnsProfiles.NormalizeId(dns) : null;
         _dnsSettings = dnsSettings;
         _defaultRouteMode = defaultRouteMode;
         _routerAddress = InitialRouterAddress(dnsSettings, routerAddress);
@@ -273,9 +289,9 @@ public partial class PathWindow : Window
                 ResourcesNeedRestart = true;
         };
 
-        // В sing-box DNS маршрутизируется по доменам, не по имени процесса (MatchKind.Process),
-        // поэтому блок выбора DNS показывается только для доменных маршрутов и списков.
-        if (canRecipe && _program is null)
+        // В sing-box DNS маршрутизируется по доменам, не по имени процесса (MatchKind.Process)
+        // и не по списку IP (MatchKind.IpSet), поэтому блок выбора DNS показывается только для доменов.
+        if (canRecipe && _program is null && _ipSet is null)
         {
             InitDnsPicker();
             if (_shouldProbeRouter)
@@ -308,6 +324,29 @@ public partial class PathWindow : Window
             Options.Children.Add(Card(PathPick.Desync, "Десинк", progDesyncNote,
                 Picked == PathPick.Desync ? ProgramDesyncInside() : null,
                 tip: "Выводит программу из VPN.\n\nTCP: без рецепта работают секции пресета; свой рецепт применяется ко всему TCP программы (кроме российских сетей) через --applist.\n\nUDP и игры: точечный Game Filter (Flowseal ALT11, TCP+UDP 1024–65535), игровой UDP-десинк, QUIC/HTTP3 или щит «Не трогать UDP» только для этой программы."));
+        }
+        else if (_ipSet is not null)
+        {
+            Options.Children.Add(Card(PathPick.Direct, "Напрямую", null,
+                tip: "Мимо VPN и без десинка: адресные секции пресета для этого списка выключаются."));
+
+            var udpInfo = UdpRecipeCatalog.Find(UdpRecipe);
+            var ipSetDesyncNote = _desyncNote;
+
+            if (udpInfo is not null)
+                ipSetDesyncNote += $"\nUDP и игры: {udpInfo.Title}";
+
+            if (_ipSet.CaptureSitesOnly && udpInfo?.IsGameFilter != true)
+            {
+                ipSetDesyncNote += "\nПерехват «Только сайты» (80/443) — нестандартные порты TCP в десинк не попадут.";
+            }
+
+            Options.Children.Add(Card(PathPick.Desync, "Десинк", ipSetDesyncNote,
+                Picked == PathPick.Desync ? ProgramDesyncInside() : null,
+                tip: "Применяет выбранный рецепт к подсетям этого списка через --ipset.\n\n"
+                    + "TCP и активные UDP-профили стоят ниже доменных секций пресета (не мешают YouTube/Discord) и выше глобального Game Filter; "
+                    + "«Не трогать UDP» защищает UDP этих подсетей от пресета и Game Filter.\n\n"
+                    + "Для отдельной игры на общем облаке (Cloudflare/OVH/AWS) точечнее правило на программу (*.exe)."));
         }
         else
         {

@@ -115,6 +115,39 @@ public static class RouteWhy
                     : "туннель:          нативно по процессу (весь трафик программы)");
             }
         }
+        else if (decision.Rule is { Match: MatchKind.IpSet } ipSetRule
+            && settings.NeedsDesync
+            && engines.Effective(decision.Mode, tunnelUp) == RoutingMode.Desync
+            && (!string.IsNullOrWhiteSpace(ipSetRule.Recipe) || !string.IsNullOrWhiteSpace(ipSetRule.UdpRecipe)))
+        {
+            var udpRecipe = NetZapret.Zapret.UdpRecipeCatalog.Find(ipSetRule.UdpRecipe);
+            bool hasUdp = !string.IsNullOrWhiteSpace(ipSetRule.UdpRecipe);
+
+            if (string.IsNullOrWhiteSpace(ipSetRule.Recipe))
+            {
+                lines.Add(udpRecipe is { IsGameFilter: true }
+                    ? "десинк (TCP):     точечный Game Filter по списку адресов (порты 1024–65535, --ipset, ниже доменных секций)"
+                    : "десинк:           по секциям пресета");
+            }
+            else if (string.Equals(ipSetRule.Recipe.Trim(), "pass", StringComparison.OrdinalIgnoreCase))
+            {
+                lines.Add("десинк (TCP):     не трогает TCP этого списка адресов (--ipset, ниже доменных секций и до Game Filter)");
+            }
+            else
+            {
+                lines.Add($"десинк:           свой TCP-рецепт «{ipSetRule.Recipe}» по списку адресов (--ipset, ниже доменных секций)");
+            }
+
+            if (hasUdp)
+            {
+                lines.Add(udpRecipe switch
+                {
+                    { IsPass: true } => "десинк (UDP):     не трогает UDP этого списка адресов (--ipset, мимо пресета и Game Filter)",
+                    not null => $"десинк (UDP):     {udpRecipe.Title} (--ipset, порты {udpRecipe.Ports})",
+                    null => $"десинк (UDP):     неизвестный рецепт «{ipSetRule.UdpRecipe}» (профиль не создастся)",
+                });
+            }
+        }
 
         if (connection.Hostname is { } host && settings.NeedsDesync)
         {

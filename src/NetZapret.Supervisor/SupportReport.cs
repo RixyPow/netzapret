@@ -274,6 +274,27 @@ public static class SupportReport
             }
         }
 
+        AddFile(parts, "desync-ipsets.json", At(root, NetZapret.Zapret.IpSetDesyncLists.DefaultPath));
+
+        var desyncIpSetsDir = At(root, NetZapret.Zapret.WinwsCommandLine.IpSetListsDirectory);
+        if (Directory.Exists(desyncIpSetsDir))
+        {
+            try
+            {
+                foreach (var ipList in Directory.EnumerateFiles(desyncIpSetsDir, "*.txt")
+                    .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+                {
+                    AddFile(parts, "desync-ipsets/" + Path.GetFileName(ipList), ipList);
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+
         AddFile(parts, "desync-ipset-off.txt", At(root, Path.Combine("runtime", "desync-ipset-off.txt")));
         AddFile(parts, "desync-udp-off.txt", At(root, Path.Combine("runtime", "desync-udp-off.txt")));
         AddFile(parts, "winws2-args.txt", At(root, NetZapret.Zapret.WinwsCommandLine.DefaultArgsSnapshotPath));

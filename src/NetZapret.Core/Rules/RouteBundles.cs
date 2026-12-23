@@ -298,7 +298,7 @@ public static class RouteBundles
                     Off = entry.Off,
                     Enabled = entry.Enabled,
                     Recipe = !entry.Off && entry.Mode == RoutingMode.Desync ? entry.Recipe : null,
-                    UdpRecipe = !entry.Off && entry.Mode == RoutingMode.Desync && entry.Match == MatchKind.Process ? entry.UdpRecipe : null,
+                    UdpRecipe = !entry.Off && entry.Mode == RoutingMode.Desync && entry.Match is MatchKind.Process or MatchKind.IpSet ? entry.UdpRecipe : null,
                     Pool = PoolOf(entry, settings),
                     Dns = !entry.Off && entry.Match is MatchKind.Domain or MatchKind.HostList ? DnsProfiles.NormalizeId(entry.Dns) : null,
                     List = list,
@@ -781,7 +781,7 @@ public static class RouteBundles
         {
             Value = target,
             Recipe = !route.Default && !route.Off && route.Mode == RoutingMode.Desync ? route.Recipe : null,
-            UdpRecipe = !route.Default && !route.Off && route.Mode == RoutingMode.Desync && route.Match == MatchKind.Process ? route.UdpRecipe : null,
+            UdpRecipe = !route.Default && !route.Off && route.Mode == RoutingMode.Desync && route.Match is MatchKind.Process or MatchKind.IpSet ? route.UdpRecipe : null,
             Pool = !route.Default && !route.Off && route.Mode == RoutingMode.Proxy ? route.Pool : null,
             Dns = cleanedDns,
             List = listed
@@ -898,7 +898,7 @@ public static class RouteBundles
         if (!route.Off)
         {
             var recipe = before.Mode == RoutingMode.Desync ? before.Recipe : null;
-            var udpRecipe = before.Mode == RoutingMode.Desync && before.Match == MatchKind.Process ? before.UdpRecipe : null;
+            var udpRecipe = before.Mode == RoutingMode.Desync && before.Match is MatchKind.Process or MatchKind.IpSet ? before.UdpRecipe : null;
             var dns = before.Match is MatchKind.Domain or MatchKind.HostList ? DnsProfiles.NormalizeId(before.Dns) : null;
 
             if (before.Mode != route.Mode

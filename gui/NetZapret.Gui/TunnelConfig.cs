@@ -804,6 +804,9 @@ internal static class TunnelConfig
             // программы с выбранным руками рецептом десинка.
             WriteProcessDesync(settings, ruleSet, zapretRoot);
 
+            // Правила по спискам адресов (--ipset): выбранные руками TCP- и UDP-/игровые рецепты.
+            WriteIpSetDesync(settings, ruleSet, zapretRoot);
+
             // Игровой UDP Riot — из перехвата winws2, если его часть не на «десинке».
             UdpOffDesync.Write(UdpOffDesync.Choose(new RuleEngine(ruleSet), zapretRoot));
 
@@ -1119,6 +1122,159 @@ internal static class TunnelConfig
         {
             Note("программные списки десинка (--applist) не собрались: " + ex.GetBaseException().Message);
             ProcessDesyncLists.Write(new ProcessDesyncConfig());
+        }
+    }
+
+    /// <summary>
+    /// Раскладывает адресные правила (<see cref="MatchKind.IpSet"/>) в режиме десинка с выбранными
+    /// TCP- и/или UDP-/игровыми рецептами в файлы <c>runtime/desync-ipsets/</c> для <c>winws2 --ipset</c>.
+    /// </summary>
+    private static void WriteIpSetDesync(AppSettings settings, RuleSet ruleSet, string? zapretRoot)
+    {
+        try
+        {
+            var byRecipe = new Dictionary<string, (List<string> Cidrs, List<string> Sources)>(StringComparer.OrdinalIgnoreCase);
+            var byUdpRecipe = new Dictionary<(string UdpId, bool IncludeGameFilterTcp), (List<string> Cidrs, List<string> Sources)>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var rule in ruleSet.Rules)
+            {
+                if (!rule.Enabled || rule.Off || rule.Match != MatchKind.IpSet)
+                    continue;
+
+                var listKey = rule.Value.Replace('\\', '/').Trim();
+                if (listKey.Length == 0 || !seen.Add(listKey))
+                    continue;
+
+                if (rule.Mode != RoutingMode.Desync)
+                    continue;
+
+                bool hasTcp = !string.IsNullOrWhiteSpace(rule.Recipe);
+                bool hasUdp = !string.IsNullOrWhiteSpace(rule.UdpRecipe);
+                if (!hasTcp && !hasUdp)
+                    continue;
+
+                var cidrs = AddressListReader.Expand([rule.Value], zapretRoot, out _);
+                if (cidrs.Count == 0)
+                    continue;
+
+                var sourceName = Path.GetFileName(rule.Value.Replace('\\', '/'));
+
+                if (hasTcp)
+                {
+                    var key = rule.Recipe!.Trim();
+                    if (!byRecipe.TryGetValue(key, out var bucket))
+                    {
+                        bucket = ([], []);
+                        byRecipe[key] = bucket;
+                    }
+
+                    bucket.Cidrs.AddRange(cidrs);
+                    if (!string.IsNullOrWhiteSpace(sourceName))
+                        bucket.Sources.Add(sourceName);
+                }
+
+                if (hasUdp)
+                {
+                    var udpId = rule.UdpRecipe!.Trim();
+                    bool includeGfTcp = string.Equals(udpId, UdpRecipeCatalog.GameFilterId, StringComparison.OrdinalIgnoreCase)
+                        && !hasTcp;
+                    var udpKey = (udpId.ToLowerInvariant(), includeGfTcp);
+
+                    if (!byUdpRecipe.TryGetValue(udpKey, out var udpBucket))
+                    {
+                        udpBucket = ([], []);
+                        byUdpRecipe[udpKey] = udpBucket;
+                    }
+
+                    udpBucket.Cidrs.AddRange(cidrs);
+                    if (!string.IsNullOrWhiteSpace(sourceName))
+                        udpBucket.Sources.Add(sourceName);
+                }
+            }
+
+            if (byRecipe.Count == 0 && byUdpRecipe.Count == 0)
+            {
+                IpSetDesyncLists.Write(WinwsCommandLine.WriteIpSetLists([]));
+                return;
+            }
+
+            var resolvedGroups = new List<(string Name, IReadOnlyList<string> Steps, IReadOnlyList<string> Cidrs, IReadOnlyList<string> SourceLists)>();
+            var resolvedUdpGroups = new List<(UdpRecipe Recipe, bool IncludeGameFilterTcp, IReadOnlyList<string> Cidrs, IReadOnlyList<string> SourceLists, bool WithQuicUpgrade)>();
+
+            ZapretPreset? loadedPreset = null;
+            IReadOnlyDictionary<string, string>? providers = null;
+            bool needPreset = byRecipe.Count > 0
+                || byUdpRecipe.Keys.Any(k => UdpRecipeCatalog.Find(k.UdpId)?.OptionalQuicUpgrade == true);
+
+            if (needPreset && settings.PresetName is { } name && ZapretPaths.FindPreset(name) is { } presetPath)
+            {
+                try
+                {
+                    if (ZapretPaths.Discover() is { } paths)
+                        providers = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory));
+                }
+                catch (Exception)
+                {
+                }
+
+                loadedPreset = YoutubeAddon.Apply(new PresetReader().Load(presetPath), settings.Youtube, zapretRoot, providers);
+                loadedPreset = DiscordAddon.Apply(loadedPreset, settings.Discord, zapretRoot, providers);
+            }
+
+            if (byRecipe.Count > 0 && loadedPreset is not null)
+            {
+                foreach (var (recipeName, (cidrs, sources)) in byRecipe)
+                {
+                    var recipe = RecipeResolver.Find(loadedPreset, recipeName, providers);
+
+                    if (!recipe.Found)
+                    {
+                        Note($"TCP-рецепт списка адресов «{recipeName}» не найден ни в пресете «{loadedPreset.Name}», "
+                            + $"ни в каталоге — профиль не создан ({string.Join(", ", sources.Distinct(StringComparer.OrdinalIgnoreCase))})");
+                        continue;
+                    }
+
+                    if (recipe.MissingModules.Count > 0)
+                    {
+                        Note($"TCP-рецепт списка адресов «{recipeName}» требует модулей, которых пресет «{loadedPreset.Name}» "
+                            + $"не подключает: {string.Join(", ", recipe.MissingModules)} — профиль не создан");
+                        continue;
+                    }
+
+                    if (!recipe.Runnable)
+                    {
+                        Note($"TCP-рецепт списка адресов «{recipeName}» несовместим с пресетом «{loadedPreset.Name}» — профиль не создан");
+                        continue;
+                    }
+
+                    resolvedGroups.Add((recipeName, recipe.Steps, cidrs, sources));
+                }
+            }
+
+            bool hasQuicUpgrade = UdpRecipeCatalog.HasQuicUpgrade(loadedPreset);
+
+            foreach (var ((udpId, includeGfTcp), (cidrs, sources)) in byUdpRecipe)
+            {
+                var udpRecipe = UdpRecipeCatalog.Find(udpId);
+                if (udpRecipe is null)
+                {
+                    Note($"UDP-рецепт списка адресов «{udpId}» не найден в каталоге — профиль не создан "
+                        + $"({string.Join(", ", sources.Distinct(StringComparer.OrdinalIgnoreCase))})");
+                    continue;
+                }
+
+                resolvedUdpGroups.Add((udpRecipe, includeGfTcp, cidrs, sources, hasQuicUpgrade));
+            }
+
+            IpSetDesyncLists.Write(WinwsCommandLine.WriteIpSetLists(
+                resolvedGroups,
+                byUdpRecipe: resolvedUdpGroups));
+        }
+        catch (Exception ex)
+        {
+            Note("адресные списки десинка (--ipset) не собрались: " + ex.GetBaseException().Message);
+            IpSetDesyncLists.Write(new IpSetDesyncConfig());
         }
     }
 

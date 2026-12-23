@@ -148,6 +148,7 @@ public partial class RecipeWindow : Window
     private readonly string _domain;
     private readonly ZapretPreset _preset;
     private readonly bool _presetOnlyIfKnown;
+    private readonly bool _byAddress;
     private readonly List<RecipeRow> _rows = [];
 
     private CancellationTokenSource? _work;
@@ -176,13 +177,14 @@ public partial class RecipeWindow : Window
     /// не стоит ни в одном списке пресета, и «десинк» без рецепта оставлял
     /// его без обхода вовсе — а в строке стояло «десинк», как будто работает.
     /// </param>
-    public RecipeWindow(string title, string domain, ZapretPreset preset, bool presetOnlyIfKnown = false)
+    public RecipeWindow(string title, string domain, ZapretPreset preset, bool presetOnlyIfKnown = false, bool byAddress = false)
     {
         InitializeComponent();
 
         _domain = domain;
         _preset = preset;
         _presetOnlyIfKnown = presetOnlyIfKnown;
+        _byAddress = byAddress;
 
         Head.Text = $"Чем чинить {title}";
 
@@ -194,7 +196,7 @@ public partial class RecipeWindow : Window
 
         if (string.IsNullOrWhiteSpace(domain))
         {
-            Title = "Рецепт десинка для программы";
+            Title = byAddress ? "Рецепт десинка для списка адресов" : "Рецепт десинка для программы";
             TestButton.Visibility = Visibility.Collapsed;
             StopButton.Visibility = Visibility.Collapsed;
         }
@@ -308,8 +310,12 @@ public partial class RecipeWindow : Window
 
             if (string.IsNullOrWhiteSpace(_domain))
             {
-                HeadInfo.Content = "Выбранный рецепт применится к TCP-трафику программы (кроме российских сетей) через --applist.\n\n"
-                    + "«Решает пресет» — без отдельного рецепта, сработают секции пресета.";
+                HeadInfo.Content = _byAddress
+                    ? "Выбранный TCP-рецепт применится к подсетям этого списка (--ipset, кроме локальных и российских сетей) "
+                        + "строго ниже доменных секций пресета и выше глобального Game Filter.\n\n"
+                        + "«Решает пресет» — без отдельного рецепта, сработают секции пресета."
+                    : "Выбранный рецепт применится к TCP-трафику программы (кроме российских сетей) через --applist.\n\n"
+                        + "«Решает пресет» — без отдельного рецепта, сработают секции пресета.";
             }
             else if (_presetOnlyIfKnown)
             {
