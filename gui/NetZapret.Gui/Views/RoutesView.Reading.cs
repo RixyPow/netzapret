@@ -167,15 +167,20 @@ public partial class RoutesView
     {
         if (_shared is { } shared)
         {
+            Themes.Changed -= shared.OnThemeChanged;
             shared._reading++;
             shared._fill++;
-            shared._searchDebounce.Stop();
-            shared.StopHover();
-            shared.ClearMark();
             CancelSafely(Interlocked.Exchange(ref shared._icons, null));
 
-            if (shared.Parent is System.Windows.Controls.ContentControl host)
-                host.Content = null;
+            if (shared.Dispatcher.CheckAccess())
+            {
+                shared._searchDebounce.Stop();
+                shared.StopHover();
+                shared.ClearMark();
+
+                if (shared.Parent is System.Windows.Controls.ContentControl host)
+                    host.Content = null;
+            }
         }
 
         _shared = null;
@@ -189,32 +194,48 @@ public partial class RoutesView
         int reading = ++_reading;
         var statusBefore = Status.Text;
 
-        // Прочитанное заранее — показать сразу. Если с момента прогрева ни один
-        // файл настроек/правил/hosts/списков не менялся и прогрев свежий,
-        // повторный полный ReadAll не запускаем.
-        if (_early is { IsCompletedSuccessfully: true } early)
+        // Прочитанное заранее — показать сразу (в том числе если прогрев ещё в полёте,
+        // чтобы не запускать второй параллельный ReadAll поверх уже идущего).
+        // Если с момента прогрева ни один файл настроек/правил/hosts/списков не менялся
+        // и прогрев свежий, повторный полный ReadAll не запускаем.
+        var early = Interlocked.Exchange(ref _early, null);
+        if (early is not null && !early.IsFaulted && !early.IsCanceled)
         {
-            _early = null;
-
-            // При самом первом показе даём кадру завершить InitializeComponent и
-            // смену видимости, чтобы раскладка карточек не накладывалась на них
-            // в один длинный синхронный тик (1,6 с в отчёте 03.12).
-            if (_cards.Count == 0)
+            RoutesData? prefetched = null;
+            try
             {
-                await Dispatcher.Yield(DispatcherPriority.Render);
+                // При самом первом показе даём кадру завершить InitializeComponent и
+                // смену видимости, чтобы раскладка карточек не накладывалась на них
+                // в один длинный синхронный тик (1,6 с в отчёте 03.12).
+                if (_cards.Count == 0 && early.IsCompletedSuccessfully)
+                {
+                    await Dispatcher.Yield(DispatcherPriority.Render);
 
-                if (reading != _reading || !IsVisible)
-                    return;
+                    if (reading != _reading || !IsVisible)
+                        return;
+                }
+
+                prefetched = await early;
+            }
+            catch (Exception)
+            {
+                // Прогрев сорвался — ниже выполним обычное чтение с показом ошибки.
             }
 
-            var prefetched = early.Result;
-            Apply(prefetched, statusBefore);
-            statusBefore = Status.Text;
-
-            if (DateTime.UtcNow - prefetched.ReadAtUtc < TimeSpan.FromMinutes(5)
-                && CurrentStamp(prefetched.PresetPath) == prefetched.Stamp)
-            {
+            if (reading != _reading || !IsVisible)
                 return;
+
+            if (prefetched is not null)
+            {
+                Apply(prefetched, statusBefore);
+                statusBefore = Status.Text;
+
+                if (DateTime.UtcNow - prefetched.ReadAtUtc < TimeSpan.FromMinutes(5))
+                {
+                    var currentStamp = await Task.Run(() => CurrentStamp(prefetched.PresetPath));
+                    if (reading != _reading || !IsVisible || currentStamp == prefetched.Stamp)
+                        return;
+                }
             }
         }
 

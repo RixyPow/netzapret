@@ -124,7 +124,40 @@ public partial class DoctorView : UserControl
     {
         InitializeComponent();
 
-        Loaded += (_, _) => Run();
+        Loaded += (_, _) =>
+        {
+            Themes.Changed -= OnThemeChanged;
+            Themes.Changed += OnThemeChanged;
+            Run();
+        };
+        Unloaded += (_, _) => Themes.Changed -= OnThemeChanged;
+    }
+
+    private void OnThemeChanged()
+    {
+        if (!Dispatcher.CheckAccess() || !IsLoaded)
+            return;
+
+        LayTiles();
+        FillDetails();
+
+        if (AnswerCard.Visibility == Visibility.Visible && Chain.Visibility == Visibility.Visible)
+        {
+            static void Refresh(ContentControl host)
+            {
+                if (host.Content is { } item)
+                {
+                    host.Content = null;
+                    host.Content = item;
+                }
+            }
+
+            Refresh(LinkProgram);
+            Refresh(LinkRule);
+            Refresh(LinkPath);
+            Refresh(LinkDns);
+            Refresh(LinkTarget);
+        }
     }
 
     internal static string KindOf(DoctorLevel level) => level switch

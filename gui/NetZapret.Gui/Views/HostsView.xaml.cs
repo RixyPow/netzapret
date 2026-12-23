@@ -83,13 +83,33 @@ public partial class HostsView : UserControl
                 Filter();
         };
 
-        Loaded += (_, _) => Reload();
+        Loaded += (_, _) =>
+        {
+            Themes.Changed -= OnThemeChanged;
+            Themes.Changed += OnThemeChanged;
+            Reload();
+        };
         Unloaded += (_, _) =>
         {
+            Themes.Changed -= OnThemeChanged;
             _reloadGen++;
             _searchDebounce.Stop();
-            Interlocked.Exchange(ref _work, null)?.Cancel();
+            CancelSafely(Interlocked.Exchange(ref _work, null));
         };
+    }
+
+    private static void CancelSafely(CancellationTokenSource? cts)
+    {
+        try { cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
+
+    private void OnThemeChanged()
+    {
+        if (!Dispatcher.CheckAccess() || !IsLoaded)
+            return;
+
+        ShowSources();
     }
 
     private async void Reload()
@@ -318,7 +338,10 @@ public partial class HostsView : UserControl
             ? $"Выбрано: {count}, из них скрыто отбором {hidden}"
             : $"Выбрано: {count}";
 
+        bool wasVisible = BulkBar.Visibility == Visibility.Visible;
         BulkBar.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (count > 0 && !wasVisible && IsLoaded)
+            Motion.Reveal(BulkBar, dy: -4, ms: 140);
         DeleteButton.IsEnabled = count > 0;
         EnableButton.IsEnabled = selected.Any(l => !l.Row.Enabled);
         DisableButton.IsEnabled = selected.Any(l => l.Row.Enabled);
@@ -440,7 +463,14 @@ public partial class HostsView : UserControl
         Reload();
         Say(said);
 
-        await Task.Run(HostsEditor.FlushDns);
+        try
+        {
+            await Task.Run(HostsEditor.FlushDns);
+        }
+        catch (Exception)
+        {
+            // Сброс кэша DNS — вспомогательный шаг; ошибка ipconfig не должна ронять окно.
+        }
     }
 
     private void OnRowMenu(object sender, RoutedEventArgs e)
@@ -712,7 +742,7 @@ public partial class HostsView : UserControl
     private async void OnCheck(object sender, RoutedEventArgs e)
     {
         using var work = new CancellationTokenSource();
-        Interlocked.Exchange(ref _work, work)?.Cancel();
+        CancelSafely(Interlocked.Exchange(ref _work, work));
         var token = work.Token;
 
         CheckButton.IsEnabled = false;

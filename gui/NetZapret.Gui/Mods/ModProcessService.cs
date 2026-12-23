@@ -77,16 +77,40 @@ internal sealed class ModProcessService : SupervisedService
         if (!File.Exists(_executableFullPath))
             return $"Файл службы мода «{_modId}» не найден: {_executableFullPath}";
 
-        if (ModDiscovery.IsReparsePoint(_executableFullPath))
-            return $"Файл службы мода «{_modId}» является символической ссылкой — запуск запрещён.";
+        if (ModDiscovery.IsReparsePoint(_executableFullPath) || HasReparsePointAncestor(_executableFullPath, _modDirectory))
+            return $"Файл службы мода «{_modId}» (или его родительский каталог) является символической ссылкой — запуск запрещён.";
 
         if (!Directory.Exists(_workingDirectory))
             return $"Рабочий каталог службы мода «{_modId}» не найден: {_workingDirectory}";
 
-        if (ModDiscovery.IsReparsePoint(_workingDirectory))
-            return $"Рабочий каталог службы мода «{_modId}» является символической ссылкой — запуск запрещён.";
+        if (ModDiscovery.IsReparsePoint(_workingDirectory) || HasReparsePointAncestor(_workingDirectory, _modDirectory))
+            return $"Рабочий каталог службы мода «{_modId}» (или его родительский каталог) является символической ссылкой — запуск запрещён.";
 
         return null;
+    }
+
+    private static bool HasReparsePointAncestor(string path, string stopAt)
+    {
+        var current = Path.GetDirectoryName(Path.GetFullPath(path));
+        var boundary = Path.GetFullPath(stopAt).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        while (!string.IsNullOrEmpty(current))
+        {
+            if (ModDiscovery.IsReparsePoint(current))
+                return true;
+
+            var trimmed = current.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (string.Equals(trimmed, boundary, StringComparison.OrdinalIgnoreCase))
+                break;
+
+            var parent = Path.GetDirectoryName(current);
+            if (string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+                break;
+
+            current = parent;
+        }
+
+        return false;
     }
 
     private static bool IsUncPath(string? path) =>
@@ -174,6 +198,7 @@ internal sealed class ModProcessService : SupervisedService
     {
         var invalid = Path.GetInvalidFileNameChars();
         var chars = raw.Select(c => invalid.Contains(c) || char.IsWhiteSpace(c) ? '-' : c).ToArray();
-        return new string(chars).Trim('-');
+        var clean = new string(chars).Trim('-');
+        return clean.Length > 0 ? clean : "service";
     }
 }

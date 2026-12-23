@@ -848,7 +848,15 @@ public partial class ModsView : UserControl
         if (mod is null)
             return;
 
-        await DownloadCatalogModAsync(mod);
+        try
+        {
+            await DownloadCatalogModAsync(mod);
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                ShowStatus("Не удалось установить мод: " + ex.GetBaseException().Message);
+        }
     }
 
     private async void OnUpdateInstalledMod(object sender, RoutedEventArgs e)
@@ -861,7 +869,15 @@ public partial class ModsView : UserControl
         if (mod is null)
             return;
 
-        await DownloadCatalogModAsync(mod);
+        try
+        {
+            await DownloadCatalogModAsync(mod);
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                ShowStatus("Не удалось обновить мод: " + ex.GetBaseException().Message);
+        }
     }
 
     private void UpdateDownloadLabel(string modId, string label)

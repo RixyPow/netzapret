@@ -18,6 +18,7 @@ namespace NetZapret.Gui.Views;
 public partial class AppearanceView : UserControl
 {
     private int _themeLoadGen;
+    private IReadOnlyList<ThemeLoad>? _loadedThemes;
 
     public AppearanceView()
     {
@@ -35,7 +36,10 @@ public partial class AppearanceView : UserControl
                 });
 
                 if (IsLoaded && gen == _themeLoadGen)
+                {
+                    _loadedThemes = loads;
                     ShowTheme(settings, loads);
+                }
             }
             catch (Exception ex)
             {
@@ -50,7 +54,7 @@ public partial class AppearanceView : UserControl
     /// </summary>
     private void ShowTheme(AppSettings settings, IReadOnlyList<ThemeLoad>? preloaded = null)
     {
-        var loads = preloaded ?? ThemeLoader.LoadAll();
+        var loads = preloaded ?? _loadedThemes ?? (_loadedThemes = ThemeLoader.LoadAll());
         var current = Themes.Current;
 
         ShowTiles(loads, current);
@@ -523,6 +527,7 @@ public partial class AppearanceView : UserControl
                     : $"Сохранено в themes\\{id} и применено.";
         }
 
+        _loadedThemes = null;
         ShowTheme(AppSettings.Load(AppSettings.DefaultPath));
     }
 
@@ -551,17 +556,17 @@ public partial class AppearanceView : UserControl
         }
 
         var name = CurrentTheme()?.Name ?? id;
+        var owner = Window.GetWindow(this);
+        var prompt = $"Удалить тему «{name}»?\n\nПапка themes\\{id} уйдёт в корзину Windows — оттуда её можно вернуть. Вместо неё встанет тёмная.";
 
-        var answer = MessageBox.Show(
-            Window.GetWindow(this)!,
-            $"Удалить тему «{name}»?\n\nПапка themes\\{id} уйдёт в корзину Windows — оттуда её можно вернуть. Вместо неё встанет тёмная.",
-            "Удалить тему",
-            MessageBoxButton.YesNo,
-            MessageBoxImage.Question,
-            MessageBoxResult.No);
+        var answer = owner is not null
+            ? MessageBox.Show(owner, prompt, "Удалить тему", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No)
+            : MessageBox.Show(prompt, "Удалить тему", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
 
         if (answer != MessageBoxResult.Yes)
             return;
+
+        _loadedThemes = null;
 
         try
         {
@@ -629,6 +634,7 @@ public partial class AppearanceView : UserControl
             Status.Text = "Не удалось загрузить: " + ex.GetBaseException().Message;
         }
 
+        _loadedThemes = null;
         ShowTheme(AppSettings.Load(AppSettings.DefaultPath));
     }
 

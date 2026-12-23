@@ -38,9 +38,15 @@ public partial class MoreView : UserControl
         };
         Unloaded += (_, _) =>
         {
-            Interlocked.Exchange(ref _check, null)?.Cancel();
-            Interlocked.Exchange(ref _rollback, null)?.Cancel();
+            CancelSafely(Interlocked.Exchange(ref _check, null));
+            CancelSafely(Interlocked.Exchange(ref _rollback, null));
         };
+    }
+
+    private static void CancelSafely(CancellationTokenSource? cts)
+    {
+        try { cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
     }
 
     /// <summary>
@@ -432,7 +438,7 @@ public partial class MoreView : UserControl
     private async void OnCheckNow(object sender, RoutedEventArgs e)
     {
         using var check = new CancellationTokenSource();
-        Interlocked.Exchange(ref _check, check)?.Cancel();
+        CancelSafely(Interlocked.Exchange(ref _check, check));
         var token = check.Token;
 
         CheckNowButton.IsEnabled = false;
@@ -1065,8 +1071,16 @@ public partial class MoreView : UserControl
     /// </summary>
     private async void OnFix(object sender, RoutedEventArgs e)
     {
-        _fixHost = null;
-        _fixHost = await SiteFix.RunAsync(FixSite.Text, Fix, FixButton, this);
+        try
+        {
+            _fixHost = null;
+            _fixHost = await SiteFix.RunAsync(FixSite.Text, Fix, FixButton, this);
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                Fix.Outcome(FixProgress.Glyphs.No, "Warn", "Подбор маршрута не удался", ex.GetBaseException().Message);
+        }
     }
 
     /// <summary>«Маршруты» на части, чьё правило теперь решает это имя.</summary>

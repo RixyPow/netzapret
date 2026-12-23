@@ -313,9 +313,13 @@ public partial class ThemeEditorWindow : Window
             if (Path.GetExtension(path).Equals(".mp4", StringComparison.OrdinalIgnoreCase))
                 return VideoPoster.Load(path, size: 480);
 
+            // Декодируем из MemoryStream, чтобы не удерживать файловый дескриптор
+            // картинки во время редактирования/удаления темы.
+            var bytes = File.ReadAllBytes(path);
+            using var stream = new MemoryStream(bytes, writable: false);
             var image = new BitmapImage();
             image.BeginInit();
-            image.UriSource = new Uri(path);
+            image.StreamSource = stream;
             image.DecodePixelWidth = 640;
             image.CacheOption = BitmapCacheOption.OnLoad;
             image.EndInit();

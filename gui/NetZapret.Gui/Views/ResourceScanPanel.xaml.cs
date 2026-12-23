@@ -85,12 +85,10 @@ public partial class ResourceScanPanel : UserControl
     /// <summary>Отменяет идущую починку сторонних ресурсов.</summary>
     public void Cancel()
     {
-        if (_fixing is { } cts)
-        {
-            _fixing = null;
-            cts.Cancel();
-            cts.Dispose();
-        }
+        // Только отмена: Dispose() выполняет FixRowsAsync в своём finally,
+        // чтобы параллельный await не получил ObjectDisposedException.
+        try { Interlocked.Exchange(ref _fixing, null)?.Cancel(); }
+        catch (ObjectDisposedException) { }
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -241,7 +239,18 @@ public partial class ResourceScanPanel : UserControl
         if (_fixing is not null || sender is not FrameworkElement { DataContext: ResourceItemRow row } || !row.CanFix)
             return;
 
-        await FixRowsAsync([row]);
+        try
+        {
+            await FixRowsAsync([row]);
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+            {
+                SummaryText.Text = "Не удалось починить ресурс: " + ex.GetBaseException().Message;
+                SummaryText.Visibility = Visibility.Visible;
+            }
+        }
     }
 
     private async void OnFixAll(object sender, RoutedEventArgs e)
@@ -253,7 +262,18 @@ public partial class ResourceScanPanel : UserControl
         if (pending.Count == 0)
             return;
 
-        await FixRowsAsync(pending);
+        try
+        {
+            await FixRowsAsync(pending);
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+            {
+                SummaryText.Text = "Не удалось починить ресурсы: " + ex.GetBaseException().Message;
+                SummaryText.Visibility = Visibility.Visible;
+            }
+        }
     }
 
     private async Task FixRowsAsync(IReadOnlyList<ResourceItemRow> targets)
@@ -315,11 +335,8 @@ public partial class ResourceScanPanel : UserControl
         }
         finally
         {
-            if (ReferenceEquals(_fixing, cts))
-            {
-                _fixing = null;
-                cts.Dispose();
-            }
+            Interlocked.CompareExchange(ref _fixing, null, cts);
+            cts.Dispose();
 
             if (IsLoaded)
             {

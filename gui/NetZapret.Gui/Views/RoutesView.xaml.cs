@@ -138,7 +138,28 @@ public sealed record PartRow : INotifyPropertyChanged
     /// <summary>Номер пункта «выключено» в списке маршрутов (<see cref="RoutingRule.Off"/>).</summary>
     public const int Off = 3;
 
-    public required Brush Color { get; init; }
+    private static readonly PropertyChangedEventArgs ColorChangedArgs = new(nameof(Color));
+    private Brush _color = Brushes.Transparent;
+
+    public string? ColorKey { get; init; }
+
+    public required Brush Color
+    {
+        get => _color;
+        init => _color = value;
+    }
+
+    internal void RefreshTheme()
+    {
+        if (ColorKey is not { Length: > 0 } key || Application.Current?.TryFindResource(key) is not Brush brush)
+            return;
+
+        if (ReferenceEquals(_color, brush))
+            return;
+
+        _color = brush;
+        PropertyChanged?.Invoke(this, ColorChangedArgs);
+    }
     /// <summary>
     /// Что выбрано в списке.
     /// </summary>
@@ -613,6 +634,14 @@ public sealed record ServiceRow(string Name, IReadOnlyList<PartRow> Parts) : INo
             ? Parts[0].Color
             : (Brush)Application.Current.FindResource("Muted");
 
+    internal void RefreshTheme()
+    {
+        foreach (var part in Parts)
+            part.RefreshTheme();
+
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Color)));
+    }
+
     private static string Ending(int count) => Ru.Plural(count, "маршрут", "маршрута", "маршрутов");
 }
 
@@ -668,6 +697,14 @@ public partial class RoutesView : UserControl, IConfigRefreshable
         // По показу, а не по Loaded: с 21.10 уход из раздела его прячет, а не
         // отцепляет (Shared), и Loaded приходит один раз. Перечитать надо при
         // каждом возвращении — правила могли поменять в другом разделе или в nz.
+        Loaded += (_, _) =>
+        {
+            Themes.Changed -= OnThemeChanged;
+            Themes.Changed += OnThemeChanged;
+        };
+
+        Unloaded += (_, _) => Themes.Changed -= OnThemeChanged;
+
         IsVisibleChanged += (_, e) =>
         {
             if (e.NewValue is true)
@@ -685,6 +722,15 @@ public partial class RoutesView : UserControl, IConfigRefreshable
                 CancelSafely(Interlocked.Exchange(ref _icons, null));
             }
         };
+    }
+
+    private void OnThemeChanged()
+    {
+        if (!Dispatcher.CheckAccess() || !IsLoaded)
+            return;
+
+        foreach (var service in _all)
+            service.RefreshTheme();
     }
 
     /// <summary>Собирает строки из прочитанного (<see cref="ReadAll"/>) — в потоке окна.</summary>
@@ -935,6 +981,7 @@ public partial class RoutesView : UserControl, IConfigRefreshable
             Recipe = recipe,
             UdpRecipe = udpRecipe,
 
+            ColorKey = color,
             Color = (Brush)Application.Current.FindResource(color),
             Choice = choice,
             Applied = choice,
@@ -1399,6 +1446,7 @@ public partial class RoutesView : UserControl, IConfigRefreshable
                 Mode = mode,
                 ModeTip = tip,
                 Recipe = tip is null ? null : entry.Recipe,
+                ColorKey = color,
                 Color = (Brush)Application.Current.FindResource(color),
                 Choice = choice,
                 Applied = choice,
@@ -1510,6 +1558,7 @@ public partial class RoutesView : UserControl, IConfigRefreshable
                 ModeTip = tip,
                 Recipe = !entry.Off && entry.Mode == RoutingMode.Desync ? entry.Recipe : null,
                 UdpRecipe = !entry.Off && entry.Mode == RoutingMode.Desync ? entry.UdpRecipe : null,
+                ColorKey = color,
                 Color = (Brush)Application.Current.FindResource(color),
                 Choice = choice,
                 Applied = choice,
@@ -1541,6 +1590,7 @@ public partial class RoutesView : UserControl, IConfigRefreshable
                 Detail = entry.Value.Contains('/') ? "своя подсеть" : "свой адрес",
                 Example = entry.Value,
                 Mode = entry.Off ? "выключено — правило не действует" : Describe(entry.Mode),
+                ColorKey = color,
                 Color = (Brush)Application.Current.FindResource(color),
                 Choice = choice,
                 Applied = choice,
@@ -1715,6 +1765,7 @@ public partial class RoutesView : UserControl, IConfigRefreshable
             Mode = mode,
             ModeTip = tip,
             Recipe = tip is null ? null : entry!.Recipe,
+            ColorKey = color,
             Color = (Brush)Application.Current.FindResource(color),
             Choice = choice,
             Applied = choice,

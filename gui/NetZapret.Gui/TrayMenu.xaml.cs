@@ -398,6 +398,7 @@ public partial class TrayMenu : Window
 
         Show();
         Activate();
+        Motion.PopupOpen(Card, CardSlide, fromY: 8, ms: 150);
     }
 
     /// <summary>
@@ -511,8 +512,9 @@ public partial class TrayMenu : Window
 
     private void Dismiss()
     {
-        // Освобождаем размытый снимок экрана, чтобы не держать его в памяти,
-        // пока меню спрятано.
+        // Освобождаем размытый снимок экрана и снимаем незавершённую анимацию появления.
+        Motion.Cancel(Card);
+        CardSlide.Y = 0;
         Card.Background = null;
         Hide();
     }

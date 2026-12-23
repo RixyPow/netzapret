@@ -2286,7 +2286,15 @@ public partial class StatusView : UserControl, IConfigRefreshable
         }
 
         SiteError.Visibility = Visibility.Collapsed;
-        _siteHost = await SiteFix.RunAsync(SiteBox.Text, SiteProgress, SiteFixButton, this);
+        try
+        {
+            _siteHost = await SiteFix.RunAsync(SiteBox.Text, SiteProgress, SiteFixButton, this);
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                SiteProgress.Outcome(FixProgress.Glyphs.No, "Warn", "Подбор маршрута не удался", ex.GetBaseException().Message);
+        }
     }
 
     /// <summary>Имя последнего подбора на «Главной» — для «Показать в «Маршрутах»».</summary>

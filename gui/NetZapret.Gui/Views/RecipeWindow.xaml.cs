@@ -76,6 +76,8 @@ public sealed class RecipeRow : INotifyPropertyChanged
     private string _verdict = string.Empty;
     private Brush _verdictColour = Brushes.Transparent;
     private Brush _edge = Brushes.Transparent;
+    private string? _verdictColourKey;
+    private string _edgeKey = "Border";
 
     public string Verdict
     {
@@ -93,6 +95,26 @@ public sealed class RecipeRow : INotifyPropertyChanged
     {
         get => _edge;
         set => Set(ref _edge, value);
+    }
+
+    internal void SetVerdictColour(string key, Func<string, Brush> find)
+    {
+        _verdictColourKey = key;
+        VerdictColour = find(key);
+    }
+
+    internal void SetEdge(string key, Func<string, Brush> find)
+    {
+        _edgeKey = key;
+        Edge = find(key);
+    }
+
+    internal void RefreshTheme(Func<string, Brush> find)
+    {
+        if (_verdictColourKey is not null)
+            VerdictColour = find(_verdictColourKey);
+
+        Edge = find(_edgeKey);
     }
 
     /// <summary>
@@ -204,14 +226,31 @@ public partial class RecipeWindow : Window
         TestButton.IsEnabled = false;
         Say("Читаю рецепты пресета…");
 
-        Loaded += (_, _) => _ = LoadChoicesAsync();
+        Loaded += (_, _) =>
+        {
+            Themes.Changed -= OnThemeChanged;
+            Themes.Changed += OnThemeChanged;
+            _ = LoadChoicesAsync();
+        };
         Closed += (_, _) =>
         {
             _closed = true;
+            Themes.Changed -= OnThemeChanged;
             // Только отмена: Dispose() делает OnTest в своём finally, иначе
             // параллельный await после закрытия окна словил бы ObjectDisposedException.
-            _work?.Cancel();
+            try { _work?.Cancel(); }
+            catch (ObjectDisposedException) { }
         };
+    }
+
+    private void OnThemeChanged()
+    {
+        if (!Dispatcher.CheckAccess() || _closed || !IsLoaded)
+            return;
+
+        Brush Find(string key) => (Brush)FindResource(key);
+        foreach (var row in _rows)
+            row.RefreshTheme(Find);
     }
 
     private async Task LoadChoicesAsync()
@@ -296,7 +335,7 @@ public partial class RecipeWindow : Window
             if (_rows.FirstOrDefault(r => r.Current) is { } current)
             {
                 current.Verdict = "сейчас применяется";
-                current.VerdictColour = (Brush)FindResource("Muted");
+                current.SetVerdictColour("Muted", key => (Brush)FindResource(key));
             }
 
             Recipes.ItemsSource = _rows;
@@ -552,7 +591,7 @@ public partial class RecipeWindow : Window
                 Say($"Проверяю {++tried} из {_rows.Count}: {row.Title}…", "Warn", "◐");
 
                 row.Verdict = "проверяю…";
-                row.VerdictColour = (Brush)FindResource("Muted");
+                row.SetVerdictColour("Muted", key => (Brush)FindResource(key));
                 row.Took = null;
 
                 var clock = Stopwatch.StartNew();
@@ -582,10 +621,11 @@ public partial class RecipeWindow : Window
                 // Три цвета, а не два. Перенаправление — это пройденный
                 // фильтр, но не пришедшая страница, и валить его в одну
                 // кучу с отказом так же неверно, как с успехом.
-                row.VerdictColour = (Brush)FindResource(
-                    ok ? "Accent" : flow.Passed ? "Warn" : "Danger");
+                row.SetVerdictColour(
+                    ok ? "Accent" : flow.Passed ? "Warn" : "Danger",
+                    key => (Brush)FindResource(key));
 
-                row.Edge = (Brush)FindResource(ok ? "Accent" : "Border");
+                row.SetEdge(ok ? "Accent" : "Border", key => (Brush)FindResource(key));
                 heard.Add($"«{row.Title}» — {row.Verdict}");
 
                 if (ok)

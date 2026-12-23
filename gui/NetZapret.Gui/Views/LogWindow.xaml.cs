@@ -24,6 +24,16 @@ public partial class LogWindow : Window
             if (ReferenceEquals(_open, this))
                 _open = null;
         };
+
+        // Esc закрывает окно журналов, если не перехвачен полем поиска (Hint.Clearable).
+        KeyDown += (_, e) =>
+        {
+            if (e.Key == System.Windows.Input.Key.Escape && !e.Handled)
+            {
+                e.Handled = true;
+                Close();
+            }
+        };
     }
 
     protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);

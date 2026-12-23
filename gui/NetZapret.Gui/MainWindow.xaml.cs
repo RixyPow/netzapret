@@ -1076,8 +1076,17 @@ public partial class MainWindow : Window
         Motion.Leave(ProblemToast, dy: 10);
     }
 
-    private async void OnProblemToastSend(object sender, RoutedEventArgs e) =>
-        await CollectAndSendReportAsync(_problemNotice?.SuggestedDescription);
+    private async void OnProblemToastSend(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await CollectAndSendReportAsync(_problemNotice?.SuggestedDescription);
+        }
+        catch (Exception ex)
+        {
+            Journal.Write("отчёт", "ошибка сбора отчёта из уведомления: " + ex.GetBaseException().Message);
+        }
+    }
 
     /// <summary>
     /// Собирает отчёт и открывает форму отправки разработчику (из карточки

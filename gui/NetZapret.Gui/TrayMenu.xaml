@@ -1,6 +1,7 @@
 <Window x:Class="NetZapret.Gui.TrayMenu"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:po="http://schemas.microsoft.com/winfx/2006/xaml/presentation/options"
         Title="NetZapret" WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True" Background="Transparent"
         ShowInTaskbar="False" Topmost="True" SizeToContent="WidthAndHeight"
         UseLayoutRounding="True"
@@ -93,8 +94,11 @@
     <Border x:Name="Card" Margin="14" CornerRadius="12" BorderThickness="1.5"
             BorderBrush="{DynamicResource Border}" Background="{DynamicResource Surface}"
             LayoutTransform="{DynamicResource UiScaleTransform}">
+        <Border.RenderTransform>
+            <TranslateTransform x:Name="CardSlide" Y="0" />
+        </Border.RenderTransform>
         <Border.Effect>
-            <DropShadowEffect BlurRadius="22" ShadowDepth="3" Opacity="0.5" Color="Black" />
+            <DropShadowEffect po:Freeze="True" BlurRadius="22" ShadowDepth="3" Opacity="0.5" Color="Black" />
         </Border.Effect>
 
         <!--

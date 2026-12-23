@@ -116,14 +116,17 @@ public static class BackdropVideo
         Update();
     }
 
-    /// <summary>Окно закрылось — его слой больше не держим (если он ещё наш) и снимаем живую кисть видео.</summary>
+    /// <summary>Окно закрылось — его слой больше не держим (если он ещё наш), снимаем живую кисть видео и ставим на паузу.</summary>
     public static void Detach(Shape layer)
     {
         if (Mine(layer))
             layer.Fill = null;
 
         if (ReferenceEquals(_layer, layer))
+        {
             _layer = null;
+            Update();
+        }
     }
 
     /// <summary>Тема легла: её видео играет, прежнее закрывается.</summary>
@@ -237,8 +240,12 @@ public static class BackdropVideo
             _layer.SetResourceReference(Shape.FillProperty, "BackdropImage");
     }
 
+    internal static bool IsPlaying => _playing;
+
     private static bool ShouldPlay =>
         Motion.Enabled
+        && _layer is not null
+        && Mine(_layer)
         && Application.Current is { } application
         && Mine(application)
         && application.MainWindow is { IsVisible: true, WindowState: not WindowState.Minimized };

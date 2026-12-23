@@ -83,8 +83,14 @@ public partial class DiscordTuneWindow : Window
 
         Closed += (_, _) =>
         {
-            Interlocked.Exchange(ref _work, null)?.Cancel();
+            CancelSafely(Interlocked.Exchange(ref _work, null));
         };
+    }
+
+    private static void CancelSafely(CancellationTokenSource? cts)
+    {
+        try { cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
     }
 
     private void SetBusy(bool busy)
@@ -332,7 +338,7 @@ public partial class DiscordTuneWindow : Window
             return;
 
         using var work = new CancellationTokenSource();
-        Interlocked.Exchange(ref _work, work)?.Cancel();
+        CancelSafely(Interlocked.Exchange(ref _work, work));
         var token = work.Token;
 
         _onSymptomsStep = false;
@@ -466,7 +472,7 @@ public partial class DiscordTuneWindow : Window
             return;
 
         using var work = new CancellationTokenSource();
-        Interlocked.Exchange(ref _work, work)?.Cancel();
+        CancelSafely(Interlocked.Exchange(ref _work, work));
         var token = work.Token;
 
         SetBusy(true);
@@ -716,10 +722,37 @@ public partial class DiscordTuneWindow : Window
         UpdateLeftFooterMargins();
     }
 
+    private int _cacheCheckGen;
+
     private void ShowClearCache()
     {
-        ClearCache.Visibility = DiscordCache.HasCache() ? Visibility.Visible : Visibility.Collapsed;
-        UpdateLeftFooterMargins();
+        int gen = ++_cacheCheckGen;
+        var dispatcher = Dispatcher;
+
+        _ = Task.Run(() =>
+        {
+            bool hasCache;
+            try
+            {
+                hasCache = DiscordCache.HasCache();
+            }
+            catch (Exception)
+            {
+                hasCache = false;
+            }
+
+            if (dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+                return;
+
+            _ = dispatcher.BeginInvoke(() =>
+            {
+                if (!IsLoaded || gen != _cacheCheckGen)
+                    return;
+
+                ClearCache.Visibility = hasCache ? Visibility.Visible : Visibility.Collapsed;
+                UpdateLeftFooterMargins();
+            });
+        });
     }
 
     private void UpdateLeftFooterMargins()

@@ -64,6 +64,7 @@ public partial class ReportSendWindow : Window
         }
 
         Closing += OnWindowClosing;
+        Loaded += (_, _) => DescriptionBox.Focus();
     }
 
     protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer() =>

@@ -342,7 +342,7 @@
                                         <TextBlock Grid.Column="0" Text="{Binding Detail, Mode=OneTime}" Style="{StaticResource Caption}"
                                                    TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail, Mode=OneTime}" />
                                         <TextBlock Grid.Column="1" Style="{StaticResource Caption}"
-                                                   Foreground="{Binding Color, Mode=OneTime}"
+                                                   Foreground="{Binding Color}"
                                                    ToolTip="{Binding ModeHint}">
                                             <Run Text=" · " Foreground="{DynamicResource Muted}" /><Run Text="{Binding Mode, Mode=OneWay}" />
                                         </TextBlock>

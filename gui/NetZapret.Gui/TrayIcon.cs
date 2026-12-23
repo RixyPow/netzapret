@@ -853,10 +853,17 @@ internal sealed class TrayIcon : IDisposable
         {
             // Если движки уже остановлены ранее кнопкой «Остановить» (без выгрузки Monkey),
             // выгружаем драйвер сейчас на выходе, чтобы папку программы можно было удалить.
-            await UnloadDriverIfEnginesStoppedAsync();
+            try
+            {
+                await UnloadDriverIfEnginesStoppedAsync();
+            }
+            catch (Exception)
+            {
+                // Как и при остановке движков: выходим в любом случае.
+            }
         }
 
-        Application.Current.Shutdown();
+        Application.Current?.Shutdown();
     }
 
     private async void Quit(bool stopEngines)
@@ -887,10 +894,17 @@ internal sealed class TrayIcon : IDisposable
         }
         else
         {
-            await UnloadDriverIfEnginesStoppedAsync();
+            try
+            {
+                await UnloadDriverIfEnginesStoppedAsync();
+            }
+            catch (Exception)
+            {
+                // Выходим всё равно.
+            }
         }
 
-        Application.Current.Shutdown();
+        Application.Current?.Shutdown();
     }
 
     private static async Task UnloadDriverIfEnginesStoppedAsync()

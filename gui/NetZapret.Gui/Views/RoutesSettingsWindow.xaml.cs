@@ -49,6 +49,8 @@ public partial class RoutesSettingsWindow : Window
     private bool? _ipV6;
 
     private readonly CancellationTokenSource _life = new();
+    private bool _closed;
+    private IReadOnlyDictionary<string, PinSolutionState> _solutionStates = new Dictionary<string, PinSolutionState>(StringComparer.OrdinalIgnoreCase);
 
     public RoutesSettingsWindow() : this(null)
     {
@@ -83,7 +85,12 @@ public partial class RoutesSettingsWindow : Window
             Status.Text = "Настройки не прочитались: " + ex.GetBaseException().Message;
         }
 
-        Closed += (_, _) => _life.Cancel();
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            try { _life.Cancel(); }
+            catch (ObjectDisposedException) { }
+        };
 
         Loaded += async (_, _) =>
         {
@@ -91,18 +98,23 @@ public partial class RoutesSettingsWindow : Window
 
             try
             {
-                // Разбор списка «бездомных» решений с диска и 3-секундная проба IPv6 — в фоне.
-                var solutionsTask = Task.Run(() => NetZapret.Supervisor.RouteSpecialPaths.Homeless(ZapretPaths.Discover()?.Root), token);
+                // Разбор списка «бездомных» решений, чтение их состояния в hosts и 3-секундная проба IPv6 — в фоне.
+                var solutionsTask = Task.Run(() =>
+                {
+                    var list = NetZapret.Supervisor.RouteSpecialPaths.Homeless(ZapretPaths.Discover()?.Root);
+                    var states = ReadSolutionStates(list);
+                    return (list, states);
+                }, token);
                 var ipV6Task = HostsEditor.HasIpV6Async(token);
 
-                _solutions = await solutionsTask;
-                if (!IsLoaded || token.IsCancellationRequested)
+                (_solutions, _solutionStates) = await solutionsTask;
+                if (_closed || !IsLoaded || token.IsCancellationRequested)
                     return;
 
                 ShowSolutions();
 
                 _ipV6 = await ipV6Task;
-                if (!IsLoaded || token.IsCancellationRequested)
+                if (_closed || !IsLoaded || token.IsCancellationRequested)
                     return;
 
                 ShowSolutions();
@@ -112,17 +124,27 @@ public partial class RoutesSettingsWindow : Window
             }
             catch (Exception ex)
             {
-                if (IsLoaded)
+                if (!_closed && IsLoaded)
                     Status.Text = "Пины напрямую не прочитались: " + ex.GetBaseException().Message;
             }
         };
+    }
+
+    private static Dictionary<string, PinSolutionState> ReadSolutionStates(IReadOnlyList<PinSolution> solutions)
+    {
+        var map = new Dictionary<string, PinSolutionState>(solutions.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var solution in solutions)
+            map[solution.Id] = PinSolutions.StateOf(solution);
+        return map;
     }
 
     private void ShowSolutions()
     {
         try
         {
-            var rows = PinSolutionRows.Build(_solutions, _ipV6, s => PinSolutions.StateOf(s));
+            var states = _solutionStates;
+            var rows = PinSolutionRows.Build(_solutions, _ipV6, s =>
+                states.TryGetValue(s.Id, out var state) ? state : new PinSolutionState(0, s.Names.Count, 0));
             Solutions.ItemsSource = rows;
             SolutionsSection.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
@@ -161,7 +183,7 @@ public partial class RoutesSettingsWindow : Window
                 else
                 {
                     if (PinSolutions.Unavailable(solution, hasIpV6) is { } why)
-                        return (Changed: false, Text: $"{solution.Name}: {why}.");
+                        return (Changed: false, Text: $"{solution.Name}: {why}.", States: ReadSolutionStates(_solutions));
 
                     result = PinSolutions.Enable(solution, hasIpV6);
                 }
@@ -184,15 +206,16 @@ public partial class RoutesSettingsWindow : Window
                 if (!was.On && result.Reverted is null)
                     said += Blockers(solution, settings);
 
-                return (Changed: true, Text: said);
+                return (Changed: true, Text: said, States: ReadSolutionStates(_solutions));
             });
 
             if (outcome.Changed)
                 _ = HostsEditor.FlushDnsAsync();
 
-            if (!IsLoaded)
+            if (_closed || !IsLoaded)
                 return;
 
+            _solutionStates = outcome.States;
             Status.Text = outcome.Text;
 
             if (outcome.Changed)
@@ -200,13 +223,13 @@ public partial class RoutesSettingsWindow : Window
         }
         catch (Exception ex)
         {
-            if (IsLoaded)
+            if (!_closed && IsLoaded)
                 Status.Text = $"{solution.Name}: не записалось — " + ex.GetBaseException().Message;
         }
         finally
         {
             _togglingSolution = false;
-            if (IsLoaded)
+            if (!_closed && IsLoaded)
             {
                 button.IsEnabled = true;
                 ShowSolutions();

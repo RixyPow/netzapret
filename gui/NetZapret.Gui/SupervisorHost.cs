@@ -260,7 +260,11 @@ internal static class SupervisorHost
         private readonly object _sync = new();
         private readonly IReadOnlyList<KillSwitchRule> _rules;
         private KillSwitch? _active;
+        private bool _desired;
+        private bool _reconciling;
+        private Task? _worker;
         private bool _disposed;
+        private string _lastService = "sing-box";
 
         private DnsGuardKeeper(IReadOnlyList<KillSwitchRule> rules) => _rules = rules;
 
@@ -281,7 +285,7 @@ internal static class SupervisorHost
 
             var (v4, v6) = TunAddresses(settings, options.ProxyConfig);
             var keeper = new DnsGuardKeeper(KillSwitch.PlanDns(WfpAllowedApps(singBox, extraAllowedApps), v4, v6));
-            keeper.Engage(initial: true);
+            keeper.EngageInitial();
             return keeper;
         }
 
@@ -290,62 +294,165 @@ internal static class SupervisorHost
             if (service.Name != "sing-box" && service.Name != DnsEngine.ServiceName)
                 return;
 
+            bool want;
+            if (health is ServiceHealth.Dead or ServiceHealth.Faulted or ServiceHealth.Stopped)
+                want = false;
+            else if (health is ServiceHealth.Healthy or ServiceHealth.Degraded)
+                want = true;
+            else
+                return;
+
             lock (_sync)
             {
-                if (_disposed)
+                if (_disposed || _desired == want)
                     return;
 
-                if (health is ServiceHealth.Dead or ServiceHealth.Faulted or ServiceHealth.Stopped)
+                _desired = want;
+                _lastService = service.Name;
+
+                if (!_reconciling)
                 {
-                    if (_active is { } was)
-                    {
-                        _active = null;
-                        was.Dispose();
-                        Console.WriteLine($"Защита DNS: {service.Name} не работает — блок порта 53 снят, чтобы не запирать сеть.");
-                    }
-                }
-                else if (health is ServiceHealth.Healthy or ServiceHealth.Degraded && _active is null)
-                {
-                    EngageLocked(initial: false);
+                    _reconciling = true;
+                    // Блокирующие WFP RPC выполняются в фоне вне колбэка ProcessSupervisor.SetHealth
+                    // и вне блокировки _sync; задачу сохраняем под _sync, чтобы Dispose() дождался её завершения.
+                    _worker = Task.Run(ReconcileLoop);
                 }
             }
         }
 
-        private void Engage(bool initial)
+        private void EngageInitial()
         {
-            lock (_sync)
-            {
-                if (!_disposed && _active is null)
-                    EngageLocked(initial);
-            }
-        }
-
-        private void EngageLocked(bool initial)
-        {
+            KillSwitch? engaged;
             try
             {
-                _active = KillSwitch.EngageDns(_rules);
-                Console.WriteLine(initial
-                    ? $"Защита DNS: порт 53 мимо туннеля заблокирован ({_active.RuleCount} правил WFP), снимется с остановкой движков."
-                    : "Защита DNS: движок снова работает — блок порта 53 возвращён.");
+                engaged = KillSwitch.EngageDns(_rules);
+                Console.WriteLine($"Защита DNS: порт 53 мимо туннеля заблокирован ({engaged.RuleCount} правил WFP), снимется с остановкой движков.");
             }
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"Защита DNS не включилась ({ex.GetBaseException().Message}) — движки работают без неё.");
+                return;
+            }
+
+            bool discard = false;
+            lock (_sync)
+            {
+                if (_disposed)
+                    discard = true;
+                else
+                {
+                    _active = engaged;
+                    _desired = true;
+                }
+            }
+
+            if (discard)
+                engaged.Dispose();
+        }
+
+        private void ReconcileLoop()
+        {
+            while (true)
+            {
+                bool want;
+                KillSwitch? toDispose = null;
+                string serviceName;
+
+                lock (_sync)
+                {
+                    if (_disposed || _desired == (_active is not null))
+                    {
+                        _reconciling = false;
+                        _worker = null;
+                        return;
+                    }
+
+                    want = _desired;
+                    serviceName = _lastService;
+
+                    if (!want)
+                    {
+                        toDispose = _active;
+                        _active = null;
+                    }
+                }
+
+                if (!want)
+                {
+                    try
+                    {
+                        toDispose?.Dispose();
+                        Console.WriteLine($"Защита DNS: {serviceName} не работает — блок порта 53 снят, чтобы не запирать сеть.");
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.Error.WriteLine($"Защита DNS: ошибка снятия фильтров ({ex.GetBaseException().Message}).");
+                    }
+
+                    continue;
+                }
+
+                KillSwitch? engaged = null;
+                try
+                {
+                    engaged = KillSwitch.EngageDns(_rules);
+                    Console.WriteLine("Защита DNS: движок снова работает — блок порта 53 возвращён.");
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"Защита DNS не включилась ({ex.GetBaseException().Message}) — движки работают без неё.");
+                    // Не уходим в бесконечный цикл попыток при отказе WFP до следующего события здоровья.
+                    lock (_sync)
+                    {
+                        if (_desired)
+                            _desired = false;
+                        _reconciling = false;
+                        _worker = null;
+                    }
+                    return;
+                }
+
+                bool discard = false;
+                lock (_sync)
+                {
+                    if (_disposed || !_desired)
+                        discard = true;
+                    else
+                        _active = engaged;
+                }
+
+                if (discard)
+                    engaged.Dispose();
             }
         }
 
         public void Dispose()
         {
             KillSwitch? toDispose;
+            Task? worker;
             lock (_sync)
             {
                 _disposed = true;
+                _desired = false;
                 toDispose = _active;
                 _active = null;
+                worker = _worker;
             }
 
             toDispose?.Dispose();
+
+            // Дожидаемся уже запущенного фонового шага WFP RPC, чтобы он не писал
+            // в закрытый SharedLogWriter и не оставил незавершённый вызов WFP после остановки.
+            if (worker is not null)
+            {
+                try
+                {
+                    worker.Wait(TimeSpan.FromSeconds(5));
+                }
+                catch (Exception)
+                {
+                }
+            }
         }
     }
 

@@ -72,11 +72,17 @@ public partial class DnsSurveyWindow : Window
             _closed = true;
             _fillGen++;
             Themes.Changed -= OnThemeChanged;
-            Interlocked.Exchange(ref _work, null)?.Cancel();
+            CancelSafely(Interlocked.Exchange(ref _work, null));
 
             if (ReferenceEquals(_open, this))
                 _open = null;
         };
+    }
+
+    private static void CancelSafely(CancellationTokenSource? cts)
+    {
+        try { cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
     }
 
     protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
@@ -191,7 +197,7 @@ public partial class DnsSurveyWindow : Window
 
     private void OnRun(object sender, RoutedEventArgs e) => StartSurvey();
 
-    private void OnStop(object sender, RoutedEventArgs e) => _work?.Cancel();
+    private void OnStop(object sender, RoutedEventArgs e) => CancelSafely(_work);
 
     private void OnClose(object sender, RoutedEventArgs e) => Close();
 
@@ -252,7 +258,7 @@ public partial class DnsSurveyWindow : Window
     private async Task RunSurveyAsync()
     {
         using var work = new CancellationTokenSource();
-        Interlocked.Exchange(ref _work, work)?.Cancel();
+        CancelSafely(Interlocked.Exchange(ref _work, work));
 
         var token = work.Token;
         var done = new List<DnsSurveyRow>();

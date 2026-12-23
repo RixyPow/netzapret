@@ -249,7 +249,7 @@ public partial class WatchView : UserControl
             Themes.Changed -= OnThemeChanged;
             _flush.Stop();
             _detailsGen++;
-            Interlocked.Exchange(ref _probe, null)?.Cancel();
+            CancelSafely(Interlocked.Exchange(ref _probe, null));
 
             lock (Gate)
             {
@@ -259,6 +259,12 @@ public partial class WatchView : UserControl
                 _pending.Clear();
             }
         };
+    }
+
+    private static void CancelSafely(CancellationTokenSource? cts)
+    {
+        try { cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
     }
 
     private void SyncFlushTimer()
@@ -411,11 +417,17 @@ public partial class WatchView : UserControl
         // Правила со всеми списками читаются в фоне: прямо из кнопки это стоило
         // потоку окна те же 0,54–0,64 с, что при запуске окна (StartSessionAsync).
         PowerButton.IsEnabled = false;
-        bool started;
+        bool started = false;
 
         try
         {
             started = await StartSessionAsync();
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                Say("Наблюдение не запустилось: " + ex.GetBaseException().Message);
+            return;
         }
         finally
         {

@@ -19,8 +19,10 @@ namespace NetZapret.Gui.Views;
 /// его содержимое меняется только вместе с выбранным пресетом, а это
 /// и так перезагрузка вкладки.
 /// </remarks>
-public sealed record CatalogRow
+public sealed record CatalogRow : INotifyPropertyChanged
 {
+    public event PropertyChangedEventHandler? PropertyChanged;
+
     public required string Id { get; init; }
 
     public required string Title { get; init; }
@@ -57,6 +59,8 @@ public sealed record CatalogRow
     /// <summary>Рамка: недоступный рецепт отмечен и ею, не только словами.</summary>
     public Brush Edge => (Brush)Application.Current.FindResource(
         Complaint.Length > 0 ? "Warn" : "CardEdge");
+
+    internal void RefreshTheme() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Edge)));
 }
 
 /// <summary>Пресет в списке выбора.</summary>
@@ -128,6 +132,8 @@ public sealed record PresetRow(string Name, string Version, string Fake) : INoti
     public Brush Edge =>
         (Brush)Application.Current.FindResource(Chosen ? "Accent" : "CardEdge");
 
+    internal void RefreshTheme() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Edge)));
+
     public Visibility MarkShown => Chosen ? Visibility.Visible : Visibility.Collapsed;
 
     public Visibility ApplyShown => Chosen ? Visibility.Collapsed : Visibility.Visible;
@@ -175,14 +181,35 @@ public partial class DesyncView : UserControl, IConfigRefreshable
     {
         InitializeComponent();
 
-        Loaded += (_, _) => _ = ReloadAsync();
+        Loaded += (_, _) =>
+        {
+            Themes.Changed -= OnThemeChanged;
+            Themes.Changed += OnThemeChanged;
+            _ = ReloadAsync();
+        };
         Unloaded += (_, _) =>
         {
+            Themes.Changed -= OnThemeChanged;
             _reloadGen++;
             CancelSafely(Interlocked.Exchange(ref _counting, null));
             DetachYoutubeWindows();
             DetachDiscordWindows();
         };
+    }
+
+    private void OnThemeChanged()
+    {
+        if (!Dispatcher.CheckAccess() || !IsLoaded)
+            return;
+
+        foreach (var row in _rows)
+            row.RefreshTheme();
+
+        if (Catalog.ItemsSource is IEnumerable<CatalogRow> catalogRows)
+        {
+            foreach (var row in catalogRows)
+                row.RefreshTheme();
+        }
     }
 
     private void OnGameFilter(object sender, RoutedEventArgs e)

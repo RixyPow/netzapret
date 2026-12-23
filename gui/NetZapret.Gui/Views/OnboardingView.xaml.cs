@@ -93,8 +93,14 @@ public partial class OnboardingView : UserControl
         Loaded += (_, _) => Show(_step);
         Unloaded += (_, _) =>
         {
-            Interlocked.Exchange(ref _subWork, null)?.Cancel();
+            CancelSafely(Interlocked.Exchange(ref _subWork, null));
         };
+    }
+
+    private static void CancelSafely(CancellationTokenSource? cts)
+    {
+        try { cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
     }
 
     private StackPanel Panel(int step) => step switch
@@ -507,8 +513,17 @@ public partial class OnboardingView : UserControl
 
         if (SubLink.Password.Trim().Length > 0)
         {
-            if (!await LoadSubscriptionAsync() || !IsLoaded)
+            try
+            {
+                if (!await LoadSubscriptionAsync() || !IsLoaded)
+                    return;
+            }
+            catch (Exception ex)
+            {
+                if (IsLoaded)
+                    VpnStatus.Text = "Не удалось загрузить подписку: " + ex.GetBaseException().Message;
                 return;
+            }
         }
 
         Finish();
@@ -520,10 +535,18 @@ public partial class OnboardingView : UserControl
     /// </summary>
     private async void OnAddSubscription(object sender, RoutedEventArgs e)
     {
-        if (await LoadSubscriptionAsync() && IsLoaded)
+        try
         {
-            _hasExit = true;
-            ShowLocks();
+            if (await LoadSubscriptionAsync() && IsLoaded)
+            {
+                _hasExit = true;
+                ShowLocks();
+            }
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                VpnStatus.Text = "Не удалось загрузить подписку: " + ex.GetBaseException().Message;
         }
     }
 
@@ -576,7 +599,7 @@ public partial class OnboardingView : UserControl
         VpnStatus.Text = "Загружаю список серверов…";
 
         using var subWork = new CancellationTokenSource();
-        Interlocked.Exchange(ref _subWork, subWork)?.Cancel();
+        CancelSafely(Interlocked.Exchange(ref _subWork, subWork));
         var token = subWork.Token;
 
         try

@@ -51,7 +51,7 @@ internal static class OnScreen
             window = null;
         }
 
-        element.Loaded += (_, _) =>
+        void Attach()
         {
             // Loaded приходит и повторно, без Unloaded между ними (смена темы):
             // вторая подписка на то же окно звала бы дважды.
@@ -62,7 +62,9 @@ internal static class OnScreen
                 window.StateChanged += OnState;
 
             Tell();
-        };
+        }
+
+        element.Loaded += (_, _) => Attach();
 
         element.Unloaded += (_, _) =>
         {
@@ -71,5 +73,10 @@ internal static class OnScreen
         };
 
         element.IsVisibleChanged += (_, _) => Tell();
+
+        // Если элемент уже загружен на момент вызова Watch, Loaded больше не придёт —
+        // подписываемся на его окно сразу.
+        if (element.IsLoaded)
+            Attach();
     }
 }

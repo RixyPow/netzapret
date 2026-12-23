@@ -113,6 +113,9 @@ public partial class DesyncView
             }
 
             var saved = DiscordTuneRun.Save(null, who: "«Десинк», кнопка «Снять»");
+            if (!IsLoaded)
+                return;
+
             ShowDiscord(saved);
 
             if (storedPins is not { Count: > 0 } && DiscordAddon.SameLine(before.Discord, null, hasQuic, hasVoiceIp))

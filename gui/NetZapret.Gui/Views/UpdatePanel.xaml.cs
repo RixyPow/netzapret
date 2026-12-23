@@ -47,8 +47,14 @@ public partial class UpdatePanel : UserControl
         Unloaded += (_, _) =>
         {
             UpdateRun.StateChanged -= OnRunStateChanged;
-            Interlocked.Exchange(ref _work, null)?.Cancel();
+            CancelSafely(Interlocked.Exchange(ref _work, null));
         };
+    }
+
+    private static void CancelSafely(CancellationTokenSource? cts)
+    {
+        try { cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
     }
 
     private void OnRunStateChanged() => Dispatcher.InvokeAsync(() =>
@@ -201,7 +207,7 @@ public partial class UpdatePanel : UserControl
     private async void OnCheckUpdate(object sender, RoutedEventArgs e)
     {
         using var work = new CancellationTokenSource();
-        Interlocked.Exchange(ref _work, work)?.Cancel();
+        CancelSafely(Interlocked.Exchange(ref _work, work));
         var token = work.Token;
 
         UpdateButton.IsEnabled = false;

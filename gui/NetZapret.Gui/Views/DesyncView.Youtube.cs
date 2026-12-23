@@ -133,6 +133,9 @@ public partial class DesyncView
             var saved = VideoNodesRun.Save(null, who: "«Десинк», кнопка «Снять»");
             if (!string.IsNullOrWhiteSpace(removedPin))
                 YoutubeTuneLog.RolledBack(null, "«Десинк», кнопка «Снять»", removedPin);
+            if (!IsLoaded)
+                return;
+
             ShowYoutube(saved);
 
             // Строка winws2 та же и пин не снимался — движки не трогаем.

@@ -429,10 +429,12 @@ public partial class VpnView : UserControl, IConfigRefreshable
                 _ = LoadAsync();
         });
 
-        Loaded += async (_, _) =>
+        Loaded += (_, _) =>
         {
             Mods.ModRuntime.Current.Changed -= onModsChanged;
             Mods.ModRuntime.Current.Changed += onModsChanged;
+            Themes.Changed -= OnThemeChanged;
+            Themes.Changed += OnThemeChanged;
 
             // Фокус — на вкладку, иначе Ctrl+V («Из буфера») не дошёл бы до неё:
             // после перехода из меню фокус остаётся на пункте меню.
@@ -443,9 +445,8 @@ public partial class VpnView : UserControl, IConfigRefreshable
             // ещё через 15 с — с лежащей «Основной» карточка оживала
             // через полминуты, и владелец (28.09) видел актуальный сервер
             // только при перезаходе на вкладку.
-            var load = LoadAsync();
-            _ = ShowExitAsync();
-            await load;
+            FireSafe(() => LoadAsync(), "Не удалось загрузить подписки");
+            FireSafe(() => ShowExitAsync(), "Не удалось опросить выход");
         };
 
         // Опрос движка и проба выхода — только пока вкладка на экране: в свёрнутом
@@ -463,10 +464,11 @@ public partial class VpnView : UserControl, IConfigRefreshable
         Unloaded += (_, _) =>
         {
             Mods.ModRuntime.Current.Changed -= onModsChanged;
+            Themes.Changed -= OnThemeChanged;
             _reshowTimer?.Stop();
             _serverSearchDebounce.Stop();
-            Interlocked.Exchange(ref _work, null)?.Cancel();
-            Interlocked.Exchange(ref _reading, null)?.Cancel();
+            CancelSafely(Interlocked.Exchange(ref _work, null));
+            CancelSafely(Interlocked.Exchange(ref _reading, null));
         };
 
         _serverSearchDebounce.Tick += (_, _) =>
@@ -489,6 +491,36 @@ public partial class VpnView : UserControl, IConfigRefreshable
                 // Периодический опрос состояния туннеля не должен ронять окно.
             }
         };
+    }
+
+    private static void CancelSafely(CancellationTokenSource? cts)
+    {
+        try { cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
+
+    private async void FireSafe(Func<Task> action, string failurePrefix)
+    {
+        try
+        {
+            await action();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                Status.Text = $"{failurePrefix}: " + ex.GetBaseException().Message;
+        }
+    }
+
+    private void OnThemeChanged()
+    {
+        if (!Dispatcher.CheckAccess() || !IsLoaded)
+            return;
+
+        Reshow();
     }
 
     /// <summary>
@@ -1021,7 +1053,7 @@ public partial class VpnView : UserControl, IConfigRefreshable
         // секундой раньше, обрывался на первом же сервере. Снаружи выглядело
         // как «кнопка срабатывает не всегда».
         using var reading = new CancellationTokenSource();
-        Interlocked.Exchange(ref _reading, reading)?.Cancel();
+        CancelSafely(Interlocked.Exchange(ref _reading, reading));
 
         var token = reading.Token;
 
@@ -2690,12 +2722,12 @@ public partial class VpnView : UserControl, IConfigRefreshable
         ShellOpen.Open(url, this,
             ex => Status.Text = "Ссылку открыть не вышло: " + ex.GetBaseException().Message);
 
-    private async void OnRefreshOne(object sender, RoutedEventArgs e)
+    private void OnRefreshOne(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
 
         if (sender is FrameworkElement { Tag: string name })
-            await RefreshOneAsync(name);
+            FireSafe(() => RefreshOneAsync(name), $"Не удалось обновить «{name}»");
     }
 
     private readonly HashSet<string> _refreshingSubs = new(StringComparer.OrdinalIgnoreCase);
@@ -2770,8 +2802,8 @@ public partial class VpnView : UserControl, IConfigRefreshable
         if (row.IsKeys)
         {
             var keysMenu = new ContextMenu { PlacementTarget = anchor, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
-            keysMenu.Items.Add(Item("\uE72C", "Обновить", async () => await RefreshOneAsync(name)));
-            keysMenu.Items.Add(Item("\uEC4A", "Тест пинга", async () => await MeasureAsync([row]), row.CanCheck));
+            keysMenu.Items.Add(Item("\uE72C", "Обновить", () => FireSafe(() => RefreshOneAsync(name), $"Не удалось обновить «{name}»")));
+            keysMenu.Items.Add(Item("\uEC4A", "Тест пинга", () => FireSafe(() => MeasureAsync([row]), "Не удалось замерить серверы"), row.CanCheck));
             keysMenu.Items.Add(Item("", "Очистить память замеров", () => ForgetMeasures(row)));
             keysMenu.Items.Add(new Separator { Style = (Style)FindResource("MenuLine") });
             keysMenu.Items.Add(Item("\uE74D", "Удалить все ключи…", ConfirmRemoveKeys));
@@ -2781,8 +2813,8 @@ public partial class VpnView : UserControl, IConfigRefreshable
 
         var menu = new ContextMenu { PlacementTarget = anchor, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
 
-        menu.Items.Add(Item("", "Обновить", async () => await RefreshOneAsync(name)));
-        menu.Items.Add(Item("", "Тест пинга", async () => await MeasureAsync([row]), row.CanCheck));
+        menu.Items.Add(Item("", "Обновить", () => FireSafe(() => RefreshOneAsync(name), $"Не удалось обновить «{name}»")));
+        menu.Items.Add(Item("", "Тест пинга", () => FireSafe(() => MeasureAsync([row]), "Не удалось замерить серверы"), row.CanCheck));
         menu.Items.Add(Item("", "Очистить память замеров", () => ForgetMeasures(row)));
         if (row.WebPageUrl is not null || row.SupportUrl is not null)
         {
@@ -3077,7 +3109,7 @@ public partial class VpnView : UserControl, IConfigRefreshable
         autoPick.Click += OnAutoPickToggle;
         menu.Items.Add(autoPick);
 
-        menu.Items.Add(Item("\uEC4A", "Замерить этот", async () => await MeasureAsync([owner], onlyTag: tag),
+        menu.Items.Add(Item("\uEC4A", "Замерить этот", () => FireSafe(() => MeasureAsync([owner], onlyTag: tag), "Не удалось замерить сервер"),
             server.Measurable && !_sweeping));
 
         menu.Items.Add(Item("\uE8C8", "Скопировать адрес", () =>
@@ -3129,7 +3161,7 @@ public partial class VpnView : UserControl, IConfigRefreshable
         };
     }
 
-    private async void OnRefresh(object sender, RoutedEventArgs e) => await LoadAsync(force: true);
+    private void OnRefresh(object sender, RoutedEventArgs e) => FireSafe(() => LoadAsync(force: true), "Не удалось обновить подписки");
 
     /// <summary>
     /// Гоняет пробу по всем серверам всех подписок.
@@ -3139,7 +3171,7 @@ public partial class VpnView : UserControl, IConfigRefreshable
     /// и права администратора не нужны — хотя у окна они и так есть.
     /// </remarks>
     /// <summary>Замеряет серверы одной подписки.</summary>
-    private async void OnCheckOne(object sender, RoutedEventArgs e)
+    private void OnCheckOne(object sender, RoutedEventArgs e)
     {
         // Кнопка внутри кнопки-папки: без этого нажатие дойдёт до неё,
         // и папка захлопнется на ровном месте.
@@ -3151,7 +3183,7 @@ public partial class VpnView : UserControl, IConfigRefreshable
         var row = _rows.FirstOrDefault(r => r.Entry.Name == name);
 
         if (row is not null)
-            await MeasureAsync([row]);
+            FireSafe(() => MeasureAsync([row]), "Не удалось замерить серверы");
     }
 
     /// <summary>Идёт замер — кнопка «Замерить все» его останавливает.</summary>
@@ -3165,19 +3197,19 @@ public partial class VpnView : UserControl, IConfigRefreshable
     /// возможность остановить замер»). Прежде замер останавливал только уход
     /// с вкладки, а при двадцати неработающих серверах он шёл минуты.
     /// </remarks>
-    private async void OnMeasure(object sender, RoutedEventArgs e)
+    private void OnMeasure(object sender, RoutedEventArgs e)
     {
         if (_sweeping)
         {
             _stoppedByHand = true;
-            _work?.Cancel();
+            CancelSafely(_work);
 
             MeasureButton.IsEnabled = false;
             MeasureButton.Content = "Останавливаю…";
             return;
         }
 
-        await MeasureAsync(_rows);
+        FireSafe(() => MeasureAsync(_rows), "Не удалось замерить серверы");
     }
 
     /// <param name="onlyTag">Только этот сервер — пункт «Замерить этот» в «⋮» строки.</param>
@@ -3234,7 +3266,7 @@ public partial class VpnView : UserControl, IConfigRefreshable
         }
 
         using var work = new CancellationTokenSource();
-        Interlocked.Exchange(ref _work, work)?.Cancel();
+        CancelSafely(Interlocked.Exchange(ref _work, work));
 
         var token = work.Token;
         _sweeping = true;
@@ -3501,7 +3533,16 @@ public partial class VpnView : UserControl, IConfigRefreshable
             _checkingWarp = false;
 
             if (IsLoaded)
-                ShowWarp(AppSettings.Load(AppSettings.DefaultPath));
+            {
+                try
+                {
+                    ShowWarp(AppSettings.Load(AppSettings.DefaultPath));
+                }
+                catch (Exception)
+                {
+                    WarpCheckButton.IsEnabled = true;
+                }
+            }
         }
     }
 

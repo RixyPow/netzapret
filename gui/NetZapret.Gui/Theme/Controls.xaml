@@ -351,6 +351,7 @@
         <Setter Property="Background" Value="{DynamicResource Raised}" />
         <Setter Property="BorderBrush" Value="{DynamicResource Border}" />
         <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="local:ControlsMotion.SmoothComboBox" Value="True" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ComboBox">
@@ -383,7 +384,12 @@
 
                                             <Path Grid.Column="1" Margin="0,0,12,0" VerticalAlignment="Center"
                                                   Data="M 0 0 L 4 4 L 8 0" Stroke="{DynamicResource Muted}"
-                                                  StrokeThickness="1.4" />
+                                                  StrokeThickness="1.4" RenderTransformOrigin="0.5,0.5">
+                                                <Path.RenderTransform>
+                                                    <RotateTransform x:Name="ArrowRotate"
+                                                                     Angle="{Binding IsDropDownOpen, RelativeSource={RelativeSource AncestorType=ComboBox}, Converter={x:Static local:ControlsMotion.DropDownAngle}}" />
+                                                </Path.RenderTransform>
+                                            </Path>
                                         </Grid>
                                     </Border>
                                     <ControlTemplate.Triggers>
@@ -790,20 +796,24 @@
         <Setter Property="FontFamily" Value="{DynamicResource UiFont}" />
         <Setter Property="FontSize" Value="13" />
         <Setter Property="Padding" Value="12,0" />
+        <Setter Property="local:ControlsMotion.SmoothSegment" Value="True" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="Shape" Background="Transparent" CornerRadius="8" Padding="{TemplateBinding Padding}" MinHeight="30">
-                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                    <Grid MinHeight="30">
+                        <Border x:Name="Shape" Background="Transparent" CornerRadius="8" />
+                        <Border x:Name="ActiveBg" Background="{DynamicResource AccentFill}" CornerRadius="8" Opacity="0" />
+                        <ContentPresenter Margin="{TemplateBinding Padding}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center"
                                           ContentTemplateSelector="{StaticResource ButtonCaptionSelector}" />
-                    </Border>
+                    </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Raised}" />
                             <Setter Property="Foreground" Value="{DynamicResource Text}" />
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Shape" Property="Background" Value="{DynamicResource AccentFill}" />
+                            <Setter TargetName="ActiveBg" Property="Opacity" Value="1" />
                             <Setter Property="Foreground" Value="{DynamicResource OnAccent}" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
@@ -1221,6 +1231,7 @@
         <Setter Property="Foreground" Value="{DynamicResource Text}" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="local:ControlsMotion.SmoothCheckBox" Value="True" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="CheckBox">
@@ -1236,7 +1247,12 @@
                                   Stroke="{DynamicResource OnAccent}" StrokeThickness="2"
                                   StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
                                   HorizontalAlignment="Center" VerticalAlignment="Center"
-                                  Visibility="Collapsed" />
+                                  RenderTransformOrigin="0.5,0.5"
+                                  Visibility="Collapsed">
+                                <Path.RenderTransform>
+                                    <ScaleTransform x:Name="CheckScale" ScaleX="1" ScaleY="1" />
+                                </Path.RenderTransform>
+                            </Path>
                         </Border>
                         <ContentPresenter Grid.Column="1" Margin="9,0,0,0"
                                           VerticalAlignment="{TemplateBinding VerticalContentAlignment}"

@@ -464,6 +464,19 @@ public partial class CheckView : UserControl
 
     private ICollectionView? _view;
     private readonly System.Windows.Threading.DispatcherTimer _searchDebounce = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    private CancellationTokenSource? _viewLife;
+
+    private CancellationToken ViewLifeToken()
+    {
+        _viewLife ??= new CancellationTokenSource();
+        return _viewLife.Token;
+    }
+
+    private static void CancelSafely(CancellationTokenSource? cts)
+    {
+        try { cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
 
     public CheckView()
     {
@@ -485,6 +498,7 @@ public partial class CheckView : UserControl
         Unloaded += (_, _) =>
         {
             _searchDebounce.Stop();
+            CancelSafely(Interlocked.Exchange(ref _viewLife, null));
             Themes.Changed -= OnThemeChanged;
             Collected.CollectionChanged -= OnCollected;
 
@@ -3317,6 +3331,7 @@ public partial class CheckView : UserControl
         if (_scanningResources || _selected is not { } row)
             return;
 
+        var token = ViewLifeToken();
         _scanningResources = true;
         View.ResourcesButton.IsEnabled = false;
         View.ResourcesButton.Content = "Проверяю ресурсы…";
@@ -3324,31 +3339,40 @@ public partial class CheckView : UserControl
 
         var progress = new Progress<string>(text =>
         {
-            if (_selected == row)
-                View.DetailResources.Now(text);
+            if (_shown is { IsLoaded: true } view && _selected == row && !token.IsCancellationRequested)
+                view.DetailResources.Now(text);
         });
 
         try
         {
-            var report = await Task.Run(() => SiteFixer.ScanResourcesAsync(row.Host, progress, CancellationToken.None));
+            var report = await Task.Run(() => SiteFixer.ScanResourcesAsync(row.Host, progress, token), token);
+            if (token.IsCancellationRequested)
+                return;
+
             row.Resources = report;
 
-            if (_selected == row)
-                View.DetailResources.Show(report);
+            if (_shown is { IsLoaded: true } view && _selected == row)
+                view.DetailResources.Show(report);
+        }
+        catch (OperationCanceledException)
+        {
         }
         catch (Exception ex)
         {
             var err = new PageResourcesReport(row.Host, row.Host, [], 0, 0, ex.GetBaseException().Message);
             row.Resources = err;
 
-            if (_selected == row)
-                View.DetailResources.Show(err);
+            if (_shown is { IsLoaded: true } view && _selected == row)
+                view.DetailResources.Show(err);
         }
         finally
         {
             _scanningResources = false;
-            View.ResourcesButton.IsEnabled = true;
-            View.ResourcesButton.Content = "Проверить ресурсы страницы";
+            if (_shown is { IsLoaded: true } view)
+            {
+                view.ResourcesButton.IsEnabled = true;
+                view.ResourcesButton.Content = "Проверить ресурсы страницы";
+            }
         }
     }
 
@@ -3365,6 +3389,7 @@ public partial class CheckView : UserControl
         if (_probingPath || sender is not Button { Tag: string path } || _selected is not { } row)
             return;
 
+        var token = ViewLifeToken();
         _probingPath = true;
         SetPathButtons(false);
 
@@ -3396,7 +3421,7 @@ public partial class CheckView : UserControl
                 var s = AppSettings.Load(AppSettings.DefaultPath);
                 bool iface = PhysicalNetwork.Interface() is not null;
                 return (alive, w, s, iface);
-            });
+            }, token);
 
             TargetReport report;
             string? note = null;
@@ -3405,15 +3430,18 @@ public partial class CheckView : UserControl
             {
                 int healthPort = EnginePorts.CurrentHealthPort();
 
-                if (!await TunnelProbe.IsUpAsync(healthPort, CancellationToken.None))
+                if (!await TunnelProbe.IsUpAsync(healthPort, token))
                 {
+                    if (!IsLoaded || token.IsCancellationRequested)
+                        return;
+
                     Settle(new DotLine(name,
                         "не проверить: служебный вход туннеля не поднят — движки остановлены или туннеля нет в этом режиме",
                         (Brush)FindResource("Faint")));
                     return;
                 }
 
-                report = await BlockCheck.ProbeThroughTunnelAsync(row.Host, null, healthPort, CancellationToken.None);
+                report = await BlockCheck.ProbeThroughTunnelAsync(row.Host, null, healthPort, token);
             }
             else
             {
@@ -3432,8 +3460,11 @@ public partial class CheckView : UserControl
                                     ? "десинк этой сборки перехватывает и порты пробы — перезапустите движки"
                                     : null;
 
-                report = await BlockCheck.ProbeAroundTunnelAsync(row.Host, null, desync, CancellationToken.None);
+                report = await BlockCheck.ProbeAroundTunnelAsync(row.Host, null, desync, token);
             }
+
+            if (!IsLoaded || token.IsCancellationRequested)
+                return;
 
             var (word, ink) = report.Reach switch
             {
@@ -3453,14 +3484,20 @@ public partial class CheckView : UserControl
 
             Journal.Write("проверка блокировок", $"{row.Host}, {name.ToLowerInvariant()}: {value}");
         }
+        catch (OperationCanceledException)
+        {
+            row.Paths.Remove(pending);
+        }
         catch (Exception ex)
         {
-            Settle(new DotLine(name, "не удалась: " + ex.GetBaseException().Message, (Brush)FindResource("Warn")));
+            if (IsLoaded)
+                Settle(new DotLine(name, "не удалась: " + ex.GetBaseException().Message, (Brush)FindResource("Warn")));
         }
         finally
         {
             _probingPath = false;
-            SetPathButtons(true);
+            if (_shown is { IsLoaded: true } view)
+                view.SetPathButtons(true);
         }
     }
 

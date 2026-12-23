@@ -61,6 +61,28 @@ public partial class RouteOrderWindow : Window
         {
             Status.Text = "Не удалось прочитать правила: " + ex.GetBaseException().Message;
         }
+
+        Loaded += (_, _) =>
+        {
+            Themes.Changed -= OnThemeChanged;
+            Themes.Changed += OnThemeChanged;
+        };
+
+        Closed += (_, _) => Themes.Changed -= OnThemeChanged;
+    }
+
+    private void OnThemeChanged()
+    {
+        if (!Dispatcher.CheckAccess() || !IsLoaded)
+            return;
+
+        try
+        {
+            ReloadTable();
+        }
+        catch (Exception)
+        {
+        }
     }
 
     /// <summary>Текущий отчёт о перекрытиях приоритета (для тестов и диагностики).</summary>
@@ -430,11 +452,12 @@ public partial class RouteOrderWindow : Window
             Height = 460,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = owner,
-            Background = (Brush)owner.FindResource("Backdrop"),
             ResizeMode = ResizeMode.NoResize,
         };
+        dialog.SetResourceReference(Window.BackgroundProperty, "Backdrop");
 
         var root = new Grid { Margin = new Thickness(20) };
+        root.SetResourceReference(FrameworkElement.LayoutTransformProperty, "UiScaleTransform");
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -445,14 +468,15 @@ public partial class RouteOrderWindow : Window
         Hint.SetClearable(search, true);
         Hint.SetText(search, "Поиск резолвера по имени или IP…");
         Grid.SetRow(search, 0);
+        dialog.Loaded += (_, _) => search.Focus();
 
         var list = new ListBox
         {
-            Background = (Brush)owner.FindResource("Surface"),
-            BorderBrush = (Brush)owner.FindResource("Border"),
             BorderThickness = new Thickness(1.5),
             Margin = new Thickness(0, 0, 0, 10),
         };
+        list.SetResourceReference(Control.BackgroundProperty, "Surface");
+        list.SetResourceReference(Control.BorderBrushProperty, "Border");
         Grid.SetRow(list, 1);
 
         var viaTunnel = new CheckBox

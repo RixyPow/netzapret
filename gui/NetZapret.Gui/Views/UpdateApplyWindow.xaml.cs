@@ -122,7 +122,16 @@ public partial class UpdateApplyWindow : Window
                 return;
 
             _started = true;
-            await RunAsync();
+            try
+            {
+                await RunAsync();
+            }
+            catch (Exception ex)
+            {
+                _busy = false;
+                ShowError("Обновление прервано", ex.GetBaseException().Message,
+                    "Повторите попытку или закройте окно.", retry: true, rollBack: _applier.CanRollBack, asIs: true);
+            }
         };
     }
 
@@ -235,14 +244,23 @@ public partial class UpdateApplyWindow : Window
         if (_busy)
             return;
 
-        if (RetryButton.Tag is true)
+        try
         {
-            RetryButton.Tag = null;
-            await RunAsync();
-            return;
-        }
+            if (RetryButton.Tag is true)
+            {
+                RetryButton.Tag = null;
+                await RunAsync();
+                return;
+            }
 
-        await CopyAsync();
+            await CopyAsync();
+        }
+        catch (Exception ex)
+        {
+            _busy = false;
+            ShowError("Повторная попытка не удалась", ex.GetBaseException().Message,
+                "Закройте окно или попробуйте ещё раз.", retry: true, rollBack: _applier.CanRollBack, asIs: true);
+        }
     }
 
     private async void OnRollBack(object sender, RoutedEventArgs e)

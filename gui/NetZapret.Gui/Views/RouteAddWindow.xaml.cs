@@ -78,6 +78,8 @@ internal sealed class ProgramPickRow : INotifyPropertyChanged
 
     public Brush RowBorder => (Brush)Application.Current.FindResource(_selected ? "Accent" : "Border");
 
+    public void RefreshTheme() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(RowBorder)));
+
     private BitmapSource? _icon;
     public BitmapSource? Icon
     {
@@ -182,19 +184,33 @@ public partial class RouteAddWindow : Window
         TabFile.IsChecked = initialTab == RouteAddTab.File;
 
         _ready = true;
-        SwitchPanels();
+        SwitchPanels(animate: false);
         UpdateConfirmAndSummary();
+
+        _programSearchDebounce.Tick += (_, _) =>
+        {
+            _programSearchDebounce.Stop();
+            if (IsLoaded && _ready)
+                RefreshProgramList();
+        };
 
         Closed += (_, _) =>
         {
+            Themes.Changed -= OnThemeChanged;
+            _programSearchDebounce.Stop();
             CancelSafely(_sitePicking);
             CancelSafely(Interlocked.Exchange(ref _iconLoad, null));
-            _life.Cancel();
-            _life.Dispose();
+            // Только отмена без Dispose: фоновые задачи окна (OnSiteAutoPick,
+            // EnsureProgramsLoaded, StartProgramIcons) читают _life.Token,
+            // а нетаймерный CancellationTokenSource без WaitHandle не утекает.
+            CancelSafely(_life);
         };
 
         Loaded += (_, _) =>
         {
+            Themes.Changed -= OnThemeChanged;
+            Themes.Changed += OnThemeChanged;
+
             if (initialTab == RouteAddTab.Site)
             {
                 ListBox.Focus();
@@ -206,6 +222,18 @@ public partial class RouteAddWindow : Window
                 EnsureProgramsLoaded();
             }
         };
+    }
+
+    private readonly System.Windows.Threading.DispatcherTimer _programSearchDebounce =
+        new() { Interval = TimeSpan.FromMilliseconds(100) };
+
+    private void OnThemeChanged()
+    {
+        if (!Dispatcher.CheckAccess() || !IsLoaded)
+            return;
+
+        foreach (var row in _visibleProgramRows)
+            row.RefreshTheme();
     }
 
     private RouteAddTab ActiveTab =>
@@ -235,12 +263,20 @@ public partial class RouteAddWindow : Window
         }
     }
 
-    private void SwitchPanels()
+    private void SwitchPanels(bool animate = true)
     {
         var tab = ActiveTab;
         SitePanel.Visibility = tab == RouteAddTab.Site ? Visibility.Visible : Visibility.Collapsed;
         ProgramPanel.Visibility = tab == RouteAddTab.Program ? Visibility.Visible : Visibility.Collapsed;
         FilePanel.Visibility = tab == RouteAddTab.File ? Visibility.Visible : Visibility.Collapsed;
+
+        if (animate && IsLoaded)
+        {
+            FrameworkElement active = tab == RouteAddTab.Program ? ProgramPanel
+                : tab == RouteAddTab.File ? FilePanel
+                : SitePanel;
+            Motion.Reveal(active, dy: 6, ms: 150);
+        }
     }
 
     private void UpdateConfirmAndSummary()
@@ -805,8 +841,18 @@ public partial class RouteAddWindow : Window
 
     private void OnProgramSearch(object sender, TextChangedEventArgs e)
     {
-        if (_ready)
+        if (!_ready)
+            return;
+
+        if (string.IsNullOrWhiteSpace(ProgramSearch.Text))
+        {
+            _programSearchDebounce.Stop();
             RefreshProgramList();
+            return;
+        }
+
+        _programSearchDebounce.Stop();
+        _programSearchDebounce.Start();
     }
 
     private void OnProgramCategoryChanged(object sender, RoutedEventArgs e)
@@ -1056,13 +1102,28 @@ public partial class RouteAddWindow : Window
         CancelSafely(Interlocked.Exchange(ref _iconLoad, next));
         var token = next.Token;
 
+        // Захватываем CancellationToken до Task.Run: при закрытии окна _life
+        // освобождается, и обращение к _life.IsCancellationRequested из фона
+        // бросило бы ObjectDisposedException.
+        CancellationToken lifeToken;
+        try
+        {
+            lifeToken = _life.Token;
+        }
+        catch (ObjectDisposedException)
+        {
+            Interlocked.CompareExchange(ref _iconLoad, null, next);
+            next.Dispose();
+            return;
+        }
+
         _ = Task.Run(() =>
         {
             try
             {
                 foreach (var row in rows)
                 {
-                    if (token.IsCancellationRequested || _life.IsCancellationRequested)
+                    if (token.IsCancellationRequested || lifeToken.IsCancellationRequested)
                         return;
 
                     var icon = ProgramIcons.Of(row.Path);
@@ -1071,7 +1132,7 @@ public partial class RouteAddWindow : Window
 
                     Dispatcher.BeginInvoke(() =>
                     {
-                        if (!token.IsCancellationRequested && IsLoaded)
+                        if (!token.IsCancellationRequested && !lifeToken.IsCancellationRequested && IsLoaded)
                             row.Icon = icon;
                     });
                 }
@@ -1121,7 +1182,7 @@ public partial class RouteAddWindow : Window
         if (HasDroppedFiles(e))
         {
             e.Effects = DragDropEffects.Copy;
-            DropZone.BorderBrush = (Brush)FindResource("Accent");
+            DropZone.SetResourceReference(Border.BorderBrushProperty, "Accent");
         }
         else
         {
@@ -1133,12 +1194,12 @@ public partial class RouteAddWindow : Window
 
     private void OnWindowDragLeave(object sender, DragEventArgs e)
     {
-        DropZone.BorderBrush = (Brush)FindResource("Border");
+        DropZone.SetResourceReference(Border.BorderBrushProperty, "Border");
     }
 
     private void OnWindowDrop(object sender, DragEventArgs e)
     {
-        DropZone.BorderBrush = (Brush)FindResource("Border");
+        DropZone.SetResourceReference(Border.BorderBrushProperty, "Border");
         e.Handled = true;
 
         if (e.Data.GetData(DataFormats.FileDrop) is not string[] files || files.Length == 0)

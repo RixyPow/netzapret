@@ -806,7 +806,17 @@ public partial class PathWindow : Window
         if (_probe is not { Length: > 0 } probe)
         {
             if (_specials.TgProxy)
-                await PickTelegramAsync();
+            {
+                try
+                {
+                    await PickTelegramAsync();
+                }
+                catch (Exception ex)
+                {
+                    if (IsLoaded)
+                        Fix.Outcome(FixProgress.Glyphs.No, "Warn", "Подбор для Telegram сорвался", ex.GetBaseException().Message);
+                }
+            }
 
             return;
         }
@@ -1207,9 +1217,15 @@ public partial class PathWindow : Window
         if (!IsLoaded || string.IsNullOrWhiteSpace(found) || string.Equals(found, _routerAddress, StringComparison.Ordinal))
             return;
 
-        _routerAddress = found;
-        RefreshDnsChoiceLabels();
-        UpdateDnsSummary();
+        try
+        {
+            _routerAddress = found;
+            RefreshDnsChoiceLabels();
+            UpdateDnsSummary();
+        }
+        catch (Exception)
+        {
+        }
     }
 
     private void InitDnsPicker()

@@ -132,9 +132,16 @@ public partial class SpeedView : UserControl
 
         _watch.Tick += async (_, _) =>
         {
-            // Во время замера путь не трогаем: он выбран и идёт.
-            if (_run is null && await LookAtTunnelAsync() && IsLoaded && _run is null)
-                Choose(_tunnel);
+            try
+            {
+                // Во время замера путь не трогаем: он выбран и идёт.
+                if (_run is null && await LookAtTunnelAsync() && IsLoaded && _run is null)
+                    Choose(_tunnel);
+            }
+            catch (Exception)
+            {
+                // Периодическая проверка состояния туннеля не должна ронять окно.
+            }
         };
 
         OnScreen.Watch(this, seen =>
@@ -159,7 +166,14 @@ public partial class SpeedView : UserControl
         {
             _open = this;
 
-            await LookAtTunnelAsync();
+            try
+            {
+                await LookAtTunnelAsync();
+            }
+            catch (Exception)
+            {
+                return;
+            }
 
             if (!IsLoaded)
                 return;

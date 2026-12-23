@@ -83,8 +83,14 @@ public partial class YoutubeTuneWindow : Window
 
         Closed += (_, _) =>
         {
-            Interlocked.Exchange(ref _work, null)?.Cancel();
+            CancelSafely(Interlocked.Exchange(ref _work, null));
         };
+    }
+
+    private static void CancelSafely(CancellationTokenSource? cts)
+    {
+        try { cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
     }
 
     private void SetBusy(bool busy)
@@ -328,7 +334,7 @@ public partial class YoutubeTuneWindow : Window
             return;
 
         using var work = new CancellationTokenSource();
-        Interlocked.Exchange(ref _work, work)?.Cancel();
+        CancelSafely(Interlocked.Exchange(ref _work, work));
         var token = work.Token;
 
         _onSymptomsStep = false;
@@ -492,7 +498,7 @@ public partial class YoutubeTuneWindow : Window
             return;
 
         using var work = new CancellationTokenSource();
-        Interlocked.Exchange(ref _work, work)?.Cancel();
+        CancelSafely(Interlocked.Exchange(ref _work, work));
         var token = work.Token;
 
         SetBusy(true);

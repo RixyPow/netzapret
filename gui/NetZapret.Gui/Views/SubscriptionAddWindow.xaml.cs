@@ -65,10 +65,16 @@ public partial class SubscriptionAddWindow : Window
 
         Closed += (_, _) =>
         {
-            Interlocked.Exchange(ref _lookup, null)?.Cancel();
+            CancelSafely(Interlocked.Exchange(ref _lookup, null));
             _largeKeys = null;
             _localBody = null;
         };
+    }
+
+    private static void CancelSafely(CancellationTokenSource? cts)
+    {
+        try { cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
     }
 
     private bool KeysChosen => KindBox.SelectedIndex == 1;
@@ -152,11 +158,16 @@ public partial class SubscriptionAddWindow : Window
 
             if (extension is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".webp")
             {
+                // Декодируем из MemoryStream, чтобы не удерживать файловый дескриптор
+                // и не дергать COM-проверку зоны безопасности UriSource.
+                var bytes = File.ReadAllBytes(path);
+                using var stream = new MemoryStream(bytes, writable: false);
                 var image = new BitmapImage();
                 image.BeginInit();
                 image.CacheOption = BitmapCacheOption.OnLoad;
-                image.UriSource = new Uri(path);
+                image.StreamSource = stream;
                 image.EndInit();
+                image.Freeze();
 
                 var text = ReadQr(image);
 
@@ -357,7 +368,7 @@ public partial class SubscriptionAddWindow : Window
     private async Task LookupAsync(string url)
     {
         using var cancel = new CancellationTokenSource();
-        Interlocked.Exchange(ref _lookup, cancel)?.Cancel();
+        CancelSafely(Interlocked.Exchange(ref _lookup, cancel));
         var token = cancel.Token;
         _askedUrl = url;
 
@@ -415,7 +426,7 @@ public partial class SubscriptionAddWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
-        Interlocked.Exchange(ref _lookup, null)?.Cancel();
+        CancelSafely(Interlocked.Exchange(ref _lookup, null));
         base.OnClosed(e);
     }
 

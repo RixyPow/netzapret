@@ -1,6 +1,7 @@
 <UserControl x:Class="NetZapret.Gui.Views.TgProxyView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:po="http://schemas.microsoft.com/winfx/2006/xaml/presentation/options"
              xmlns:gui="clr-namespace:NetZapret.Gui"
              Background="{DynamicResource Chrome}">
 
@@ -19,7 +20,7 @@
             в квадрате 1000×1000, как у Telegram. Вектор, а не картинка:
             не мылится при масштабе окна.
         -->
-        <LinearGradientBrush x:Key="TelegramBlue" StartPoint="0.5,0" EndPoint="0.5,1">
+        <LinearGradientBrush x:Key="TelegramBlue" po:Freeze="True" StartPoint="0.5,0" EndPoint="0.5,1">
             <GradientStop Color="#FF2AABEE" Offset="0" />
             <GradientStop Color="#FF229ED9" Offset="1" />
         </LinearGradientBrush>

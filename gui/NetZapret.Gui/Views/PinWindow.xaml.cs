@@ -49,10 +49,11 @@ public sealed class SourceRow(string id, string name, string note, bool live = f
 /// Адрес <c>null</c> — строка «не прибивать это имя»: подбор решает за
 /// человека, но последнее слово за ним, и оставить имя как есть тоже выбор.
 /// </remarks>
-public sealed class CheckLine(string host, string? address, string source, string detail, string time, Brush brush, bool selectable)
+public sealed class CheckLine(string host, string? address, string source, string detail, string time, Brush brush, bool selectable, string brushKey = "Muted")
     : INotifyPropertyChanged
 {
     private bool _selected;
+    private Brush _brush = brush;
 
     public string Host { get; } = host;
     public string? Address { get; } = address;
@@ -64,7 +65,23 @@ public sealed class CheckLine(string host, string? address, string source, strin
 
     public string Detail { get; set; } = detail;
     public string Time { get; } = time;
-    public Brush Brush { get; } = brush;
+    public string BrushKey { get; } = brushKey;
+
+    public Brush Brush
+    {
+        get => _brush;
+        private set
+        {
+            if (ReferenceEquals(_brush, value))
+                return;
+
+            _brush = value;
+            PropertyChanged?.Invoke(this, new(nameof(Brush)));
+        }
+    }
+
+    internal void RefreshTheme(Func<string, Brush> find) => Brush = find(BrushKey);
+
     public bool Selectable { get; } = selectable;
 
     public bool IsSelected
@@ -88,12 +105,14 @@ public sealed class CheckBlock : INotifyPropertyChanged
 {
     private string _title;
     private Brush _titleBrush;
+    private string _titleBrushKey;
 
-    public CheckBlock(string host, Brush brush)
+    public CheckBlock(string host, Brush brush, string titleBrushKey = "Muted")
     {
         Host = host;
         _title = host + " — проверяю…";
         _titleBrush = brush;
+        _titleBrushKey = titleBrushKey;
     }
 
     public string Host { get; }
@@ -110,6 +129,20 @@ public sealed class CheckBlock : INotifyPropertyChanged
     {
         get => _titleBrush;
         set { _titleBrush = value; PropertyChanged?.Invoke(this, new(nameof(TitleBrush))); }
+    }
+
+    internal void SetTitleBrush(string key, Func<string, Brush> find)
+    {
+        _titleBrushKey = key;
+        TitleBrush = find(key);
+    }
+
+    internal void RefreshTheme(Func<string, Brush> find)
+    {
+        foreach (var line in Lines)
+            line.RefreshTheme(find);
+
+        TitleBrush = find(_titleBrushKey);
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -259,15 +292,36 @@ public partial class PinWindow : Window
 
         ServiceName.Text = target.Title;
 
-        Loaded += (_, _) => _ = FillAsync();
+        Loaded += (_, _) =>
+        {
+            Themes.Changed -= OnThemeChanged;
+            Themes.Changed += OnThemeChanged;
+            _ = FillAsync();
+        };
         Closed += (_, _) =>
         {
+            Themes.Changed -= OnThemeChanged;
             // Только отмена без Dispose у _life: фоновые продолжения после await
             // могут проверять _life.Token, и Dispose бросил бы ObjectDisposedException.
-            _nowCancel?.Cancel();
-            _nowCancel = null;
-            _life.Cancel();
+            CancelSafely(Interlocked.Exchange(ref _nowCancel, null));
+            CancelSafely(_life);
         };
+    }
+
+    private static void CancelSafely(CancellationTokenSource? cts)
+    {
+        try { cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
+
+    private void OnThemeChanged()
+    {
+        if (!Dispatcher.CheckAccess() || !IsLoaded || _life.IsCancellationRequested)
+            return;
+
+        Brush Find(string key) => (Brush)FindResource(key);
+        foreach (var block in _blocks)
+            block.RefreshTheme(Find);
     }
 
     /// <summary>
@@ -518,13 +572,17 @@ public partial class PinWindow : Window
         Sources.Visibility = Visibility.Visible;
         BackButton.Visibility = Visibility.Collapsed;
 
-        var previousNow = _nowCancel;
-        _nowCancel = new CancellationTokenSource();
-        previousNow?.Cancel();
+        var nextNow = new CancellationTokenSource();
+        CancelSafely(Interlocked.Exchange(ref _nowCancel, nextNow));
         _now.Clear();
 
         if (main is not null)
-            _ = FillNowAsync(now, main, _nowCancel.Token);
+            _ = FillNowAsync(now, main, nextNow);
+        else
+        {
+            Interlocked.CompareExchange(ref _nowCancel, null, nextNow);
+            nextNow.Dispose();
+        }
     }
 
     /// <summary>
@@ -538,36 +596,45 @@ public partial class PinWindow : Window
     private CancellationTokenSource? _nowCancel;
 
     /// <summary>Спрашивает посредников разом и пишет ответ в подпись каждого пункта.</summary>
-    private async Task FillNowAsync(IReadOnlyList<SourceRow> rows, string main, CancellationToken cancellationToken)
+    private async Task FillNowAsync(IReadOnlyList<SourceRow> rows, string main, CancellationTokenSource ownCts)
     {
-        await Task.WhenAll(rows.Select(async row =>
+        var cancellationToken = ownCts.Token;
+        try
         {
-            if (IntermediaryDns.ByKey(row.Id[4..]) is not { } server)
-                return;
-
-            RelayNow now;
-
-            try
+            await Task.WhenAll(rows.Select(async row =>
             {
-                now = await AskNow(server, main, cancellationToken);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-            catch (Exception)
-            {
-                now = new RelayNow(server, main, RelayVerdict.Silent, []);
-            }
+                if (IntermediaryDns.ByKey(row.Id[4..]) is not { } server)
+                    return;
 
-            // Человек ушёл назад или открыл шаг заново — ответ уже не к этому списку.
-            if (cancellationToken.IsCancellationRequested)
-                return;
+                RelayNow now;
 
-            _now[server.Key] = now;
-            row.Note = NowNote(now);
-            row.Enabled = Pinnable(now);
-        }));
+                try
+                {
+                    now = await AskNow(server, main, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (Exception)
+                {
+                    now = new RelayNow(server, main, RelayVerdict.Silent, []);
+                }
+
+                // Человек ушёл назад, закрыл окно или открыл шаг заново — ответ уже не к этому списку.
+                if (cancellationToken.IsCancellationRequested || _life.IsCancellationRequested || !IsLoaded)
+                    return;
+
+                _now[server.Key] = now;
+                row.Note = NowNote(now);
+                row.Enabled = Pinnable(now);
+            }));
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _nowCancel, null, ownCts);
+            ownCts.Dispose();
+        }
     }
 
     /// <summary>
@@ -658,6 +725,9 @@ public partial class PinWindow : Window
             {
                 await AutoAsync();
 
+                if (!IsLoaded || _life.IsCancellationRequested)
+                    return;
+
                 bool any = _blocks.Any(b => b.Lines.Any(l => l.IsSelected && l.Address is not null));
 
                 Status.Text = _autoReport
@@ -680,6 +750,9 @@ public partial class PinWindow : Window
             }
 
             var answers = await AnswersAsync(id);
+
+            if (!IsLoaded || _life.IsCancellationRequested)
+                return;
 
             if (answers.Count == 0)
             {
@@ -705,12 +778,16 @@ public partial class PinWindow : Window
         }
         catch (Exception ex)
         {
-            Status.Text = "Не удалось подобрать: " + ex.GetBaseException().Message;
-            OnBack(sender, e);
+            if (IsLoaded && !_life.IsCancellationRequested)
+            {
+                Status.Text = "Не удалось подобрать: " + ex.GetBaseException().Message;
+                OnBack(sender, e);
+            }
         }
         finally
         {
-            IsEnabled = true;
+            if (IsLoaded && !_life.IsCancellationRequested)
+                IsEnabled = true;
         }
     }
 
@@ -753,7 +830,7 @@ public partial class PinWindow : Window
             ? $"{line.Host} — не прибивать"
             : $"{line.Host} → {line.Address}  ·  {line.Source}";
 
-        block.TitleBrush = line.Address is null ? (Brush)FindResource("Muted") : line.Brush;
+        block.SetTitleBrush(line.Address is null ? "Muted" : line.BrushKey, key => (Brush)FindResource(key));
     }
 
     /// <summary>
@@ -1022,7 +1099,7 @@ public partial class PinWindow : Window
                 ? $"{pick.Host} → {chosen.Candidate.Address}  ·  {chosen.Candidate.Label}"
                 : $"{pick.Host} — рабочего адреса нет, не прибивать";
 
-            block.TitleBrush = pick.Chosen is null ? (Brush)FindResource("Danger") : block.Lines[0].Brush;
+            block.SetTitleBrush(pick.Chosen is null ? "Danger" : block.Lines[0].BrushKey, key => (Brush)FindResource(key));
         }
 
         var engines = await Task.Run(Engines);
@@ -1069,23 +1146,28 @@ public partial class PinWindow : Window
     /// за 12 мс, то молчал 10 с, и проверка в неудачную минуту не должна
     /// запрещать его прибить. Цвет и подпись говорят, что он не ответил.
     /// </remarks>
-    private CheckLine Line(string host, PinProbe probe) => new(
-        host,
-        probe.Candidate.Address,
-        probe.Candidate.Label,
-        probe.Detail,
-        $"{probe.Elapsed.TotalMilliseconds:0} мс",
-        (Brush)FindResource(probe.Verdict switch
+    private CheckLine Line(string host, PinProbe probe)
+    {
+        var key = probe.Verdict switch
         {
             PinVerdict.Works => "Accent",
             PinVerdict.Challenge => "Warn",
             PinVerdict.Refused => "Danger",
             _ => "Muted",
-        }),
-        selectable: true)
-    {
-        Via = probe.Candidate.Via,
-    };
+        };
+        return new CheckLine(
+            host,
+            probe.Candidate.Address,
+            probe.Candidate.Label,
+            probe.Detail,
+            $"{probe.Elapsed.TotalMilliseconds:0} мс",
+            (Brush)FindResource(key),
+            selectable: true,
+            brushKey: key)
+        {
+            Via = probe.Candidate.Via,
+        };
+    }
 
     private static readonly HttpClient HonestHttp = new() { Timeout = TimeSpan.FromSeconds(4) };
 
@@ -1169,7 +1251,10 @@ public partial class PinWindow : Window
         RelayStatus.Visibility = Visibility.Collapsed;
 
         if (open)
+        {
+            Motion.Reveal(AddRelayCard, dy: -6, ms: 160);
             RelayDohBox.Focus();
+        }
     }
 
     private async void OnAddRelay(object sender, RoutedEventArgs e)

@@ -43,6 +43,7 @@ public partial class TunnelSettingsWindow : Window
 
     private int _memoryGen;
     private bool _closed;
+    private bool _clearingMemory;
     private CancellationTokenSource? _tunnelDesyncPickCts;
     private System.Net.IPAddress? _lanAddress;
     private bool _lanLoaded;
@@ -61,9 +62,9 @@ public partial class TunnelSettingsWindow : Window
         Closed += (_, _) =>
         {
             _closed = true;
-            _tunnelDesyncPickCts?.Cancel();
-            _tunnelDesyncPickCts?.Dispose();
-            _tunnelDesyncPickCts = null;
+            // Только отмена: Dispose() выполняет OnTunnelServerDesyncPick в своём finally,
+            // чтобы не получить ObjectDisposedException в параллельном await.
+            CancelSafely(Interlocked.Exchange(ref _tunnelDesyncPickCts, null));
         };
 
         // Не выше рабочей области экрана: при масштабе интерфейса 820 точек
@@ -327,9 +328,22 @@ public partial class TunnelSettingsWindow : Window
         }
     }
 
+    private static void CancelSafely(CancellationTokenSource? cts)
+    {
+        try { cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
+
     /// <summary>«Очистить» — вся память замеров разом.</summary>
     private async void OnClearMemory(object sender, RoutedEventArgs e)
     {
+        if (_clearingMemory)
+            return;
+
+        _clearingMemory = true;
+        if (sender is FrameworkElement button)
+            button.IsEnabled = false;
+
         try
         {
             await Task.Run(() => ServerMemory.ClearAll());
@@ -350,6 +364,12 @@ public partial class TunnelSettingsWindow : Window
         {
             if (!_closed)
                 Status.Text = "Не удалось очистить: " + ex.GetBaseException().Message;
+        }
+        finally
+        {
+            _clearingMemory = false;
+            if (!_closed && sender is FrameworkElement btn)
+                btn.IsEnabled = true;
         }
     }
 
@@ -607,8 +627,7 @@ public partial class TunnelSettingsWindow : Window
         }
         finally
         {
-            if (ReferenceEquals(_tunnelDesyncPickCts, cts))
-                _tunnelDesyncPickCts = null;
+            Interlocked.CompareExchange(ref _tunnelDesyncPickCts, null, cts);
 
             cts.Dispose();
 

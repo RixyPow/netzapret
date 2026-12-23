@@ -120,6 +120,13 @@ public sealed class ResolverRow : INotifyPropertyChanged
 
     public Brush Edge => (Brush)Application.Current.FindResource(_chosen ? "Accent" : "Border");
 
+    internal void RefreshTheme()
+    {
+        Notify(nameof(Color));
+        Notify(nameof(Edge));
+        Notify(nameof(BadgeBrush));
+    }
+
     public Visibility MarkShown => _chosen ? Visibility.Visible : Visibility.Collapsed;
 
     /// <summary>
@@ -698,18 +705,41 @@ public partial class DnsView : UserControl, IConfigRefreshable
             DnsAdvancedExpander.IsExpanded = _rememberedAdvancedExpanded;
             Mods.ModRuntime.Current.Changed -= _onModsChanged;
             Mods.ModRuntime.Current.Changed += _onModsChanged;
+            Themes.Changed -= OnThemeChanged;
+            Themes.Changed += OnThemeChanged;
             AttachSurveyWindow(DnsSurveyWindow.Current);
             Reload();
         };
         Unloaded += (_, _) =>
         {
             Mods.ModRuntime.Current.Changed -= _onModsChanged;
+            Themes.Changed -= OnThemeChanged;
+            _resolverSearchDebounce.Stop();
             DetachSurveyWindow();
             _loadGen++;
             _fillGen++;
+            CancelSafely(Interlocked.Exchange(ref _routerCheckCts, null));
             CancelSafely(Interlocked.Exchange(ref _life, null));
             CancelSafely(Interlocked.Exchange(ref _logos, null));
         };
+
+        _resolverSearchDebounce.Tick += (_, _) =>
+        {
+            _resolverSearchDebounce.Stop();
+            if (IsLoaded && _fullPlan.Count > 0)
+                ApplyResolverFilter(ResolverSearch.Text);
+        };
+    }
+
+    private readonly DispatcherTimer _resolverSearchDebounce = new() { Interval = TimeSpan.FromMilliseconds(90) };
+
+    private void OnThemeChanged()
+    {
+        if (!Dispatcher.CheckAccess() || !IsLoaded)
+            return;
+
+        foreach (var row in _rows)
+            row.RefreshTheme();
     }
 
     private CancellationTokenSource? _life;
@@ -1040,7 +1070,15 @@ public partial class DnsView : UserControl, IConfigRefreshable
         if (_fullPlan.Count == 0)
             return;
 
-        ApplyResolverFilter(ResolverSearch.Text);
+        if (string.IsNullOrWhiteSpace(ResolverSearch.Text))
+        {
+            _resolverSearchDebounce.Stop();
+            ApplyResolverFilter(ResolverSearch.Text);
+            return;
+        }
+
+        _resolverSearchDebounce.Stop();
+        _resolverSearchDebounce.Start();
     }
 
     internal static bool MatchesResolverRow(ResolverRow row, string? query)
@@ -1793,7 +1831,15 @@ public partial class DnsView : UserControl, IConfigRefreshable
             return;
         }
 
-        await ApplyAdapterDnsAsync(next);
+        try
+        {
+            await ApplyAdapterDnsAsync(next);
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                SayAdapterDns("DNS адаптеров не записался: " + ex.GetBaseException().Message);
+        }
     }
 
     /// <summary>
@@ -2045,7 +2091,7 @@ public partial class DnsView : UserControl, IConfigRefreshable
     {
         int gen = ++_routerCheckGen;
         using var current = CancellationTokenSource.CreateLinkedTokenSource(LifeToken());
-        Interlocked.Exchange(ref _routerCheckCts, current)?.Cancel();
+        CancelSafely(Interlocked.Exchange(ref _routerCheckCts, current));
 
         var token = current.Token;
         RouterDnsSwitch.IsEnabled = RouterDnsUse.IsEnabled = RouterDnsTest.IsEnabled = false;
@@ -2082,10 +2128,18 @@ public partial class DnsView : UserControl, IConfigRefreshable
 
     private async void OnRouterDnsUse(object sender, RoutedEventArgs e)
     {
-        if (await SaveRouterDnsAsync() && IsLoaded)
+        try
         {
-            RouterDnsSwitch.IsChecked = true;
-            RouterDnsWord.Text = "вкл.";
+            if (await SaveRouterDnsAsync() && IsLoaded)
+            {
+                RouterDnsSwitch.IsChecked = true;
+                RouterDnsWord.Text = "вкл.";
+            }
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                ShowRouterStatus("Не удалось включить DNS роутера: " + ex.GetBaseException().Message, RouterDnsFit.Silent);
         }
     }
 
@@ -2096,11 +2150,19 @@ public partial class DnsView : UserControl, IConfigRefreshable
             // Выключатель встаёт сам, только когда проверка пропустила.
             RouterDnsSwitch.IsChecked = false;
             RouterDnsWord.Text = "выкл.";
-            bool ok = await SaveRouterDnsAsync();
-            if (IsLoaded)
+            try
             {
-                RouterDnsSwitch.IsChecked = ok;
-                RouterDnsWord.Text = ok ? "вкл." : "выкл.";
+                bool ok = await SaveRouterDnsAsync();
+                if (IsLoaded)
+                {
+                    RouterDnsSwitch.IsChecked = ok;
+                    RouterDnsWord.Text = ok ? "вкл." : "выкл.";
+                }
+            }
+            catch (Exception ex)
+            {
+                if (IsLoaded)
+                    ShowRouterStatus("Не удалось включить DNS роутера: " + ex.GetBaseException().Message, RouterDnsFit.Silent);
             }
             return;
         }

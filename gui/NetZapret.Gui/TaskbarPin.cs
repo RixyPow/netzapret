@@ -19,12 +19,17 @@ internal static class TaskbarPin
 {
     private static FileSystemWatcher? _watcher;
     private static DispatcherTimer? _settle;
+    private static Dispatcher? _dispatcher;
 
     public static void Start(Dispatcher dispatcher)
     {
+        // Повторный запуск освобождает прежние наблюдатель и таймер без утечки подписок.
+        Stop();
+
+        _dispatcher = dispatcher;
         _settle = new DispatcherTimer(TimeSpan.FromSeconds(1.5), DispatcherPriority.Background, (_, _) =>
         {
-            _settle!.Stop();
+            _settle?.Stop();
             Apply();
         }, dispatcher);
         _settle.Stop();
@@ -42,12 +47,18 @@ internal static class TaskbarPin
                     NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite,
                 };
 
+                void OnFolderEvent()
+                {
+                    if (!dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
+                        dispatcher.BeginInvoke(Schedule);
+                }
+
                 // Своя запись ярлыка тоже даёт событие — повторный проход увидит,
                 // что значок уже тот, и ничего не тронет.
-                FileSystemEventHandler changed = (_, _) => dispatcher.BeginInvoke(Schedule);
+                FileSystemEventHandler changed = (_, _) => OnFolderEvent();
                 _watcher.Created += changed;
                 _watcher.Changed += changed;
-                _watcher.Renamed += (_, _) => dispatcher.BeginInvoke(Schedule);
+                _watcher.Renamed += (_, _) => OnFolderEvent();
                 _watcher.EnableRaisingEvents = true;
             }
         }
@@ -63,14 +74,27 @@ internal static class TaskbarPin
     public static void Stop()
     {
         Themes.Changed -= Schedule;
-        _settle?.Stop();
+        var settle = _settle;
         _settle = null;
+        if (settle is not null && settle.Dispatcher.CheckAccess())
+            settle.Stop();
+        _dispatcher = null;
         _watcher?.Dispose();
         _watcher = null;
     }
 
     private static void Schedule()
     {
+        var dispatcher = _dispatcher;
+        if (dispatcher is null || dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+            return;
+
+        if (!dispatcher.CheckAccess())
+        {
+            dispatcher.BeginInvoke(Schedule);
+            return;
+        }
+
         _settle?.Stop();
         _settle?.Start();
     }

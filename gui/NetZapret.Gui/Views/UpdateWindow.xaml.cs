@@ -713,15 +713,22 @@ public partial class UpdateWindow : Window
             Size(lit.Dot, lit.Size + 4);
 
             // Свечение красиво на тёмном фоне; в светлых темах оно даёт грязный ореол вокруг точки.
-            lit.Dot.Effect = Themes.IsDark
-                ? new System.Windows.Media.Effects.DropShadowEffect
+            if (Themes.IsDark)
+            {
+                var glow = new System.Windows.Media.Effects.DropShadowEffect
                 {
                     Color = TryFindResource("AccentColor") is Color accent ? accent : Colors.White,
                     BlurRadius = 22,
                     ShadowDepth = 0,
                     Opacity = 1,
-                }
-                : null;
+                };
+                glow.Freeze();
+                lit.Dot.Effect = glow;
+            }
+            else
+            {
+                lit.Dot.Effect = null;
+            }
         }
     }
 

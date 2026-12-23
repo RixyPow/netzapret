@@ -612,7 +612,7 @@ internal static class TunnelConfig
         }
         catch (Exception ex)
         {
-            return new BuildOutcome(false, "Конфиг не собрался: " + ex.GetBaseException().Message);
+            return new BuildOutcome(false, "Конфиг не собрался: " + LogSecrets.Scrub(ex.GetBaseException().Message));
         }
     }
 
@@ -660,6 +660,7 @@ internal static class TunnelConfig
             [
                 settings.LocalProxyPort,
                 settings.TelegramProxyPort,
+                TgWsProxy.SocksPort(settings.TelegramProxySocksPort, settings.TelegramProxyPort),
                 .. Mods.ModRuntime.Current.GetTunnelExits().Select(e => e.Port),
                 .. (modDns.ReservedPort is { } modDnsPort ? new[] { modDnsPort } : []),
             ];
@@ -702,7 +703,7 @@ internal static class TunnelConfig
         }
         catch (Exception ex)
         {
-            return new BuildOutcome(false, "DNS через движок не поднят: " + ex.GetBaseException().Message);
+            return new BuildOutcome(false, "DNS через движок не поднят: " + LogSecrets.Scrub(ex.GetBaseException().Message));
         }
     }
 

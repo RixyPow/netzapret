@@ -71,6 +71,9 @@ public static class Motion
     private static readonly DependencyProperty GenerationProperty = DependencyProperty.RegisterAttached(
         "Generation", typeof(int), typeof(Motion), new PropertyMetadata(0));
 
+    private static readonly DependencyProperty PageDetachProperty = DependencyProperty.RegisterAttached(
+        "PageDetach", typeof(Action), typeof(Motion), new PropertyMetadata(null));
+
     private static T FreezeEase<T>(T ease) where T : Freezable
     {
         ease.Freeze();
@@ -93,6 +96,11 @@ public static class Motion
     public static void Cancel(UIElement element)
     {
         NextGeneration(element);
+        if (element.GetValue(PageDetachProperty) is Action detach)
+        {
+            element.ClearValue(PageDetachProperty);
+            detach();
+        }
         element.BeginAnimation(UIElement.OpacityProperty, null);
         element.ClearValue(UIElement.OpacityProperty);
 
@@ -256,6 +264,14 @@ public static class Motion
     /// </remarks>
     public static void Page(FrameworkElement page)
     {
+        // Снимаем прежние подписки Loaded/Unloaded/Rendering до новой генерации,
+        // чтобы повторный вызов до Loaded не оставлял осиротевший обработчик Cleanup.
+        if (page.GetValue(PageDetachProperty) is Action prevDetach)
+        {
+            page.ClearValue(PageDetachProperty);
+            prevDetach();
+        }
+
         int gen = NextGeneration(page);
 
         if (!Enabled)
@@ -290,12 +306,18 @@ public static class Motion
         TimeSpan last = default;
         double run = 0;
 
+        Action? detachAction = null;
         void Detach()
         {
             page.Loaded -= Start;
             page.Unloaded -= Cleanup;
             CompositionTarget.Rendering -= Frame;
+            if (detachAction is not null && ReferenceEquals(page.GetValue(PageDetachProperty), detachAction))
+                page.ClearValue(PageDetachProperty);
         }
+
+        detachAction = Detach;
+        page.SetValue(PageDetachProperty, detachAction);
 
         void Frame(object? sender, EventArgs e)
         {
