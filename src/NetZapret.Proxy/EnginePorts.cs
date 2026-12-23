@@ -39,18 +39,27 @@ public static class EnginePorts
 
         try
         {
-            var stamp = File.GetLastWriteTimeUtc(path);
+            var info = new FileInfo(path);
+            if (!info.Exists)
+            {
+                lock (Cache)
+                    Cache.Remove(path);
+                return Defaults;
+            }
+
+            var stamp = info.LastWriteTimeUtc;
+            var length = info.Length;
 
             lock (Cache)
             {
-                if (Cache.TryGetValue(path, out var cached) && cached.Stamp == stamp)
+                if (Cache.TryGetValue(path, out var cached) && cached.Stamp == stamp && cached.Length == length)
                     return cached.Ports;
             }
 
-            var ports = File.Exists(path) ? Parse(File.ReadAllText(path)) : Defaults;
+            var ports = Parse(Core.AtomicFile.ReadAllTextWithRetry(path, attempts: 3, delayMs: 15));
 
             lock (Cache)
-                Cache[path] = (stamp, ports);
+                Cache[path] = (stamp, length, ports);
 
             return ports;
         }
@@ -231,6 +240,6 @@ public static class EnginePorts
         }
     }
 
-    private static readonly Dictionary<string, (DateTime Stamp, EnginePortSet Ports)> Cache =
+    private static readonly Dictionary<string, (DateTime Stamp, long Length, EnginePortSet Ports)> Cache =
         new(StringComparer.OrdinalIgnoreCase);
 }

@@ -195,8 +195,14 @@ namespace NetZapret.Installer.Logic
             string? sha256 = null;
             try
             {
-                var html = await pageHttp.GetStringAsync(htmlUrl).ConfigureAwait(false);
-                sha256 = ExtractSha256FromText(html, archiveName);
+                // На net48 GetStringAsync не принимает CancellationToken — используем GetAsync,
+                // чтобы отмена установки или закрытие окна не ждали таймаута HTML-страницы тега.
+                using var pageResp = await pageHttp.GetAsync(htmlUrl, cancellationToken).ConfigureAwait(false);
+                if (pageResp.IsSuccessStatusCode)
+                {
+                    var html = await pageResp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    sha256 = ExtractSha256FromText(html, archiveName);
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

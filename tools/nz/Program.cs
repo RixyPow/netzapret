@@ -217,7 +217,8 @@ async Task<int> Fix(string target)
     ConsoleCancelEventHandler onCancel = (_, e) =>
     {
         e.Cancel = true;
-        stop.Cancel();
+        try { stop.Cancel(); }
+        catch (ObjectDisposedException) { }
     };
     Console.CancelKeyPress += onCancel;
 
@@ -597,7 +598,8 @@ async Task<int> Catalog()
     ConsoleCancelEventHandler onCancel = (_, e) =>
     {
         e.Cancel = true;
-        cts.Cancel();
+        try { cts.Cancel(); }
+        catch (ObjectDisposedException) { }
     };
     Console.CancelKeyPress += onCancel;
 

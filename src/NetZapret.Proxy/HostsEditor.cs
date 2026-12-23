@@ -528,9 +528,13 @@ public static class HostsEditor
 
         var result = new List<PinHealth>();
 
-        // Спрашивается один раз: без IPv6 в сети всякий адрес IPv6 молчит,
-        // и без этой поправки проверка объявила бы мёртвыми рабочие записи.
-        bool haveIpV6 = await HasIpV6Async(cancellationToken);
+        // Спрашивается один раз и только если в проверяемых записях реально есть не-заглушечные IPv6:
+        // на чисто IPv4-сетях без IPv6-записей это убирает лишнее 3-секундное ожидание до 2001:4860:4860::8888.
+        bool needsIpV6Check = byAddress.Any(g =>
+            IPAddress.TryParse(g.Key, out var ip)
+            && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6
+            && !BlockCheck.IsStub(ip));
+        bool haveIpV6 = needsIpV6Check && await HasIpV6Async(cancellationToken);
 
         using var gate = new SemaphoreSlim(8);
 
@@ -615,15 +619,18 @@ public static class HostsEditor
         }
     }
 
-    private static async Task<bool> AnswersAsync(string address, CancellationToken cancellationToken)
+    internal static async Task<bool> AnswersAsync(string address, CancellationToken cancellationToken, int port = 443)
     {
         try
         {
-            using var client = new System.Net.Sockets.TcpClient();
+            var ip = IPAddress.Parse(address);
+            // Явно передаём AddressFamily: конструктор TcpClient() без аргументов создаёт сокет IPv4,
+            // и ConnectAsync к IPv6-адресу всегда падал с SocketException.
+            using var client = new System.Net.Sockets.TcpClient(ip.AddressFamily);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(4));
 
-            await client.ConnectAsync(IPAddress.Parse(address), 443, timeout.Token);
+            await client.ConnectAsync(ip, port, timeout.Token);
             return true;
         }
         catch (System.Net.Sockets.SocketException ex)
@@ -1218,7 +1225,7 @@ public static class HostsEditor
         {
             lines = ReadLinesLocked(target);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return null;
         }
@@ -1278,7 +1285,7 @@ public static class HostsEditor
         {
             return FindBlock(ReadLinesLocked(target)).Start >= 0;
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return false;
         }

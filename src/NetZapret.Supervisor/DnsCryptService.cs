@@ -78,7 +78,10 @@ public sealed class DnsCryptService : SupervisedService
     protected override void Observe(string line)
     {
         if (line.Contains(DnsCrypt.ReadyMarker, StringComparison.OrdinalIgnoreCase))
+        {
             _ready = true;
+            SignalReady();
+        }
     }
 
     protected override void ForgetRunState() => _ready = false;

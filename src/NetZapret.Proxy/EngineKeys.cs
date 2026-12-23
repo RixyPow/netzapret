@@ -80,18 +80,28 @@ public sealed record EngineKeys(string ClashSecret, string User, string Password
 
         try
         {
-            var stamp = File.GetLastWriteTimeUtc(path);
+            var info = new FileInfo(path);
+            if (!info.Exists)
+            {
+                lock (Cache)
+                    Cache.Remove(path);
+                return null;
+            }
+
+            var stamp = info.LastWriteTimeUtc;
+            var length = info.Length;
 
             lock (Cache)
             {
-                if (Cache.TryGetValue(path, out var cached) && cached.Stamp == stamp)
+                if (Cache.TryGetValue(path, out var cached) && cached.Stamp == stamp && cached.Length == length)
                     return cached.Keys;
             }
 
-            var keys = File.Exists(path) ? Parse(File.ReadAllText(path)) : null;
+            // Повторы чтения защищают от кратковременного sharing violation во время AtomicFile.WriteAllText.
+            var keys = Parse(Core.AtomicFile.ReadAllTextWithRetry(path, attempts: 3, delayMs: 15));
 
             lock (Cache)
-                Cache[path] = (stamp, keys);
+                Cache[path] = (stamp, length, keys);
 
             return keys;
         }
@@ -166,6 +176,6 @@ public sealed record EngineKeys(string ClashSecret, string User, string Password
         return new string(chars);
     }
 
-    private static readonly Dictionary<string, (DateTime Stamp, EngineKeys? Keys)> Cache =
+    private static readonly Dictionary<string, (DateTime Stamp, long Length, EngineKeys? Keys)> Cache =
         new(StringComparer.OrdinalIgnoreCase);
 }

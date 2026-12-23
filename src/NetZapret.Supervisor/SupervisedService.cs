@@ -291,6 +291,12 @@ public abstract class SupervisedService : IDisposable
         }
     }
 
+    /// <summary>Мгновенный сигнал циклу ожидания готовности из насоса вывода (без паузы 300 мс).</summary>
+    private TaskCompletionSource<bool>? _readyHint;
+
+    /// <summary>Будит цикл ожидания готовности в <see cref="StartOnceAsync"/>, когда в выводе замечен маркер старта.</summary>
+    protected void SignalReady() => Volatile.Read(ref _readyHint)?.TrySetResult(true);
+
     /// <returns>Поднялся ли; <c>died</c> — процесс вышел сам, а не не успел.</returns>
     private async Task<(bool Started, bool Died)> StartOnceAsync(TimeSpan readinessTimeout, CancellationToken cancellationToken)
     {
@@ -368,6 +374,11 @@ public abstract class SupervisedService : IDisposable
         // и на этот префикс опираются ExcerptForLog, TgProxyReport и EngineErrors.
         RecordOutput($"{LaunchMarker}{Name} (PID {Process.Id}, {DateTime.Now:yyyy-MM-dd HH:mm:ss}) ===");
 
+        // Создаём сигнал готовности до запуска насосов вывода, чтобы не пропустить
+        // маркер готовности, пришедший с первой же строкой процесса.
+        var readyHint = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Volatile.Write(ref _readyHint, readyHint);
+
         // Вывод обязан вычитываться. Перенаправленный и никем не читаемый
         // конвейер заполняется и намертво блокирует дочерний процесс на записи
         // в stdout — служба при этом выглядит живой и проходит проверку порта.
@@ -380,47 +391,114 @@ public abstract class SupervisedService : IDisposable
         StartedAt = DateTimeOffset.Now;
         OnProcessStarted?.Invoke();
 
-        var deadline = DateTime.UtcNow + readinessTimeout;
+        // Монотонные часы вместо DateTime.UtcNow защищают таймаут готовности от скачков NTP,
+        // а отмена attemptCts по выходу процесса сразу прерывает проверку порта/API (ускоряя
+        // ремонт битых outbounds в SingBoxService с ~2 с до десятков миллисекунд на попытку).
+        var elapsed = Stopwatch.StartNew();
+        using var waitExitCts = new CancellationTokenSource();
+        using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
-        while (DateTime.UtcNow < deadline)
-        {
-            if (!IsProcessAlive)
+        _ = Process.WaitForExitAsync(waitExitCts.Token).ContinueWith(
+            static (t, state) =>
             {
-                // Последнюю строку процесс пишет перед самым выходом, а насос
-                // читает её своим чередом — без ожидания причина терялась бы
-                // ровно тогда, когда она есть.
+                if (t.IsCompletedSuccessfully)
+                {
+                    try { ((CancellationTokenSource)state!).Cancel(); }
+                    catch (ObjectDisposedException) { }
+                }
+            },
+            attemptCts,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+        try
+        {
+            while (elapsed.Elapsed < readinessTimeout)
+            {
+                if (!IsProcessAlive)
+                {
+                    // Последнюю строку процесс пишет перед самым выходом, а насос
+                    // читает её своим чередом — без ожидания причина терялась бы
+                    // ровно тогда, когда она есть.
+                    try
+                    {
+                        await Task.WhenAll(pumps).WaitAsync(TimeSpan.FromSeconds(1), cancellationToken);
+                    }
+                    catch (TimeoutException)
+                    {
+                    }
+
+                    int exitCode = Process.ExitCode;
+                    LastExitCode = exitCode;
+                    RefreshExitDiagnosis(exitCode, _fatal);
+                    return (false, true);
+                }
+
+                // На старте годится и мёртвый выход: движок поднялся, а чинить
+                // чужие серверы не его забота. Отказать здесь значило бы вовсе
+                // не дать туннелю встать, пока подписка не оживёт.
+                ServiceCheck check;
                 try
                 {
-                    await Task.WhenAll(pumps).WaitAsync(TimeSpan.FromSeconds(1), cancellationToken);
+                    check = await CheckFunctionalAsync(attemptCts.Token);
                 }
-                catch (TimeoutException)
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {
+                    // Процесс успел завершиться во время проверки — сразу идём читать его код выхода.
+                    continue;
                 }
 
-                int exitCode = Process.ExitCode;
-                LastExitCode = exitCode;
-                RefreshExitDiagnosis(exitCode, _fatal);
-                return (false, true);
-            }
+                if (check is not ServiceCheck.Broken)
+                {
+                    // Движок мог завершиться прямо во время проверки — тогда забираем
+                    // его строку FATAL на следующем шаге цикла, а не считаем поднятым.
+                    if (!IsProcessAlive)
+                        continue;
 
-            // На старте годится и мёртвый выход: движок поднялся, а чинить
-            // чужие серверы не его забота. Отказать здесь значило бы вовсе
-            // не дать туннелю встать, пока подписка не оживёт.
-            if (await CheckFunctionalAsync(cancellationToken) is not ServiceCheck.Broken)
-            {
-                // Движок мог завершиться прямо во время проверки — тогда забираем
-                // его строку FATAL на следующем шаге цикла, а не считаем поднятым.
+                    LastError = null;
+                    LastErrorCode = null;
+                    LastExitCode = null;
+                    await OnReadyAsync(cancellationToken);
+                    return (true, false);
+                }
+
                 if (!IsProcessAlive)
                     continue;
 
-                LastError = null;
-                LastErrorCode = null;
-                LastExitCode = null;
-                await OnReadyAsync(cancellationToken);
-                return (true, false);
-            }
+                if (elapsed.Elapsed >= readinessTimeout)
+                    break;
 
-            await Task.Delay(300, cancellationToken);
+                if (readyHint is not null)
+                {
+                    using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(attemptCts.Token);
+                    var delayTask = Task.Delay(300, delayCts.Token);
+                    var completed = await Task.WhenAny(delayTask, readyHint.Task).ConfigureAwait(false);
+                    if (ReferenceEquals(completed, readyHint.Task))
+                    {
+                        delayCts.Cancel();
+                        Volatile.Write(ref _readyHint, null);
+                        readyHint = null;
+                    }
+                    else
+                    {
+                        try { await delayTask.ConfigureAwait(false); }
+                        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
+                    }
+                }
+                else
+                {
+                    try { await Task.Delay(300, attemptCts.Token).ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref _readyHint, null);
+            waitExitCts.Cancel();
         }
 
         LastError = "функциональная проверка не прошла за отведённое время";
@@ -713,7 +791,7 @@ public sealed class SingBoxService : SupervisedService
 
     private int _checkCounter;
     private bool _lastTrafficOk = true;
-    private DateTime? _trafficPortMissingSince;
+    private long _trafficPortMissingSinceTicks;
     private bool _trafficPortMissingNoted;
     private bool _upstreamNoted;
     private bool _offlineNoted;
@@ -788,7 +866,9 @@ public sealed class SingBoxService : SupervisedService
         _trafficPort = trafficPort;
         _trafficCheckEvery = Math.Max(1, trafficCheckEvery);
         _bypassWhenDead = bypassWhenDead;
-        _preferredExit = string.IsNullOrWhiteSpace(preferredExit) ? null : preferredExit;
+        _preferredExit = string.IsNullOrWhiteSpace(preferredExit) || preferredExit == LatencyGroup
+            ? null
+            : preferredExit;
         _watch = new ExitWatch(_preferredExit, replacePinned);
     }
 
@@ -1427,30 +1507,31 @@ public sealed class SingBoxService : SupervisedService
             _runStop = new CancellationTokenSource();
         }
 
+        // Не освобождаем CTS без таймера (Dispose): фоновые Task.Run (прогрев, подбор,
+        // перечитка подписки) могли захватить old.Token до отмены и позже передать его
+        // в CreateLinkedTokenSource, что на освобождённом CTS бросает ObjectDisposedException.
         try { old.Cancel(); }
         catch (ObjectDisposedException) { }
-        old.Dispose();
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
-            CancellationTokenSource? runStopToDispose = null;
+            CancellationTokenSource? runStopToCancel = null;
             lock (_runStopLock)
             {
                 if (!_serviceDisposed)
                 {
                     _serviceDisposed = true;
-                    runStopToDispose = _runStop;
+                    runStopToCancel = _runStop;
                 }
             }
 
-            if (runStopToDispose is not null)
+            if (runStopToCancel is not null)
             {
-                try { runStopToDispose.Cancel(); }
+                try { runStopToCancel.Cancel(); }
                 catch (ObjectDisposedException) { }
-                runStopToDispose.Dispose();
             }
 
             HttpClient? httpToDispose;
@@ -1558,10 +1639,12 @@ public sealed class SingBoxService : SupervisedService
             if (await SelectMirroredAsync(api, SelectorGroup, exit, cancellationToken))
             {
                 placed = true;
-                _pinnedPlaced = exit == _preferredExit;
+                _pinnedPlaced = _preferredExit is not null && exit == _preferredExit;
                 break;
             }
         }
+
+        _watch.SetPinnedPresent(_pinnedPlaced);
 
         if (!placed)
         {
@@ -1627,8 +1710,15 @@ public sealed class SingBoxService : SupervisedService
             var runToken = CurrentRunToken();
             _ = Task.Run(async () =>
             {
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, runToken);
-                await WarmPoolsAsync(run, linked.Token);
+                try
+                {
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, runToken);
+                    await WarmPoolsAsync(run, linked.Token);
+                }
+                catch (Exception)
+                {
+                    // Не даём исключению отмены/остановки утечь из фонового прогрева пулов.
+                }
             }, CancellationToken.None);
         }
     }
@@ -1865,7 +1955,7 @@ public sealed class SingBoxService : SupervisedService
         Remark = null;
         _upstreamNoted = false;
         _offlineNoted = false;
-        _trafficPortMissingSince = null;
+        _trafficPortMissingSinceTicks = 0;
         _trafficPortMissingNoted = false;
         _dnsViaTunnel = null;
         _dnsLeversChecked = false;
@@ -2210,9 +2300,11 @@ public sealed class SingBoxService : SupervisedService
         // и рабочий туннель гасился по кругу.
         if (!await SingBoxRunner.IsPortAcceptingAsync(_trafficPort.Value, TimeSpan.FromSeconds(1), cancellationToken))
         {
-            _trafficPortMissingSince ??= DateTime.UtcNow;
+            long nowTicks = TickCount64();
+            if (_trafficPortMissingSinceTicks == 0)
+                _trafficPortMissingSinceTicks = nowTicks;
 
-            if (DateTime.UtcNow - _trafficPortMissingSince < TrafficPortGrace)
+            if (nowTicks - _trafficPortMissingSinceTicks < (long)TrafficPortGrace.TotalMilliseconds)
                 return ServiceCheck.Broken;
 
             if (!_trafficPortMissingNoted)
@@ -2238,7 +2330,7 @@ public sealed class SingBoxService : SupervisedService
             return ServiceCheck.Healthy;
         }
 
-        _trafficPortMissingSince = null;
+        _trafficPortMissingSinceTicks = 0;
 
         // Глубокая проверка делается редко: она уходит в сеть и стоит секунды.
         // Между проверками используется её последний результат. Префиксный
@@ -2273,11 +2365,18 @@ public sealed class SingBoxService : SupervisedService
         // она идёт через прямой выход и удаётся всегда. Мерить надо сами
         // выходы — иначе нас вернуло бы в мёртвый туннель на следующем же
         // шаге, и так по кругу.
-        bool trafficOk = _bypass.Engaged
-            ? await ExitsAliveAsync(cancellationToken)
-            : ProbeTrafficAsync is not null
+        string? returnTarget = null;
+        bool trafficOk;
+        if (_bypass.Engaged)
+        {
+            (trafficOk, returnTarget) = await ExitsAliveAsync(cancellationToken);
+        }
+        else
+        {
+            trafficOk = ProbeTrafficAsync is not null
                 ? await ProbeTrafficAsync(_trafficPort.Value, cancellationToken)
                 : await CheckTrafficAsync(_trafficPort.Value, cancellationToken);
+        }
 
         if (IsSuspended)
             return ServiceCheck.Healthy;
@@ -2322,7 +2421,7 @@ public sealed class SingBoxService : SupervisedService
 
         _offlineNoted = false;
 
-        await ApplyBypassAsync(_lastTrafficOk, cancellationToken);
+        await ApplyBypassAsync(_lastTrafficOk, returnTarget, cancellationToken);
 
         bool dnsAnswered = true;
         if (DnsWatched)
@@ -2396,7 +2495,7 @@ public sealed class SingBoxService : SupervisedService
     /// считали трафик уведённым, когда он по-прежнему идёт в мёртвый туннель.
     /// </para>
     /// </remarks>
-    private async Task ApplyBypassAsync(bool tunnelWorks, CancellationToken cancellationToken)
+    private async Task ApplyBypassAsync(bool tunnelWorks, string? returnTarget, CancellationToken cancellationToken)
     {
         if (!_bypassWhenDead)
             return;
@@ -2409,9 +2508,9 @@ public sealed class SingBoxService : SupervisedService
 
         using var api = new ClashApi($"127.0.0.1:{_healthPort}", Talk, EngineKeys.Current(_configPath));
 
-        // Возврат из обхода — прямо на живой сервер, найденный по одному,
-        // а не в автоподбор, который мог стоять на мёртвом.
-        var target = _bypass.TargetFor(action, _returnTo ?? LatencyGroup);
+        // Возврат из обхода — прямо на выход, выбранный ExitsAliveAsync, а не через
+        // разделяемое поле _returnTo, которое фоновый StartReturnPick мог успеть переписать.
+        var target = _bypass.TargetFor(action, returnTarget ?? _returnTo ?? LatencyGroup);
 
         if (!await SelectMirroredAsync(api, SelectorGroup, target, cancellationToken).ConfigureAwait(false))
         {
@@ -2420,6 +2519,9 @@ public sealed class SingBoxService : SupervisedService
             _bypass.Revert(action);
             return;
         }
+
+        if (action == BypassAction.Release)
+            _returnTo = null;
 
         Note(action == BypassAction.Engage
             ? (wasUnconfirmed
@@ -2444,7 +2546,7 @@ public sealed class SingBoxService : SupervisedService
     /// </remarks>
     private int _returnPicking;
 
-    private async Task<bool> ExitsAliveAsync(CancellationToken cancellationToken)
+    private async Task<(bool Alive, string? Target)> ExitsAliveAsync(CancellationToken cancellationToken)
     {
         using var api = new ClashApi($"127.0.0.1:{_healthPort}", Talk, EngineKeys.Current(_configPath));
 
@@ -2454,20 +2556,20 @@ public sealed class SingBoxService : SupervisedService
         {
             var pinned = await api.MeasureDetailedAsync(_preferredExit!, _watchUrl, CheckTimeout, cancellationToken);
             if (pinned.IsApiUnavailable)
-                return false;
+                return (false, null);
 
             Record(_preferredExit!, pinned.Delay);
 
             if (pinned.IsOk)
             {
                 _returnTo = _preferredExit;
-                return true;
+                return (true, _preferredExit);
             }
 
             if (!_watch.MayLeaveBypassElsewhere)
             {
                 _returnTo = null;
-                return false;
+                return (false, null);
             }
         }
 
@@ -2476,11 +2578,11 @@ public sealed class SingBoxService : SupervisedService
         {
             var recheck = await api.MeasureDetailedAsync(found, _watchUrl, CheckTimeout, cancellationToken);
             if (recheck.IsApiUnavailable)
-                return false;
+                return (false, null);
 
             Record(found, recheck.Delay);
             if (recheck.IsOk)
-                return true;
+                return (true, found);
 
             _returnTo = null;
         }
@@ -2488,18 +2590,18 @@ public sealed class SingBoxService : SupervisedService
         // В обходе селектор стоит на direct — меряем автоподбор, а не его.
         var latency = await api.MeasureDetailedAsync(LatencyGroup, _watchUrl, CheckTimeout, cancellationToken);
         if (latency.IsApiUnavailable)
-            return false;
+            return (false, null);
 
         if (latency.IsOk)
         {
             _returnTo = null;
-            return true;
+            return (true, LatencyGroup);
         }
 
         // Выбранный автоподбором молчит — ищем живого по одному в фоне, чтобы не
         // замораживать весь цикл ProcessSupervisor на 2–3 минуты на мёртвой подписке.
         StartReturnPick();
-        return false;
+        return (false, null);
     }
 
     private void StartReturnPick()
@@ -2768,7 +2870,7 @@ public sealed class SingBoxService : SupervisedService
         if (_bypass.Engaged)
             Remark = null;
 
-        if (!_hasProxyExits || _bypass.Engaged || _exitCheckSeconds <= 0 || _picking != 0 || IsSuspended || InResumeGrace)
+        if (!_hasProxyExits || _bypass.Engaged || _exitCheckSeconds <= 0 || Volatile.Read(ref _picking) != 0 || IsSuspended || InResumeGrace)
             return;
 
         // После промаха — на каждом опросе, иначе по настройке.
@@ -3010,9 +3112,20 @@ public sealed class SingBoxService : SupervisedService
 
         public string Latency { get; } = ServerPools.LatencyTag(pool.Id);
 
-        public string? Pinned { get; } = string.IsNullOrWhiteSpace(pool.Preferred) ? null : pool.Preferred;
+        public string? Pinned { get; } =
+            string.IsNullOrWhiteSpace(pool.Preferred)
+            || pool.Preferred == LatencyGroup
+            || pool.Preferred == ServerPools.LatencyTag(pool.Id)
+                ? null
+                : pool.Preferred;
 
-        public ExitWatch Watch { get; } = new(pool.Preferred, replacePinned);
+        public ExitWatch Watch { get; } = new(
+            string.IsNullOrWhiteSpace(pool.Preferred)
+            || pool.Preferred == LatencyGroup
+            || pool.Preferred == ServerPools.LatencyTag(pool.Id)
+                ? null
+                : pool.Preferred,
+            replacePinned);
 
         /// <summary>Группа пула есть в конфиге и поставлена на место.</summary>
         public volatile bool Present;
@@ -3094,7 +3207,8 @@ public sealed class SingBoxService : SupervisedService
                             return;
 
                         pool.Present = true;
-                        pool.PinnedPlaced = exit == pool.Pinned;
+                        pool.PinnedPlaced = pool.Pinned is not null && exit == pool.Pinned;
+                        pool.Watch.SetPinnedPresent(pool.PinnedPlaced);
                         break;
                     }
                 }
@@ -3607,7 +3721,10 @@ public sealed class WinwsService : SupervisedService
     protected override void Observe(string line)
     {
         if (line.Contains(CaptureStarted, StringComparison.OrdinalIgnoreCase))
+        {
             _capturing = true;
+            SignalReady();
+        }
     }
 
     protected override void ForgetRunState() => _capturing = false;

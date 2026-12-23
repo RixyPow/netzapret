@@ -320,17 +320,111 @@ namespace NetZapret.Installer.Tests
 
         private sealed class StubHttpHandler : HttpMessageHandler
         {
-            private readonly Func<HttpRequestMessage, HttpResponseMessage> _respond;
+            private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _respond;
 
             public StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> respond)
+            {
+                _respond = (req, _) => Task.FromResult(respond(req));
+            }
+
+            public StubHttpHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond)
             {
                 _respond = respond;
             }
 
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
-                return Task.FromResult(_respond(request));
+                return _respond(request, cancellationToken);
             }
+        }
+
+        [Fact]
+        public async Task ReleaseResolver_redirect_respects_cancellation_when_fetching_tag_html()
+        {
+            using var cts = new CancellationTokenSource();
+            var htmlFetchStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            using var handler = new StubHttpHandler(async (req, ct) =>
+            {
+                var url = req.RequestUri!.AbsoluteUri;
+                if (url.IndexOf("/api.github.com/", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return new HttpResponseMessage(HttpStatusCode.Forbidden);
+
+                if (url.EndsWith("/releases/latest", StringComparison.OrdinalIgnoreCase))
+                {
+                    var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+                    redirect.Headers.Location = new Uri("https://github.com/RixyPow/netzapret/releases/tag/v1.99.0");
+                    return redirect;
+                }
+
+                if (url.IndexOf("/releases/tag/v1.99.0", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    htmlFetchStarted.TrySetResult(true);
+                    await Task.Delay(TimeSpan.FromSeconds(10), ct).ConfigureAwait(false);
+                }
+
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            using var client = new HttpClient(handler);
+            var resolveTask = ReleaseResolver.ResolveCoreAsync(client, client, cts.Token);
+
+            await htmlFetchStarted.Task;
+            cts.Cancel();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => resolveTask);
+        }
+
+        [Fact]
+        public void ArchiveExtractor_cancellation_and_mid_file_limit_remove_partial_output()
+        {
+            var zipPath = Path.Combine(_tempDir, "large.zip");
+            var payload = new byte[256 * 1024];
+            new Random(123).NextBytes(payload);
+            using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                WriteEntry(zip, "NetZapret.exe", "exe");
+                for (int i = 0; i < 15; i++)
+                    WriteEntry(zip, $"files/f{i:D2}.txt", "ok");
+                var big = zip.CreateEntry("zzz/big.bin", CompressionLevel.NoCompression);
+                using var s = big.Open();
+                s.Write(payload, 0, payload.Length);
+            }
+
+            // 1. Отмена по прогрессу на 15-м файле останавливает распаковку до zzz/big.bin.
+            var cancelTarget = Path.Combine(_tempDir, "cancel-install");
+            using var cts = new CancellationTokenSource();
+            var progress = new SyncProgress<ExtractProgress>(p =>
+            {
+                if (p.Done >= 15)
+                    cts.Cancel();
+            });
+
+            Assert.Throws<OperationCanceledException>(() =>
+                ArchiveExtractor.Extract(zipPath, cancelTarget, progress, cts.Token));
+            Assert.False(File.Exists(Path.Combine(cancelTarget, "zzz", "big.bin")));
+
+            // 2. Превышение лимита посреди копирования zzz/big.bin удаляет недописанный файл.
+            var limitTarget = Path.Combine(_tempDir, "limit-install");
+            long prevLimit = ArchiveExtractor.MaxTotalExtractedBytes;
+            try
+            {
+                ArchiveExtractor.MaxTotalExtractedBytes = 100 * 1024;
+                Assert.Throws<InvalidDataException>(() =>
+                    ArchiveExtractor.Extract(zipPath, limitTarget, null, CancellationToken.None));
+                Assert.False(File.Exists(Path.Combine(limitTarget, "zzz", "big.bin")));
+            }
+            finally
+            {
+                ArchiveExtractor.MaxTotalExtractedBytes = prevLimit;
+            }
+        }
+
+        private sealed class SyncProgress<T> : IProgress<T>
+        {
+            private readonly Action<T> _onReport;
+            public SyncProgress(Action<T> onReport) => _onReport = onReport;
+            public void Report(T value) => _onReport(value);
         }
 
         [Fact]

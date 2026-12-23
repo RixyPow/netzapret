@@ -30,7 +30,7 @@ namespace NetZapret.Installer.Logic
     {
         public const string ExecutableName = "NetZapret.exe";
         private const int MaxEntries = 8192;
-        private const long MaxTotalExtractedBytes = 1024L * 1024 * 1024;
+        internal static long MaxTotalExtractedBytes = 1024L * 1024 * 1024;
 
         /// <summary>То же множество неприкосновенных личных файлов, что и в UpdateInstaller.Preserved.</summary>
         private static readonly HashSet<string> PreservedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -165,25 +165,39 @@ namespace NetZapret.Installer.Logic
                 if (!string.IsNullOrEmpty(parentDir))
                     Directory.CreateDirectory(parentDir!);
 
+                bool wroteIncomplete = false;
                 try
                 {
                     using var src = entry.Open();
                     using var dst = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None);
+                    wroteIncomplete = true;
                     int read;
                     while ((read = src.Read(copyBuffer, 0, copyBuffer.Length)) > 0)
                     {
+                        // Проверяем отмену на каждом блоке (важно для 109 МБ sing-box.exe),
+                        // чтобы кнопка «Отмена» срабатывала сразу и не оставляла битый файл.
+                        cancellationToken.ThrowIfCancellationRequested();
                         totalExtractedBytes += read;
                         if (totalExtractedBytes > MaxTotalExtractedBytes)
                             throw new InvalidDataException("Размер распакованного архива превышает допустимый предел (1 ГБ).");
                         dst.Write(copyBuffer, 0, read);
                     }
+
+                    wroteIncomplete = false;
+                }
+                catch (OperationCanceledException)
+                {
+                    TryDeletePartial(destPath, wroteIncomplete);
+                    throw;
                 }
                 catch (InvalidDataException)
                 {
+                    TryDeletePartial(destPath, wroteIncomplete);
                     throw;
                 }
                 catch (IOException ex)
                 {
+                    TryDeletePartial(destPath, wroteIncomplete);
                     throw new IOException(
                         $"Не удалось записать файл «{osRelPath}» — он занят другой программой. Закройте NetZapret (в том числе в трее) и повторите попытку.",
                         ex);
@@ -309,6 +323,21 @@ namespace NetZapret.Installer.Logic
             }
 
             return true;
+        }
+
+        private static void TryDeletePartial(string path, bool wroteIncomplete)
+        {
+            if (!wroteIncomplete)
+                return;
+
+            try
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+            catch
+            {
+            }
         }
 
         private static string NormalizeEntryPath(string fullName)

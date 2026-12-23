@@ -167,6 +167,8 @@ public static class DnsPath
             // dns-spare или логическое правило AdBlock (type=logical, rules=[rule_set]) без
             // top-level domain перехватывало разбор всех имён (живой замер 09.12).
             if (rule.ContainsKey("process_name")
+                || rule.ContainsKey("process_path")
+                || rule.ContainsKey("process_path_regex")
                 || rule.ContainsKey("clash_mode")
                 || rule.ContainsKey("rules")
                 || string.Equals((string?)rule["type"], "logical", StringComparison.OrdinalIgnoreCase))
@@ -736,6 +738,8 @@ public static class DnsPath
         foreach (var rule in (dns?["rules"] as JsonArray ?? []).OfType<JsonObject>())
         {
             if (rule.ContainsKey("process_name")
+                || rule.ContainsKey("process_path")
+                || rule.ContainsKey("process_path_regex")
                 || rule.ContainsKey("clash_mode")
                 || rule.ContainsKey("rules")
                 || string.Equals((string?)rule["type"], "logical", StringComparison.OrdinalIgnoreCase))

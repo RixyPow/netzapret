@@ -535,7 +535,9 @@ public static class HostsFile
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Core.Rules.RuleSet, RuleOrder> Cache = new();
 
         public static RuleOrder Of(Core.Rules.RuleSet ruleSet) =>
-            Cache.GetValue(ruleSet, static rs => new([.. rs.Rules.Select(r => (r.Mode, DomainsOf(r).ToList()))]));
+            Cache.GetValue(ruleSet, static rs => new([.. rs.Rules
+                .Where(r => r.Enabled && !r.Off)
+                .Select(r => (r.Mode, DomainsOf(r).ToList()))]));
 
         /// <summary>Режим первого правила, покрывающего имя; <c>null</c> — ни одного.</summary>
         public Core.Rules.RoutingMode? FirstMatch(string name)

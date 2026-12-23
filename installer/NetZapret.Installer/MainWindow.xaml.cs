@@ -14,6 +14,7 @@ namespace NetZapret.Installer
     public partial class MainWindow : Window
     {
         private LatestRelease? _release;
+        private CancellationTokenSource? _refreshCts;
         private CancellationTokenSource? _workCts;
         private bool _busy;
         private bool _finished;
@@ -41,15 +42,37 @@ namespace NetZapret.Installer
 
         private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
         {
-            _workCts?.Cancel();
+            CancelRefresh();
+            try { _workCts?.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+
+        private void CancelRefresh()
+        {
+            var cts = _refreshCts;
+            _refreshCts = null;
+            if (cts == null)
+                return;
+
+            try { cts.Cancel(); }
+            catch (ObjectDisposedException) { }
         }
 
         private async Task RefreshLatestReleaseAsync()
         {
+            CancelRefresh();
+            var cts = new CancellationTokenSource();
+            _refreshCts = cts;
+            var ct = cts.Token;
+
             ReleaseSubtitle.Text = "Проверка последней версии…";
             try
             {
-                _release = await ReleaseResolver.ResolveAsync(CancellationToken.None);
+                var resolved = await ReleaseResolver.ResolveAsync(ct);
+                if (ct.IsCancellationRequested || _busy || _finished)
+                    return;
+
+                _release = resolved;
                 var sizePart = _release.ArchiveSize > 0
                     ? " · " + DownloadProgress.FormatMegabytes(_release.ArchiveSize)
                     : string.Empty;
@@ -59,11 +82,24 @@ namespace NetZapret.Installer
                     : string.Empty;
                 ReleaseSubtitle.Text = $"Актуальный выпуск: v{_release.Version}{sizePart}{shaPart}{mirrorPart}";
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                // Пользователь уже начал установку или закрыл окно — не затираем прогресс и итог.
+            }
             catch (Exception ex)
             {
+                if (ct.IsCancellationRequested || _busy || _finished)
+                    return;
+
                 _release = null;
                 ReleaseSubtitle.Text = "Не удалось узнать версию — можно повторить или выбрать .zip из Telegram (@netzapret23)";
                 ShowError("Не удалось подключиться к GitHub и зеркалу Codeberg", ex.Message);
+            }
+            finally
+            {
+                if (ReferenceEquals(_refreshCts, cts))
+                    _refreshCts = null;
+                cts.Dispose();
             }
         }
 
@@ -195,6 +231,9 @@ namespace NetZapret.Installer
                 return;
             }
 
+            // Отменяем фоновую проверку релиза на старте окна, чтобы её запоздавший таймаут
+            // не затёр карточку прогресса или экран успешной установки (особенно при выборе .zip).
+            CancelRefresh();
             SetBusy(true);
             _finished = false;
             _workCts = new CancellationTokenSource();

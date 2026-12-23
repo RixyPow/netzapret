@@ -145,6 +145,7 @@ public sealed class ConfigSnapshotStore : IDisposable
         if (timeout > TimeSpan.FromMinutes(10))
             timeout = TimeSpan.FromMinutes(10);
 
+        CancellationTokenSource? previousToCancel;
         CancellationTokenSource nextCts = new();
         CancellationToken token;
         PendingAutoRollback pending = new(snapshotId, reason, DateTime.UtcNow + timeout);
@@ -157,57 +158,66 @@ public sealed class ConfigSnapshotStore : IDisposable
                 return pending;
             }
 
-            CancelTimerLocked();
+            previousToCancel = DetachTimerLocked();
             _rollbackTimerCts = nextCts;
             _pending = pending;
             token = nextCts.Token;
         }
 
+        CancelSafely(previousToCancel);
+
         _ = Task.Run(async () =>
         {
             try
             {
-                await Task.Delay(timeout, token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-
-            bool shouldRestore = false;
-            lock (_sync)
-            {
-                if (!_disposed && ReferenceEquals(_rollbackTimerCts, nextCts))
+                try
                 {
-                    _pending = null;
-                    _rollbackTimerCts = null;
-                    shouldRestore = true;
+                    await Task.Delay(timeout, token).ConfigureAwait(false);
                 }
-            }
-
-            if (!shouldRestore)
-                return;
-
-            nextCts.Dispose();
-
-            if (TryRestore(snapshotId, out var meta, out var err) && meta is not null)
-            {
-                _log?.Invoke($"автооткат: подтверждение не получено, возвращён снимок «{meta.Label}» ({meta.Id})");
-                if (onRolledBackAsync is not null)
+                catch (OperationCanceledException)
                 {
-                    try
+                    return;
+                }
+
+                bool shouldRestore = false;
+                lock (_sync)
+                {
+                    if (!_disposed && ReferenceEquals(_rollbackTimerCts, nextCts))
                     {
-                        await onRolledBackAsync(meta).ConfigureAwait(false);
-                    }
-                    catch (Exception ex)
-                    {
-                        _log?.Invoke("автооткат: ошибка перезапуска после отката: " + LogSecrets.Scrub(ex.GetBaseException().Message));
+                        _pending = null;
+                        _rollbackTimerCts = null;
+                        shouldRestore = true;
                     }
                 }
+
+                if (!shouldRestore)
+                    return;
+
+                if (TryRestore(snapshotId, out var meta, out var err) && meta is not null)
+                {
+                    _log?.Invoke($"автооткат: подтверждение не получено, возвращён снимок «{meta.Label}» ({meta.Id})");
+                    if (onRolledBackAsync is not null)
+                    {
+                        try
+                        {
+                            await onRolledBackAsync(meta).ConfigureAwait(false);
+                        }
+                        catch (Exception ex)
+                        {
+                            _log?.Invoke("автооткат: ошибка перезапуска после отката: " + LogSecrets.Scrub(ex.GetBaseException().Message));
+                        }
+                    }
+                }
+                else if (err is not null)
+                {
+                    _log?.Invoke("автооткат не сработал: " + LogSecrets.Scrub(err));
+                }
             }
-            else if (err is not null)
+            finally
             {
-                _log?.Invoke("автооткат не сработал: " + LogSecrets.Scrub(err));
+                // Единственное место Dispose: защищает от гонки, когда Confirm/Dispose
+                // успевал освободить CTS до входа фоновой задачи в Task.Delay(timeout, token).
+                nextCts.Dispose();
             }
         });
 
@@ -224,40 +234,49 @@ public sealed class ConfigSnapshotStore : IDisposable
     /// <summary>Подтверждает изменения и снимает таймер автоотката.</summary>
     public bool Confirm(out PendingAutoRollback? confirmed)
     {
+        CancellationTokenSource? toCancel;
         lock (_sync)
         {
             confirmed = _pending;
             if (_pending is null)
                 return false;
 
-            CancelTimerLocked();
-            return true;
+            toCancel = DetachTimerLocked();
         }
+
+        CancelSafely(toCancel);
+        return true;
     }
 
     /// <summary>Снимает таймер автоотката без подтверждения (например, при ручном откате).</summary>
     public void CancelPending()
     {
+        CancellationTokenSource? toCancel;
         lock (_sync)
-            CancelTimerLocked();
+            toCancel = DetachTimerLocked();
+
+        CancelSafely(toCancel);
     }
 
-    private void CancelTimerLocked()
+    private CancellationTokenSource? DetachTimerLocked()
     {
         _pending = null;
+        var current = _rollbackTimerCts;
+        _rollbackTimerCts = null;
+        return current;
+    }
 
-        if (_rollbackTimerCts is not null)
+    private static void CancelSafely(CancellationTokenSource? cts)
+    {
+        if (cts is null)
+            return;
+
+        try
         {
-            try
-            {
-                _rollbackTimerCts.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
-            }
-
-            _rollbackTimerCts.Dispose();
-            _rollbackTimerCts = null;
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
         }
     }
 
@@ -360,10 +379,13 @@ public sealed class ConfigSnapshotStore : IDisposable
 
     public void Dispose()
     {
+        CancellationTokenSource? toCancel;
         lock (_sync)
         {
             _disposed = true;
-            CancelTimerLocked();
+            toCancel = DetachTimerLocked();
         }
+
+        CancelSafely(toCancel);
     }
 }

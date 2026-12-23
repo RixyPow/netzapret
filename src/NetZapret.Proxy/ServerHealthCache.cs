@@ -170,7 +170,7 @@ public sealed class ServerHealthCache
             // Прежний владелец умер, держа блокировку, — теперь она наша.
             return new Held(mutex);
         }
-        catch (UnauthorizedAccessException)
+        catch (Exception ex) when (ex is UnauthorizedAccessException or WaitHandleCannotBeOpenedException or IOException)
         {
             // Окно с правами администратора создало мьютекс, а nz запущен без
             // повышения: работаем без общей блокировки, запись всё равно атомарная.
@@ -189,8 +189,17 @@ public sealed class ServerHealthCache
             if (mutex is null)
                 return;
 
-            mutex.ReleaseMutex();
-            mutex.Dispose();
+            try
+            {
+                mutex.ReleaseMutex();
+            }
+            catch (ApplicationException)
+            {
+            }
+            finally
+            {
+                mutex.Dispose();
+            }
         }
     }
 
@@ -243,16 +252,37 @@ public sealed class ServerHealthCache
         return new ServerHealthCache(Read(path ?? DefaultPath));
     }
 
-    private static Dictionary<string, ServerHealth> Read(string target)
+    private static Dictionary<string, ServerHealth> Read(string target, bool throwOnBusy = false)
     {
         if (!File.Exists(target))
             return new(StringComparer.Ordinal);
 
         try
         {
-            var list = JsonSerializer.Deserialize<List<ServerHealth>>(File.ReadAllText(target), Options);
+            var raw = Core.AtomicFile.ReadAllTextWithRetry(target, attempts: 4, delayMs: 20);
+            var list = JsonSerializer.Deserialize<List<ServerHealth>>(raw, Options);
+            var map = new Dictionary<string, ServerHealth>(StringComparer.Ordinal);
+            if (list is not null)
+            {
+                // Не ToDictionary: случайный дубль тега не должен ронять чтение и стирать весь кэш.
+                foreach (var entry in list)
+                {
+                    if (!string.IsNullOrEmpty(entry.Tag))
+                        map[entry.Tag] = entry;
+                }
+            }
 
-            return list?.ToDictionary(e => e.Tag, StringComparer.Ordinal) ?? new(StringComparer.Ordinal);
+            return map;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new(StringComparer.Ordinal);
+        }
+        catch (Exception ex) when (throwOnBusy && (ex is IOException or UnauthorizedAccessException))
+        {
+            // При записи поверх (Save/Prune/Forget) временная блокировка файла не должна
+            // восприниматься как пустой кэш — иначе перезапись сотрёт всю историю замеров.
+            throw;
         }
         catch (Exception)
         {
@@ -398,7 +428,16 @@ public sealed class ServerHealthCache
 
         using var gate = Gate();
 
-        var entries = Read(target);
+        Dictionary<string, ServerHealth> entries;
+        try
+        {
+            entries = Read(target, throwOnBusy: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
+
         int forgotten = 0;
         bool changed = false;
 
@@ -455,7 +494,16 @@ public sealed class ServerHealthCache
 
         using var gate = Gate();
 
-        var entries = Read(target);
+        Dictionary<string, ServerHealth> entries;
+        try
+        {
+            entries = Read(target, throwOnBusy: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
+
         int removed = entries.Keys.Count(forget.Contains);
 
         if (removed == 0)
@@ -616,7 +664,7 @@ public sealed class ServerHealthCache
             {
                 using var gate = Gate();
 
-                var merged = Read(target);
+                var merged = Read(target, throwOnBusy: true);
                 List<ServerHealth> pendingCopy;
                 HashSet<string>? keepCopy;
 

@@ -457,9 +457,11 @@ public static class DnsSurvey
         {
             return (null, 0, "TIMEOUT");
         }
-        catch (SocketException)
+        catch (SocketException ex)
         {
-            return (null, 0, "TIMEOUT");
+            return (null, 0, IsFirewallBlocked(ex) ? FirewallBlocked
+                : IsAddressNotAvailable(ex) ? AddressNotAvailable
+                : "TIMEOUT");
         }
     }
 
@@ -474,6 +476,10 @@ public static class DnsSurvey
     /// при работающих движках ответил бы наш собственный fakeip.
     /// </remarks>
     public static async Task<DnsWire.Answer?> TcpAsync(
+        string server, string name, ushort type, int? nic, CancellationToken cancellationToken, int port = 53) =>
+        (await TcpDetailedAsync(server, name, type, nic, cancellationToken, port).ConfigureAwait(false)).Answer;
+
+    internal static async Task<(DnsWire.Answer? Answer, string Failure)> TcpDetailedAsync(
         string server, string name, ushort type, int? nic, CancellationToken cancellationToken, int port = 53)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -481,7 +487,7 @@ public static class DnsSurvey
 
         var address = await ResolveEndpointAddressAsync(server, limit.Token).ConfigureAwait(false);
         if (address is null)
-            return null;
+            return (null, "TIMEOUT");
 
         using var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
         Bind(socket, nic);
@@ -505,11 +511,14 @@ public static class DnsSurvey
             var body = new byte[(head[0] << 8) | head[1]];
             await ReceiveExactlyAsync(socket, body, limit.Token).ConfigureAwait(false);
 
-            return DnsWire.Parse(body, txId);
+            var parsed = DnsWire.Parse(body, txId);
+            return (parsed, parsed is null ? "TIMEOUT" : string.Empty);
         }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            return null;
+            return (null, IsFirewallBlocked(ex) ? FirewallBlocked
+                : IsAddressNotAvailable(ex) ? AddressNotAvailable
+                : "TIMEOUT");
         }
     }
 
@@ -641,7 +650,7 @@ public static class DnsSurvey
 
     /// <summary>DoT: лучшая задержка запроса по одному соединению.</summary>
     public static async Task<(double? Ms, string Failure)> DotAsync(
-        DnsProvider provider, int? nic, CancellationToken cancellationToken, int? port = null)
+        DnsProvider provider, int? nic, CancellationToken cancellationToken, int? port = null, int tries = Tries)
     {
         if (provider.TlsAddress is null || provider.TlsName is null)
             return (null, string.Empty);
@@ -654,8 +663,9 @@ public static class DnsSurvey
         await using (stream)
         {
             double? best = null;
+            int count = Math.Max(1, tries);
 
-            for (int i = 0; i < Tries; i++)
+            for (int i = 0; i < count; i++)
             {
                 var query = DnsWire.Query(DnsProbeName, DnsWire.TypeA);
                 var txId = BinaryPrimitives.ReadUInt16BigEndian(query);
@@ -741,7 +751,7 @@ public static class DnsSurvey
 
     /// <summary>DoH: POST в проводном формате, лучшее из нескольких по одному клиенту.</summary>
     public static async Task<(double? Ms, string Failure)> DohAsync(
-        DnsProvider provider, int? nic, CancellationToken cancellationToken, int? port = null)
+        DnsProvider provider, int? nic, CancellationToken cancellationToken, int? port = null, int tries = Tries)
     {
         if (provider.TlsAddress is null || provider.TlsName is null || provider.DohPath is null)
             return (null, string.Empty);
@@ -752,8 +762,9 @@ public static class DnsSurvey
             : provider.TlsName;
         var url = $"https://{hostAuthority}{provider.DohPath}";
         double? best = null;
+        int count = Math.Max(1, tries);
 
-        for (int i = 0; i < Tries; i++)
+        for (int i = 0; i < count; i++)
         {
             var watch = Stopwatch.StartNew();
 
@@ -960,7 +971,11 @@ public static class DnsSurvey
 
         public void Dispose()
         {
-            _sessionCts.Cancel();
+            // Отменяем без Dispose на _sessionCts без таймера: кэшированные задачи
+            // LookupNetworkUncachedAsync могли быть отцеплены по WaitAsync и ещё обращаться к токену.
+            try { _sessionCts.Cancel(); }
+            catch (ObjectDisposedException) { }
+
             lock (_clientsLock)
             {
                 foreach (var client in _clients.Values)
@@ -968,7 +983,6 @@ public static class DnsSurvey
 
                 _clients.Clear();
             }
-            _sessionCts.Dispose();
         }
     }
 
@@ -1108,83 +1122,94 @@ public static class DnsSurvey
         int spoofed = 0;
         int checkedNames = 0;
 
-        foreach (var server in provider.Udp)
+        try
         {
-            bool ok = false;
-
-            for (int i = 0; i < Tries; i++)
+            foreach (var server in provider.Udp)
             {
-                var (answer, ms, failure) = await UdpAsync(server, DnsProbeName, DnsWire.TypeA, nic, cancellationToken).ConfigureAwait(false);
+                bool ok = false;
 
-                if (answer is null)
+                for (int i = 0; i < Tries; i++)
                 {
-                    udpFailure = failure;
-                    continue;
+                    var (answer, ms, failure) = await UdpAsync(server, DnsProbeName, DnsWire.TypeA, nic, cancellationToken).ConfigureAwait(false);
+
+                    if (answer is null)
+                    {
+                        udpFailure = failure;
+                        continue;
+                    }
+
+                    ok = true;
+                    workingUdp ??= server;
+                    udpBest = Math.Min(udpBest ?? double.MaxValue, ms);
                 }
 
-                ok = true;
-                workingUdp ??= server;
-                udpBest = Math.Min(udpBest ?? double.MaxValue, ms);
+                if (ok)
+                    answered++;
             }
 
-            if (ok)
-                answered++;
+            if (answered > 0)
+            {
+                udpFailure = string.Empty;
+                var server = workingUdp ?? provider.Udp[0];
+
+                // Кто на самом деле ходит наружу за этот UDP.
+                var (who, _, _) = await UdpAsync(server, WhoAmI, DnsWire.TypeA, nic, cancellationToken).ConfigureAwait(false);
+
+                if (who?.Addresses.FirstOrDefault() is { } egress)
+                {
+                    real = egress.ToString();
+                    network = await NetworkOfAsync(egress, nic, session, cancellationToken).ConfigureAwait(false);
+
+                    // Ответил не сам провайдер, если его выход в чужой сети.
+                    // Бывает и законно — Quad9 ходит наружу через партнёров, —
+                    // поэтому это признак для глаза, а не вердикт; вердикт —
+                    // подмена ниже.
+                    var own = IPAddress.TryParse(server, out var serverIp)
+                        ? await NetworkOfAsync(serverIp, nic, session, cancellationToken).ConfigureAwait(false)
+                        : null;
+                    intercepted = network is not null && own is not null
+                        && !string.Equals(network, own, StringComparison.OrdinalIgnoreCase);
+                }
+
+                // Подмена: те же закрытые имена, что у честного, — параллельно по UDP.
+                var probeTasks = SpoofProbes
+                    .Select(async name => (Name: name, Result: await UdpAsync(server, name, DnsWire.TypeA, nic, cancellationToken).ConfigureAwait(false)))
+                    .ToArray();
+                var probed = await Task.WhenAll(probeTasks).ConfigureAwait(false);
+
+                var answers = new Dictionary<string, IReadOnlyList<IPAddress>>();
+                foreach (var (name, res) in probed)
+                {
+                    if (res.Answer is not null)
+                        answers[name] = res.Answer.Addresses;
+                }
+
+                var shared = answers.Values
+                    .SelectMany(a => a.Distinct())
+                    .GroupBy(a => a)
+                    .Where(g => g.Count() > 1)
+                    .Select(g => g.Key)
+                    .ToHashSet();
+
+                foreach (var (name, answer) in answers)
+                {
+                    if (!honest.TryGetValue(name, out var truth) || truth.Count == 0)
+                        continue;
+
+                    checkedNames++;
+
+                    if (IsSpoofed(answer, truth, shared))
+                        spoofed++;
+                }
+            }
         }
-
-        if (answered > 0)
+        catch
         {
-            udpFailure = string.Empty;
-            var server = workingUdp ?? provider.Udp[0];
-
-            // Кто на самом деле ходит наружу за этот UDP.
-            var (who, _, _) = await UdpAsync(server, WhoAmI, DnsWire.TypeA, nic, cancellationToken).ConfigureAwait(false);
-
-            if (who?.Addresses.FirstOrDefault() is { } egress)
-            {
-                real = egress.ToString();
-                network = await NetworkOfAsync(egress, nic, session, cancellationToken).ConfigureAwait(false);
-
-                // Ответил не сам провайдер, если его выход в чужой сети.
-                // Бывает и законно — Quad9 ходит наружу через партнёров, —
-                // поэтому это признак для глаза, а не вердикт; вердикт —
-                // подмена ниже.
-                var own = IPAddress.TryParse(server, out var serverIp)
-                    ? await NetworkOfAsync(serverIp, nic, session, cancellationToken).ConfigureAwait(false)
-                    : null;
-                intercepted = network is not null && own is not null
-                    && !string.Equals(network, own, StringComparison.OrdinalIgnoreCase);
-            }
-
-            // Подмена: те же закрытые имена, что у честного, — параллельно по UDP.
-            var probeTasks = SpoofProbes
-                .Select(async name => (Name: name, Result: await UdpAsync(server, name, DnsWire.TypeA, nic, cancellationToken).ConfigureAwait(false)))
-                .ToArray();
-            var probed = await Task.WhenAll(probeTasks).ConfigureAwait(false);
-
-            var answers = new Dictionary<string, IReadOnlyList<IPAddress>>();
-            foreach (var (name, res) in probed)
-            {
-                if (res.Answer is not null)
-                    answers[name] = res.Answer.Addresses;
-            }
-
-            var shared = answers.Values
-                .SelectMany(a => a.Distinct())
-                .GroupBy(a => a)
-                .Where(g => g.Count() > 1)
-                .Select(g => g.Key)
-                .ToHashSet();
-
-            foreach (var (name, answer) in answers)
-            {
-                if (!honest.TryGetValue(name, out var truth) || truth.Count == 0)
-                    continue;
-
-                checkedNames++;
-
-                if (IsSpoofed(answer, truth, shared))
-                    spoofed++;
-            }
+            // При отмене во время UDP-проб наблюдаем параллельные задачи DoH/DoT,
+            // чтобы их исключения не остались ненаблюдёнными.
+            _ = doh.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            _ = dot.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            throw;
         }
 
         var (dohMs, dohFailure) = await doh.ConfigureAwait(false);

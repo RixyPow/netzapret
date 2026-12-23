@@ -270,7 +270,8 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
         {
             case "https":
             {
-                var (ms, failure) = await DnsSurvey.DohAsync(provider, nic, cancellationToken, Port).ConfigureAwait(false);
+                // Сторожу достаточно одного ответа (а не 3 замеров задержки для таблицы обзора).
+                var (ms, failure) = await DnsSurvey.DohAsync(provider, nic, cancellationToken, Port, tries: 1).ConfigureAwait(false);
                 return new DirectProbeResult(
                     ms is not null,
                     failure == DnsSurvey.FirewallBlocked,
@@ -279,7 +280,7 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
 
             case "tls":
             {
-                var (ms, failure) = await DnsSurvey.DotAsync(provider, nic, cancellationToken, Port).ConfigureAwait(false);
+                var (ms, failure) = await DnsSurvey.DotAsync(provider, nic, cancellationToken, Port, tries: 1).ConfigureAwait(false);
                 return new DirectProbeResult(
                     ms is not null,
                     failure == DnsSurvey.FirewallBlocked,
@@ -288,14 +289,22 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
 
             case "udp":
             {
-                bool ok = (await DnsSurvey.UdpAsync(Server, "example.com", DnsWire.TypeA, nic, cancellationToken, Port ?? 53).ConfigureAwait(false)).Answer is not null;
-                return new DirectProbeResult(ok, false, ok ? null : "TIMEOUT");
+                var (answer, _, failure) = await DnsSurvey.UdpAsync(Server, "example.com", DnsWire.TypeA, nic, cancellationToken, Port ?? 53).ConfigureAwait(false);
+                bool ok = answer is not null;
+                return new DirectProbeResult(
+                    ok,
+                    !ok && failure == DnsSurvey.FirewallBlocked,
+                    ok ? null : (string.IsNullOrWhiteSpace(failure) ? "TIMEOUT" : failure));
             }
 
             case "tcp":
             {
-                bool ok = await DnsSurvey.TcpAsync(Server, "example.com", DnsWire.TypeA, nic, cancellationToken, Port ?? 53).ConfigureAwait(false) is not null;
-                return new DirectProbeResult(ok, false, ok ? null : "TIMEOUT");
+                var (answer, failure) = await DnsSurvey.TcpDetailedAsync(Server, "example.com", DnsWire.TypeA, nic, cancellationToken, Port ?? 53).ConfigureAwait(false);
+                bool ok = answer is not null;
+                return new DirectProbeResult(
+                    ok,
+                    !ok && failure == DnsSurvey.FirewallBlocked,
+                    ok ? null : (string.IsNullOrWhiteSpace(failure) ? "TIMEOUT" : failure));
             }
 
             default:

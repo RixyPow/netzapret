@@ -95,29 +95,23 @@ public static class SupportReport
             .ToList();
 
         var singBoxJson = Read(singBoxConfigPath);
-        var parts = new List<(string Name, string Text)>
-        {
-            // Имена файлов — латиницей. Русские в архиве у части распаковщиков
-            // выходят кракозябрами — так показал unzip из Git 25.09. Отчёт уходит
-            // к чужим людям с чужими распаковщиками.
-            ("summary.txt", Summary(version, settings, state, tgState, book.Count, blockcheck, speed, when)
-                + SingBoxSummary(singBoxConfigPath, settingsPath, singBoxJson)
-                + WinwsOptimizerSummary(At(root, NetZapret.Zapret.WinwsOptimizer.DefaultReportPath))
-                + (machine ? Live(settings, state, tgState, root, singBoxJson) : string.Empty)),
+        var summaryPrefix = Summary(version, settings, state, tgState, book.Count, blockcheck, speed, when)
+            + SingBoxSummary(singBoxConfigPath, settingsPath, singBoxJson)
+            + WinwsOptimizerSummary(At(root, NetZapret.Zapret.WinwsOptimizer.DefaultReportPath));
 
-            // Ссылку, секрет прокси и личные пути DoH из настроек убираем до сериализации, а не надеемся
-            // на вычистку: поля ради того и названы.
-            ("settings.json", JsonSerializer.Serialize(
-                SanitizeSettingsForReport(settings),
-                new JsonSerializerOptions
-                {
-                    WriteIndented = true,
-                    Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-                })),
-        };
+        var settingsJson = JsonSerializer.Serialize(
+            SanitizeSettingsForReport(settings),
+            new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+            });
+
+        var parts = new List<(string Name, string Text)>();
 
         // Что вокруг: чужие обходы, VPN-клиенты, адаптеры, DNS, маршруты, порты и прокси Windows.
-        // Независимые read-only пробы запускаем параллельно: сокращает сбор отчёта с ~40 с до ~15–20 с.
+        // Независимые read-only пробы (включая Live с IspLookup) запускаем параллельно:
+        // это убирает последовательное ожидание IspLookup (до 12 с) до остальных секций.
         if (machine)
         {
             var ours = (state?.Services ?? [])
@@ -128,6 +122,7 @@ public static class SupportReport
 
             var watchPorts = CollectWatchPorts(settings, singBoxConfigPath, singBoxJson);
 
+            var liveTask = Task.Run(() => Live(settings, state, tgState, root, singBoxJson));
             var networkTask = Task.Run(() => NetworkSnapshot.Describe(ours, watchPorts, root ?? Environment.CurrentDirectory));
             var setupApiTask = Task.Run(CollectWintunSetupApiLog);
             var doctorTask = Task.Run(() => Section(() => Doctor.Describe(Doctor.Run(settings, elevation: false))));
@@ -136,9 +131,16 @@ public static class SupportReport
             var githubTask = Task.Run(() => Section(() => BuildGitHubReport(settings, state, root)));
             var crashesTask = Task.Run(() => Section(WindowsCrashLog.Collect));
 
-            Task.WhenAll(new Task[] { networkTask, setupApiTask, doctorTask, youtubeTask, voiceTask, githubTask, crashesTask })
+            Task.WhenAll(new Task[] { liveTask, networkTask, setupApiTask, doctorTask, youtubeTask, voiceTask, githubTask, crashesTask })
                 .GetAwaiter().GetResult();
 
+            // Имена файлов — латиницей. Русские в архиве у части распаковщиков
+            // выходят кракозябрами — так показал unzip из Git 25.09. Отчёт уходит
+            // к чужим людям с чужими распаковщиками.
+            parts.Add(("summary.txt", summaryPrefix + liveTask.Result));
+            // Ссылку, секрет прокси и личные пути DoH из настроек убираем до сериализации, а не надеемся
+            // на вычистку: поля ради того и названы.
+            parts.Add(("settings.json", settingsJson));
             parts.Add(("network.txt", networkTask.Result));
 
             // Хвост setupapi.dev.log по Wintun/netzapret: при отказе создания адаптера
@@ -170,6 +172,11 @@ public static class SupportReport
             // сверена с hosts: какой пин записан и стоит ли он на самом деле.
             parts.Add(("special-routes.txt", Section(() => RoutePins.Report(
                 Core.Rules.UserRulesFile.Load(At(root, Path.Combine("config", "rules.user.yaml"))).Entries))));
+        }
+        else
+        {
+            parts.Add(("summary.txt", summaryPrefix));
+            parts.Add(("settings.json", settingsJson));
         }
 
         // Сторож серверов и недавние выходы: что отвечало и когда — для жалоб

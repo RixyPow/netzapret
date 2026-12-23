@@ -33,7 +33,7 @@ public sealed class EngineGate
 
         await _gate.WaitAsync(cancellationToken);
 
-        return new Turn(this, stop, cancellationToken, superseded: Volatile.Read(ref _starts) != seen);
+        return CreateTurn(stop, cancellationToken, superseded: Volatile.Read(ref _starts) != seen);
     }
 
     /// <summary>Очередь на перезапуск: как запуск, но не лишний никогда — он несёт новые настройки.</summary>
@@ -43,7 +43,7 @@ public sealed class EngineGate
 
         await _gate.WaitAsync(cancellationToken);
 
-        return new Turn(this, stop, cancellationToken, superseded: false);
+        return CreateTurn(stop, cancellationToken, superseded: false);
     }
 
     /// <summary>Очередь на остановку; запуски, попросившие очереди раньше, отменяются.</summary>
@@ -63,7 +63,22 @@ public sealed class EngineGate
 
         await _gate.WaitAsync(cancellationToken);
 
-        return new Turn(this, CancellationToken.None, cancellationToken, superseded: false);
+        return CreateTurn(CancellationToken.None, cancellationToken, superseded: false);
+    }
+
+    private Turn CreateTurn(CancellationToken stop, CancellationToken caller, bool superseded)
+    {
+        try
+        {
+            return new Turn(this, stop, caller, superseded);
+        }
+        catch
+        {
+            // Если CreateLinkedTokenSource упал (например, токен вызывающего успели освободить),
+            // семафор обязан вернуться — иначе все дальнейшие запуски и остановки зависнут навсегда.
+            _gate.Release();
+            throw;
+        }
     }
 
     /// <summary>Запуск поднял супервизор: ждущие за ним запуски лишние.</summary>

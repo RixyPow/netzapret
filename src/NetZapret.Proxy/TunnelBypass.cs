@@ -79,8 +79,16 @@ public sealed class TunnelBypass
     /// </remarks>
     private bool _unconfirmed;
 
+    // Флаг читается фоновыми задачами подбора (Task.Run в SingBoxService),
+    // пока цикл надзора меняет его из другого потока.
+    private volatile bool _engaged;
+
     /// <summary>Включён ли обход прямо сейчас.</summary>
-    public bool Engaged { get; private set; }
+    public bool Engaged
+    {
+        get => _engaged;
+        private set => _engaged = value;
+    }
 
     /// <summary>Обход только что сняли по замеру, и проход трафика ещё не подтверждён.</summary>
     public bool Unconfirmed => _unconfirmed;

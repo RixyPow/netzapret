@@ -187,11 +187,14 @@ public static class TunnelServerDesyncPicker
         var probe = new ProxyProbe(singBox);
         var defaults = new ProbeOptions();
         var pingUrl = Ping.UrlOf(settings);
+        var requestTimeout = TimeSpan.FromSeconds(Math.Clamp(settings.PingTimeoutSeconds, 4, 12));
         var probeOpts = new ProbeOptions
         {
             WorkDirectory = Path.GetFullPath(Path.Combine("runtime", "probe", "tunnel-server-desync")),
             ListenPort = 21160,
-            RequestTimeout = TimeSpan.FromSeconds(Math.Clamp(settings.PingTimeoutSeconds, 4, 12)),
+            RequestTimeout = requestTimeout,
+            // Иначе при PingTimeoutSeconds > 6 с базовый TotalTimeout (8 с) обрывал пробу раньше RequestTimeout.
+            TotalTimeout = defaults.StartupTimeout + requestTimeout,
             ConnectivityUrls = [pingUrl, .. defaults.ConnectivityUrls.Where(u => !string.Equals(u, pingUrl, StringComparison.OrdinalIgnoreCase))],
             Fragment = settings.TlsFragment,
             RealityMlkem = settings.RealityMlkem,

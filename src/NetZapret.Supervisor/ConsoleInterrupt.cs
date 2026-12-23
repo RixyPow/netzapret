@@ -62,6 +62,9 @@ public static class ConsoleInterrupt
                 return new StopResult(false, $"AttachConsole отказал (Win32 {err})", (int)sw.ElapsedMilliseconds);
             }
 
+            bool sent = false;
+            var sinceSend = new Stopwatch();
+
             try
             {
                 SetConsoleCtrlHandler(Swallow, true);
@@ -71,6 +74,9 @@ public static class ConsoleInterrupt
                     int err = Marshal.GetLastWin32Error();
                     return new StopResult(false, $"GenerateConsoleCtrlEvent отказал (Win32 {err})", (int)sw.ElapsedMilliseconds);
                 }
+
+                sent = true;
+                sinceSend.Start();
 
                 try
                 {
@@ -92,7 +98,15 @@ public static class ConsoleInterrupt
 
                 // Сигнал доставляется своим потоком и может прийти к нам чуть
                 // позже — снять обработчик раньше значило бы погасить сигналом себя.
-                await Task.Delay(200, CancellationToken.None);
+                // Но если сигнал не посылался или после него уже прошло >= 200 мс,
+                // лишняя пауза на каждом перезапуске не нужна.
+                if (sent)
+                {
+                    int remainMs = 200 - (int)sinceSend.ElapsedMilliseconds;
+                    if (remainMs > 0)
+                        await Task.Delay(remainMs, CancellationToken.None);
+                }
+
                 SetConsoleCtrlHandler(Swallow, false);
             }
         }

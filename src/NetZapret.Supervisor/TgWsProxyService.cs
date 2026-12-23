@@ -107,7 +107,10 @@ public sealed class TgWsProxyService : SupervisedService
     protected override void Observe(string line)
     {
         if (line.Contains(TgWsProxy.ListeningMarker, StringComparison.OrdinalIgnoreCase))
+        {
             _listening = true;
+            SignalReady();
+        }
     }
 
     protected override void ForgetRunState() => _listening = false;

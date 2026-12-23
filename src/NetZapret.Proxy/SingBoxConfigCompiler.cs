@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -1223,7 +1224,7 @@ public sealed class SingBoxConfigCompiler
         if (ruleSet.Operating != OperatingMode.Selective)
             return Array.Empty<string>();
 
-        var proxied = ruleSet.Rules.Where(r => r.Mode == RoutingMode.Proxy);
+        var proxied = ruleSet.Rules.Where(r => r.Enabled && !r.Off && r.Mode == RoutingMode.Proxy);
 
         // Список адресов — то же правило по адресу, только файлом. До 01.10
         // сюда шли одни одиночные адреса, и часть «Звук голоса (адреса)»
@@ -2114,13 +2115,31 @@ public sealed class SingBoxConfigCompiler
     {
         using var sha = System.Security.Cryptography.IncrementalHash.CreateHash(
             System.Security.Cryptography.HashAlgorithmName.SHA256);
-        var sep = "\n"u8.ToArray();
+        ReadOnlySpan<byte> sep = "\n"u8;
 
-        foreach (var item in suffixes)
+        // Один арендованный буфер на весь массив суффиксов: на реестре из 117 тыс. имён
+        // убирает сотни тысяч мелких аллокаций byte[] на каждой компиляции конфига.
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(512);
+        try
         {
-            var s = item!.GetValue<string>();
-            sha.AppendData(System.Text.Encoding.UTF8.GetBytes(s));
-            sha.AppendData(sep);
+            foreach (var item in suffixes)
+            {
+                var s = item!.GetValue<string>();
+                int maxBytes = Encoding.UTF8.GetMaxByteCount(s.Length);
+                if (maxBytes > buffer.Length)
+                {
+                    ArrayPool<byte>.Shared.Return(buffer);
+                    buffer = ArrayPool<byte>.Shared.Rent(maxBytes);
+                }
+
+                int written = Encoding.UTF8.GetBytes(s.AsSpan(), buffer);
+                sha.AppendData(buffer.AsSpan(0, written));
+                sha.AppendData(sep);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
 
         return Convert.ToHexString(sha.GetHashAndReset());
@@ -4339,8 +4358,9 @@ public sealed class SingBoxConfigCompiler
             // ничего бы не решили. До маршрута этих правил не было вовсе, так
             // что поведение движка то же. Отправленный через VPN — пишется.
             OperatingMode.Selective => ruleSet.Rules
-                .Where(r => !(Core.Services.ServiceCatalog.IsBulk(r.Value)
-                    && ResolveOutbound(r.Mode, r.Server, tags, options, haveServers) == final))
+                .Where(r => r.Enabled && !r.Off
+                    && !(Core.Services.ServiceCatalog.IsBulk(r.Value)
+                        && ResolveOutbound(r.Mode, r.Server, tags, options, haveServers) == final))
                 .ToList(),
 
             OperatingMode.ProxyAll => ForProxyAll(
@@ -4811,7 +4831,7 @@ public sealed class SingBoxConfigCompiler
 
         for (int i = 0; i < rules.Count; i++)
         {
-            if (rules[i].Mode != RoutingMode.Direct)
+            if (!rules[i].Enabled || rules[i].Off || rules[i].Mode != RoutingMode.Direct)
                 continue;
 
             lastDirectAny = i;
@@ -4857,6 +4877,9 @@ public sealed class SingBoxConfigCompiler
         {
             var rule = rules[i];
 
+            if (!rule.Enabled || rule.Off)
+                continue;
+
             if (rule.Mode == RoutingMode.Direct)
             {
                 applicable.Add(rule);
@@ -4878,10 +4901,17 @@ public sealed class SingBoxConfigCompiler
                         Ordinal = rule.Ordinal,
                     };
 
-                    if (rule.Match == MatchKind.HostList && rule.HostListDomains.Count > 0)
-                        converted.LoadHostList(rule.HostListDomains);
+                    if (rule.Match == MatchKind.HostList)
+                    {
+                        if (rule.HostListDomains.Count > 0)
+                            converted.LoadHostList(rule.HostListDomains);
+                        if (rule.HostListCidrs.Count > 0)
+                            converted.LoadHostListAddresses(rule.HostListCidrs);
+                    }
                     else if (rule.Match == MatchKind.IpSet && rule.IpSetCidrs.Count > 0)
+                    {
                         converted.LoadIpSet(rule.IpSetCidrs);
+                    }
 
                     applicable.Add(converted);
                 }
@@ -5091,7 +5121,10 @@ public sealed class SingBoxConfigCompiler
     private static string GlobToRegex(string glob)
     {
         // Доменные имена регистронезависимы (RFC 1035), а RE2 в sing-box по умолчанию чувствителен к регистру.
-        var builder = new StringBuilder("(?i)^");
+        // Экранируем только метасимволы Go RE2 (как EscapeGoRegex): .NET Regex.Escape экранирует '#' и пробел
+        // в \# и "\ ", которые RE2 отвергает как неверную escape-последовательность.
+        var builder = new StringBuilder(glob.Length + 8);
+        builder.Append("(?i)^");
 
         foreach (char c in glob)
         {
@@ -5100,7 +5133,11 @@ public sealed class SingBoxConfigCompiler
             else if (c == '?')
                 builder.Append('.');
             else
-                builder.Append(System.Text.RegularExpressions.Regex.Escape(c.ToString()));
+            {
+                if (c is '\\' or '.' or '+' or '(' or ')' or '|' or '[' or ']' or '{' or '}' or '^' or '$')
+                    builder.Append('\\');
+                builder.Append(c);
+            }
         }
 
         return builder.Append('$').ToString();

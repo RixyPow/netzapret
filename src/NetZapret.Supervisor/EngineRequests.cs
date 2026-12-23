@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -123,9 +124,20 @@ public static class EngineRequests
 
         try
         {
-            request = JsonSerializer.Deserialize<EngineRequest>(File.ReadAllText(path), Options);
+            var raw = Core.AtomicFile.ReadAllTextWithRetry(path, attempts: 4, delayMs: 20);
+            request = JsonSerializer.Deserialize<EngineRequest>(raw, Options);
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+        catch (Exception ex) when (SupervisorState.IsBusy(ex))
+        {
+            // Файл занят в момент атомарной замены (AtomicFile.WriteAllText): не удаляем
+            // исправную просьбу, иначе отправитель решит, что её забрали, и зависнет на 3 минуты.
+            return null;
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException)
         {
             // Не просьба — мусор: убрать и забыть.
         }
@@ -158,13 +170,21 @@ public static class EngineRequests
 
         try
         {
-            return File.Exists(path)
-                && JsonSerializer.Deserialize<EngineRequest>(File.ReadAllText(path), Options)?.Id == id;
+            if (!File.Exists(path))
+                return false;
+
+            var raw = Core.AtomicFile.ReadAllTextWithRetry(path, attempts: 4, delayMs: 20);
+            return JsonSerializer.Deserialize<EngineRequest>(raw, Options)?.Id == id;
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or JsonException or NotSupportedException)
         {
-            // Файл в этот миг забирают или заменяют — значит, уже не лежит нетронутым.
             return false;
+        }
+        catch (Exception ex) when (SupervisorState.IsBusy(ex))
+        {
+            // Временная блокировка чтения не доказывает, что просьбу уже забрали:
+            // пока файл существует, ждём следующего опроса вместо ложного «принято».
+            return File.Exists(path);
         }
     }
 
@@ -200,7 +220,8 @@ public static class EngineRequests
             if (!File.Exists(path))
                 return null;
 
-            var reply = JsonSerializer.Deserialize<EngineReply>(File.ReadAllText(path), Options);
+            var raw = Core.AtomicFile.ReadAllTextWithRetry(path, attempts: 4, delayMs: 20);
+            var reply = JsonSerializer.Deserialize<EngineReply>(raw, Options);
 
             return reply?.Id == id ? reply : null;
         }
@@ -231,9 +252,10 @@ public static class EngineRequests
 
         try
         {
-            for (var waited = TimeSpan.Zero; Pending(request.Id, requestPath); waited += step)
+            var takeSw = Stopwatch.StartNew();
+            while (Pending(request.Id, requestPath))
             {
-                if (waited >= take)
+                if (takeSw.Elapsed >= take)
                 {
                     Withdraw(request.Id, requestPath);
                     return new EngineAsked(false, null);
@@ -250,7 +272,8 @@ public static class EngineRequests
 
         taken?.Invoke();
 
-        for (var waited = TimeSpan.Zero; waited < answer; waited += step)
+        var answerSw = Stopwatch.StartNew();
+        while (answerSw.Elapsed < answer)
         {
             if (Answered(request.Id, replyPath) is { } reply)
                 return new EngineAsked(true, reply);
@@ -268,8 +291,9 @@ public static class EngineRequests
     public static async Task<bool> WaitAsync(bool up, TimeSpan limit, CancellationToken cancellationToken, string? statePath = null)
     {
         var step = TimeSpan.FromMilliseconds(500);
+        var sw = Stopwatch.StartNew();
 
-        for (var waited = TimeSpan.Zero; ; waited += step)
+        while (true)
         {
             var state = SupervisorState.Load(statePath ?? SupervisorState.DefaultPath);
             bool there = up ? EngineHealth.Running(state) : state is null || !state.IsSupervisorAlive();
@@ -277,7 +301,7 @@ public static class EngineRequests
             if (there)
                 return true;
 
-            if (waited >= limit)
+            if (sw.Elapsed >= limit)
                 return false;
 
             await Task.Delay(step, cancellationToken).ConfigureAwait(false);

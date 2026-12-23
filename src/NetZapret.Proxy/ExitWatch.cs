@@ -49,6 +49,7 @@ public sealed class ExitWatch
     private readonly string? _pinned;
     private readonly bool _replacePinned;
 
+    private bool _pinnedActive;
     private int _misses;
     private int _answers;
 
@@ -58,6 +59,24 @@ public sealed class ExitWatch
     {
         _pinned = string.IsNullOrWhiteSpace(pinned) ? null : pinned;
         _replacePinned = replacePinned;
+        _pinnedActive = _pinned is not null;
+    }
+
+    private bool EffectivePinned => _pinnedActive && _pinned is not null;
+
+    /// <summary>
+    /// Есть ли закреплённый сервер в текущем конфиге.
+    /// </summary>
+    /// <remarks>
+    /// Если закреплённый сервер пропал из подписки, прогрев ставит запасной выход,
+    /// и сторож обязан работать в режиме автоподбора: иначе при <c>replacePinned = false</c>
+    /// мёртвый запасной выход никогда не будет заменён.
+    /// </remarks>
+    public void SetPinnedPresent(bool present)
+    {
+        _pinnedActive = present && _pinned is not null;
+        if (!_pinnedActive)
+            _answers = 0;
     }
 
     /// <summary>
@@ -69,7 +88,7 @@ public sealed class ExitWatch
     /// Стоит ли замена: сервер выбран руками, а трафик идёт через другой.
     /// </summary>
     public bool Replaced(string? current) =>
-        _replacePinned && _pinned is not null && current is not null && current != _pinned;
+        _replacePinned && EffectivePinned && current is not null && current != _pinned;
 
     /// <summary>
     /// Можно ли снять обход на другой сервер, пока выбранный руками молчит.
@@ -87,7 +106,7 @@ public sealed class ExitWatch
     /// а выбранный вернётся, ответив дважды (<see cref="OnPinned"/>).
     /// </para>
     /// </remarks>
-    public bool MayLeaveBypassElsewhere => _pinned is null || _replacePinned;
+    public bool MayLeaveBypassElsewhere => !EffectivePinned || _replacePinned;
 
     /// <summary>Учесть проверку подключённого выхода.</summary>
     public ExitAction OnCurrent(bool answers)
@@ -98,9 +117,9 @@ public sealed class ExitWatch
             return ExitAction.Keep;
         }
 
-        // Выбран человеком, и подменять не велено — промах записан,
+        // Выбран человеком, есть в конфиге и подменять не велено — промах записан,
         // а менять выход не нам.
-        if (_pinned is not null && !_replacePinned)
+        if (EffectivePinned && !_replacePinned)
             return ExitAction.Keep;
 
         if (++_misses < MissesBeforeReplace)
@@ -135,5 +154,6 @@ public sealed class ExitWatch
     {
         _misses = 0;
         _answers = 0;
+        _pinnedActive = _pinned is not null;
     }
 }

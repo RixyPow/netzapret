@@ -137,17 +137,49 @@ public sealed class SingBoxRunner : IAsyncDisposable
         }
     }
 
-    private Task<bool> WaitForPortAsync(Process process, int port, TimeSpan timeout, CancellationToken cancellationToken) =>
-        WaitForReadyAsync(
-            isAlive: () =>
+    private async Task<bool> WaitForPortAsync(Process process, int port, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        // Если пробный sing-box упал сразу после запуска (невалидный ключ/порт занят),
+        // отменяем текущий TCP-connect и задержку опроса немедленно, не выжидая 500+200 мс.
+        using var waitExitCts = new CancellationTokenSource();
+        using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        _ = process.WaitForExitAsync(waitExitCts.Token).ContinueWith(
+            static (t, state) =>
             {
-                lock (_sync)
-                    return !_disposed && ReferenceEquals(_process, process) && !process.HasExited;
+                if (t.IsCompletedSuccessfully)
+                {
+                    try { ((CancellationTokenSource)state!).Cancel(); }
+                    catch (ObjectDisposedException) { }
+                }
             },
-            isPortAccepting: ct => IsPortAcceptingAsync(port, TimeSpan.FromMilliseconds(500), ct),
-            timeout,
-            pollInterval: TimeSpan.FromMilliseconds(200),
-            cancellationToken);
+            attemptCts,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+        try
+        {
+            return await WaitForReadyAsync(
+                isAlive: () =>
+                {
+                    lock (_sync)
+                        return !_disposed && ReferenceEquals(_process, process) && !process.HasExited;
+                },
+                isPortAccepting: ct => IsPortAcceptingAsync(port, TimeSpan.FromMilliseconds(500), ct),
+                timeout,
+                pollInterval: TimeSpan.FromMilliseconds(200),
+                attemptCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+        finally
+        {
+            waitExitCts.Cancel();
+        }
+    }
 
     /// <summary>
     /// Ждёт, пока порт начнёт принимать соединения, перепроверяя живость процесса
@@ -162,9 +194,9 @@ public sealed class SingBoxRunner : IAsyncDisposable
         TimeSpan pollInterval,
         CancellationToken cancellationToken)
     {
-        var deadline = DateTime.UtcNow + timeout;
+        var elapsed = Stopwatch.StartNew();
 
-        while (DateTime.UtcNow < deadline)
+        while (elapsed.Elapsed < timeout)
         {
             if (!isAlive())
                 return false;
@@ -174,6 +206,9 @@ public sealed class SingBoxRunner : IAsyncDisposable
 
             if (!isAlive())
                 return false;
+
+            if (elapsed.Elapsed >= timeout)
+                break;
 
             await Task.Delay(pollInterval, cancellationToken).ConfigureAwait(false);
         }

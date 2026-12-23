@@ -141,7 +141,10 @@ public static class TgWsProxyKeeper
             }
             finally
             {
-                stop?.Dispose();
+                // Не освобождаем CTS, если супервизор не успел выйти за 10 с:
+                // иначе работающий цикл словит ObjectDisposedException при регистрации токена.
+                if (running is null || running.IsCompleted)
+                    stop?.Dispose();
             }
         }
     }

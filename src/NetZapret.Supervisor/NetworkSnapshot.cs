@@ -412,6 +412,9 @@ public static class NetworkSnapshot
                     else
                     {
                         try { proc.Kill(entireProcessTree: true); } catch { }
+                        // Дожидаемся закрытия труб после Kill, чтобы CopyToAsync не бросил
+                        // ObjectDisposedException в закрытый stdoutBytes.
+                        try { Task.WhenAll(outTask, errTask).Wait(TimeSpan.FromMilliseconds(500)); } catch { }
                         lines.Add("pnputil /enum-devices: таймаут 3 с");
                     }
                 }

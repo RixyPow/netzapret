@@ -323,7 +323,13 @@ public static class TunnelEndpoints
             if (lookups.All(t => t.IsCompleted))
                 budget.Dispose();
             else
-                _ = Task.WhenAll(lookups).ContinueWith(_ => budget.Dispose(), TaskScheduler.Default);
+                _ = Task.WhenAll(lookups).ContinueWith(
+                    t =>
+                    {
+                        _ = t.Exception;
+                        budget.Dispose();
+                    },
+                    TaskScheduler.Default);
         }
 
         return lookups
@@ -347,6 +353,10 @@ public static class TunnelEndpoints
             var usable = Usable(await systemResolve(host, systemLimit.Token).ConfigureAwait(false));
             if (usable.Length > 0)
                 return usable;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return [];
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {

@@ -377,22 +377,22 @@ public static class TgProxyTune
     /// <summary>Общий список Flowseal; не скачался — домены прошлой проверки.</summary>
     private static async Task<IReadOnlyList<string>> DomainsAsync(CancellationToken cancellationToken)
     {
-        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false }, disposeHandler: true)
-        {
-            Timeout = TimeSpan.FromSeconds(10),
-        };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("NetZapret");
-
         foreach (var url in ListUrls)
         {
             try
             {
                 // Ограничиваем каждое зеркало 3.5 с, чтобы заблокированный
                 // raw.githubusercontent.com не сжигал весь бюджет до cdn.jsdelivr.net.
+                // Переиспользуем SharedDohHttp вместо создания нового HttpClient на каждый запуск.
                 using var step = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 step.CancelAfter(TimeSpan.FromMilliseconds(3500));
 
-                var text = await http.GetStringAsync(url, step.Token).ConfigureAwait(false);
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                request.Headers.UserAgent.ParseAdd("NetZapret");
+
+                using var response = await SharedDohHttp.SendAsync(request, step.Token).ConfigureAwait(false);
+                response.EnsureSuccessStatusCode();
+                var text = await response.Content.ReadAsStringAsync(step.Token).ConfigureAwait(false);
                 var list = Parse(text);
 
                 if (list.Count >= 3)

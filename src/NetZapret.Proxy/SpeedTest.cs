@@ -274,7 +274,7 @@ public sealed class SpeedTest
 
                     if (!response.IsSuccessStatusCode)
                     {
-                        refusal = $"сервер замера ответил {(int)response.StatusCode}";
+                        Volatile.Write(ref refusal, $"сервер замера ответил {(int)response.StatusCode}");
                         await Task.Delay(300, token);
                         continue;
                     }
@@ -292,7 +292,7 @@ public sealed class SpeedTest
                 }
                 catch (Exception ex)
                 {
-                    refusal = Short(ex);
+                    Volatile.Write(ref refusal, Short(ex));
 
                     try
                     {
@@ -330,7 +330,7 @@ public sealed class SpeedTest
             return result with
             {
                 Problem = received == 0
-                    ? "скачивание не пошло: " + (refusal ?? "сервер замера молчит")
+                    ? "скачивание не пошло: " + (Volatile.Read(ref refusal) ?? "сервер замера молчит")
                     : $"скачивание замерло на {received / 1024} КБ — так выглядит замедление у оператора",
             };
         }
@@ -375,7 +375,7 @@ public sealed class SpeedTest
 
                     if (!response.IsSuccessStatusCode)
                     {
-                        refusal = $"сервер замера ответил {(int)response.StatusCode}";
+                        Volatile.Write(ref refusal, $"сервер замера ответил {(int)response.StatusCode}");
                         await Task.Delay(300, token);
                         continue;
                     }
@@ -394,7 +394,7 @@ public sealed class SpeedTest
                 }
                 catch (Exception ex)
                 {
-                    refusal = Short(ex);
+                    Volatile.Write(ref refusal, Short(ex));
 
                     try
                     {
@@ -433,7 +433,7 @@ public sealed class SpeedTest
         {
             return result with
             {
-                Problem = "отдача не пошла: " + (refusal ?? "сервер не принял ни одного куска за срок замера"),
+                Problem = "отдача не пошла: " + (Volatile.Read(ref refusal) ?? "сервер не принял ни одного куска за срок замера"),
             };
         }
 
