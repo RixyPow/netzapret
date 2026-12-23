@@ -3258,6 +3258,7 @@ public partial class RoutesView : UserControl, IConfigRefreshable
                 {
                     CaptureSitesOnly = dnsSettings.NeedsDesync && dnsSettings.Capture == CaptureWidth.Sites,
                     UdpRecipe = row.UdpRecipe,
+                    DesyncWarning = IpSetDesyncWarning(parsed?.Value, dnsSettings),
                 }
                 : null;
             var defaultRouteMode = row.Applied switch
@@ -4114,4 +4115,42 @@ public partial class RoutesView : UserControl, IConfigRefreshable
         RoutingMode.Desync => "десинк",
         _ => "через VPN",
     };
+
+    /// <summary>
+    /// Предупреждение в окне пути для особых списков адресов (<c>ipset-discord.txt</c>,
+    /// <c>discord-voice-net.txt</c>, автопополняемые игровые сети).
+    /// </summary>
+    internal static string? IpSetDesyncWarning(string? listPath, AppSettings settings)
+    {
+        if (string.IsNullOrWhiteSpace(listPath))
+            return null;
+
+        var bare = AddressSectionsOff.Bare(listPath);
+
+        if (string.Equals(bare, "ipset-discord.txt", StringComparison.OrdinalIgnoreCase))
+        {
+            bool tuneExcluded = settings.Discord is { Active: true, IpFallback: DiscordIpFallbackMode.ExcludeDiscordCloudflare };
+            return "Список покрывает 3,4 млн адресов Cloudflare, Google Cloud и Amazon (секция «discord.com (IP fallback)»). "
+                + "Свой TCP-рецепт заменит её подделку SYN, на которой держатся сайты Cloudflare и голос Discord"
+                + (tuneExcluded ? ", и отменит поправку автонастройки Discord (исключение 162.159.128.0/17)" : string.Empty)
+                + ".";
+        }
+
+        if (string.Equals(bare, "discord-voice-net.txt", StringComparison.OrdinalIgnoreCase))
+        {
+            bool tuneVoice = settings.Discord is { Active: true } dt
+                && (dt.VoiceIpFallback || !string.IsNullOrWhiteSpace(dt.VoiceFakeBlob));
+            return tuneVoice
+                ? "Свой UDP-рецепт заменит секцию «Discord voice (IP fallback)» вместе с подделкой из автонастройки Discord; щит «Не трогать UDP» выведет эти сети и из STUN/Discord. Автопополнение новых сетей голоса работает только на пути «Через VPN»."
+                : "Свой UDP-рецепт заменит секцию «Discord voice (IP fallback)» на этих подсетях; щит «Не трогать UDP» выведет их и из STUN/Discord. Автопополнение новых сетей голоса работает только на пути «Через VPN».";
+        }
+
+        if (string.Equals(bare, "roblox-network.txt", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(bare, "arc-raiders-network.txt", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Автопополнение новых адресов игровых серверов работает только на пути «Через VPN» — в режиме «Десинк» используются уже записанные подсети.";
+        }
+
+        return null;
+    }
 }

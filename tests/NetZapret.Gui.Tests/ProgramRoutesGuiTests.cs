@@ -136,6 +136,7 @@ public sealed class ProgramRoutesGuiTests
                 {
                     CaptureSitesOnly = false,
                     UdpRecipe = "game-udp-fake",
+                    DesyncWarning = "Тестовое предупреждение по списку адресов.",
                 });
 
             try
@@ -149,6 +150,7 @@ public sealed class ProgramRoutesGuiTests
                 Assert.Contains(texts, t => t.Contains("Рецепт TCP", StringComparison.Ordinal));
                 Assert.Contains(texts, t => t.Contains("UDP и игры: Игровой UDP", StringComparison.Ordinal));
                 Assert.Contains(texts, t => t.Contains("Подделка игрового UDP", StringComparison.Ordinal));
+                Assert.Contains(texts, t => t.Contains("Тестовое предупреждение по списку адресов.", StringComparison.Ordinal));
                 // Для списков IP блок выбора доменного DNS не показывается.
                 Assert.DoesNotContain(texts, t => t.Contains("DNS для этого маршрута", StringComparison.Ordinal));
             }
@@ -157,6 +159,20 @@ public sealed class ProgramRoutesGuiTests
                 window.Close();
             }
         });
+
+        var settings = new AppSettings
+        {
+            Discord = new DiscordTune
+            {
+                IpFallback = DiscordIpFallbackMode.ExcludeDiscordCloudflare,
+                VoiceIpFallback = true,
+            },
+        };
+        Assert.Contains("3,4 млн", RoutesView.IpSetDesyncWarning("config/lists/ipset-discord.txt", settings));
+        Assert.Contains("162.159.128.0/17", RoutesView.IpSetDesyncWarning("config/lists/ipset-discord.txt", settings));
+        Assert.Contains("автонастройки Discord", RoutesView.IpSetDesyncWarning("config/lists/discord-voice-net.txt", settings));
+        Assert.Contains("Через VPN", RoutesView.IpSetDesyncWarning("config/lists/roblox-network.txt", settings));
+        Assert.Null(RoutesView.IpSetDesyncWarning("config/lists/albion-network.txt", settings));
     }
 
     private static List<string> CollectTexts(DependencyObject root)

@@ -511,12 +511,47 @@ public static class WinwsCommandLine
         bool useExcludeIpset = string.IsNullOrWhiteSpace(zapretRoot)
             || File.Exists(Path.Combine(zapretRoot, "lists", "ipset-exclude.txt"));
 
-        if (ownActive.Count > 0 || processActive.Count > 0 || processUdpActive.Count > 0)
+        // Разделяем адресные профили по классам трафика, чтобы одновременно
+        // защитить доменные секции пресета и не проигрывать широким адресным
+        // секциям пресета (Amazon UDP, Discord UDP, discord.com IP fallback, Все сайты):
+        //   1) игровые/UDP-профили на портах 1024-65535 (без 443 и без TCP) не могут
+        //      перехватить ни одну доменную секцию — встают выше обычных секций пресета
+        //      (исправляет перехват 14/15 сетей Discord Voice в Discord UDP и 11/17 сетей
+        //      Roblox в Amazon UDP на полном V14);
+        //   2) udp-quic (порт 443) встаёт после доменных QUIC-секций пресета, но раньше
+        //      широких адресных/всеобщих UDP-секций (Discord UDP, Amazon UDP, Все сайты UDP);
+        //   3) TCP-профили (--ipset=, включая pass и game-filter TCP) встают после всех
+        //      доменных секций пресета, RU-исключений и YT FIX, но раньше финальных
+        //      резервных TCP-секций (discord.com IP fallback и catch-all «Все сайты»).
+        var ipSetUdpGaming = new List<IpSetUdpDesyncProfile>();
+        var ipSetUdpQuic = new List<IpSetUdpDesyncProfile>();
+        var ipSetTcpGameFilter = new List<IpSetUdpDesyncProfile>();
+
+        foreach (var udpProfile in ipSetUdpActive)
+        {
+            if (udpProfile.IsGameFilterTcp)
+                ipSetTcpGameFilter.Add(udpProfile);
+            else if (PortsInclude443(udpProfile.Ports))
+                ipSetUdpQuic.Add(udpProfile);
+            else
+                ipSetUdpGaming.Add(udpProfile);
+        }
+
+        bool hasBeforePreset = ownActive.Count > 0
+            || processActive.Count > 0
+            || processUdpActive.Count > 0
+            || ipSetUdpGaming.Count > 0;
+
+        var remainingSections = new List<ZapretSection>(preset.Sections.Count);
+
+        if (hasBeforePreset)
         {
             foreach (var section in preset.Sections)
             {
                 if (AutoTuneOverrides.IsPrioritySection(section))
                     AppendSection(section);
+                else if (!IsOverriddenPresetSection(section))
+                    remainingSections.Add(section);
             }
 
             foreach (var profile in ownActive)
@@ -528,36 +563,61 @@ public static class WinwsCommandLine
             foreach (var (listName, udpProfile) in processUdpActive)
                 AppendProfile(ProcessUdpProfile(udpProfile, listName, ruIpsetRel, useExcludeIpset));
 
+            foreach (var udpProfile in ipSetUdpGaming)
+                AppendProfile(IpSetUdpProfile(udpProfile, ruIpsetRel, useExcludeIpset));
+
             if (processUdpActive.Count > 0)
             {
                 GameFilter.EnsureModulesAndBlobs(
                     arguments,
                     processUdpActive.SelectMany(p => p.Profile.RequiredBlobs));
             }
-
-            foreach (var section in preset.Sections)
-            {
-                if (!AutoTuneOverrides.IsPrioritySection(section))
-                    AppendSection(section);
-            }
         }
         else
         {
             foreach (var section in preset.Sections)
-                AppendSection(section);
+            {
+                if (!IsOverriddenPresetSection(section))
+                    remainingSections.Add(section);
+            }
         }
 
-        // Адресные профили со своими рецептами (--ipset=) стоят строго ПОСЛЕ секций пресета
-        // (до глобального GameFilter): доменные секции YouTube/Discord/сайтов сверху не перехватываются,
-        // а выбранные пользователем TCP/UDP-рецепты на подсети игр и сервисов отрабатывают раньше GameFilter.
-        foreach (var profile in ipSetPass)
-            AppendProfile(IpSetPassProfile(profile));
+        bool hasIpSetTcp = ipSetPass.Count > 0 || ipSetActive.Count > 0 || ipSetTcpGameFilter.Count > 0;
+        int quicInsertAt = ipSetUdpQuic.Count > 0 ? FindIpSetUdpQuicInsertIndex(remainingSections) : -1;
+        int tcpInsertAt = hasIpSetTcp ? FindIpSetTcpInsertIndex(remainingSections) : -1;
 
-        foreach (var profile in ipSetActive)
-            AppendProfile(IpSetProfile(profile, ruIpsetRel, useExcludeIpset));
+        void EmitIpSetUdpQuic()
+        {
+            foreach (var udpProfile in ipSetUdpQuic)
+                AppendProfile(IpSetUdpProfile(udpProfile, ruIpsetRel, useExcludeIpset));
+        }
 
-        foreach (var udpProfile in ipSetUdpActive)
-            AppendProfile(IpSetUdpProfile(udpProfile, ruIpsetRel, useExcludeIpset));
+        void EmitIpSetTcp()
+        {
+            foreach (var profile in ipSetPass)
+                AppendProfile(IpSetPassProfile(profile));
+
+            foreach (var profile in ipSetActive)
+                AppendProfile(IpSetProfile(profile, ruIpsetRel, useExcludeIpset));
+
+            foreach (var udpProfile in ipSetTcpGameFilter)
+                AppendProfile(IpSetUdpProfile(udpProfile, ruIpsetRel, useExcludeIpset));
+        }
+
+        for (int i = 0; i < remainingSections.Count; i++)
+        {
+            if (i == quicInsertAt)
+                EmitIpSetUdpQuic();
+            if (i == tcpInsertAt)
+                EmitIpSetTcp();
+
+            AppendSection(remainingSections[i]);
+        }
+
+        if (quicInsertAt == remainingSections.Count)
+            EmitIpSetUdpQuic();
+        if (tcpInsertAt == remainingSections.Count)
+            EmitIpSetTcp();
 
         if (ipSetUdpActive.Count > 0)
         {
@@ -567,6 +627,116 @@ public static class WinwsCommandLine
         }
 
         return arguments;
+    }
+
+    private static bool PortsInclude443(string ports)
+    {
+        if (string.IsNullOrWhiteSpace(ports))
+            return false;
+
+        foreach (var raw in ports.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (raw == "*")
+                return true;
+
+            var dash = raw.IndexOf('-');
+            if (dash < 0)
+            {
+                if (int.TryParse(raw, out var single) && single == 443)
+                    return true;
+            }
+            else if (int.TryParse(raw[..dash], out var lo)
+                && int.TryParse(raw[(dash + 1)..], out var hi)
+                && lo <= 443 && 443 <= hi)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasHostFilter(ZapretSection section) =>
+        section.HostListPaths.Count > 0 || section.InlineDomains.Count > 0;
+
+    private static bool HasUdpFilter(ZapretSection section) =>
+        section.RawArguments.Any(a => a.StartsWith("--filter-udp=", StringComparison.OrdinalIgnoreCase));
+
+    private static bool HasTcpFilter(ZapretSection section) =>
+        section.RawArguments.Any(a => a.StartsWith("--filter-tcp=", StringComparison.OrdinalIgnoreCase));
+
+    private static bool HasIpFilter(ZapretSection section) =>
+        section.IpSetPaths.Count > 0
+        || section.RawArguments.Any(a => a.StartsWith("--ipset-ip=", StringComparison.OrdinalIgnoreCase));
+
+    private static bool HasL7Filter(ZapretSection section) =>
+        section.RawArguments.Any(a => a.StartsWith("--filter-l7=", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Позиция вставки адресных профилей <c>udp-quic</c> (порт 443): строго после последней
+    /// доменной UDP-секции пресета и перед первой широкой не-доменной UDP-секцией после неё
+    /// (Discord UDP, Amazon UDP, Все сайты UDP).
+    /// </summary>
+    private static int FindIpSetUdpQuicInsertIndex(IReadOnlyList<ZapretSection> sections)
+    {
+        int afterDomainUdp = 0;
+        for (int i = 0; i < sections.Count; i++)
+        {
+            if (HasHostFilter(sections[i]) && HasUdpFilter(sections[i]))
+                afterDomainUdp = i + 1;
+        }
+
+        for (int i = afterDomainUdp; i < sections.Count; i++)
+        {
+            if (!HasHostFilter(sections[i]) && HasUdpFilter(sections[i]))
+                return i;
+        }
+
+        return sections.Count;
+    }
+
+    /// <summary>
+    /// Позиция вставки адресных TCP-профилей (<c>--ipset=</c>): строго после всех доменных
+    /// секций пресета, RU-исключений и <c>nz_first2</c> (YT FIX), но перед финальными
+    /// резервными TCP-секциями (<c>discord.com (IP fallback)</c> и catch-all «Все сайты»).
+    /// </summary>
+    private static int FindIpSetTcpInsertIndex(IReadOnlyList<ZapretSection> sections)
+    {
+        int minIndex = 0;
+        for (int i = 0; i < sections.Count; i++)
+        {
+            var s = sections[i];
+            if (HasHostFilter(s)
+                || s.IpSetPaths.Any(p => string.Equals(AddressSectionsOff.Bare(p), "ipset-ru.txt", StringComparison.OrdinalIgnoreCase))
+                || s.RawArguments.Any(a => a.Contains("nz_first2:syn", StringComparison.OrdinalIgnoreCase)))
+            {
+                minIndex = i + 1;
+            }
+        }
+
+        for (int i = minIndex; i < sections.Count; i++)
+        {
+            if (IsTailTcpFallbackSection(sections[i]))
+                return i;
+        }
+
+        return sections.Count;
+    }
+
+    private static bool IsTailTcpFallbackSection(ZapretSection section)
+    {
+        if (!HasTcpFilter(section) || HasUdpFilter(section) || HasHostFilter(section))
+            return false;
+
+        // 1) «discord.com (IP fallback)» на ipset-discord.txt (3,4 млн IP Cloudflare/Google/Amazon).
+        if (section.IpSetPaths.Count > 0
+            && section.IpSetPaths.All(p => string.Equals(AddressSectionsOff.Bare(p), "ipset-discord.txt", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        // 2) Всеядная TCP-секция без hostlist, ipset и filter-l7 («Все сайты (айпи)» в circular/ALL).
+        return !HasIpFilter(section) && !HasL7Filter(section);
     }
 
     private static string? ResolveRuIpsetRel(string? zapretRoot)

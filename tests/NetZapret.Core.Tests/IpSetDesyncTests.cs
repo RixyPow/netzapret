@@ -201,18 +201,18 @@ public sealed class IpSetDesyncTests : IDisposable
             ipSetDesync: ipSetConfig).ToList();
 
         int idxUdpPass = built.FindIndex(a => a == "--name=NetZapret: адреса UDP не трогать");
+        int idxIpSetGfUdp = built.FindIndex(a => a == "--name=NetZapret: адреса (Game Filter)");
         int idxYoutube = built.FindIndex(a => a == "--name=YouTube TCP");
         int idxIpSetTcp = built.FindIndex(a => a == "--name=NetZapret: адреса (tls-multisplit-sni)");
         int idxIpSetGfTcp = built.FindIndex(a => a == "--name=NetZapret: адреса (Game Filter TCP)");
-        int idxIpSetGfUdp = built.FindIndex(a => a == "--name=NetZapret: адреса (Game Filter)");
         int idxGlobalGf = built.FindIndex(a => a == $"--name={GameFilter.TcpName}");
 
         Assert.True(idxUdpPass >= 0, "UDP pass shield should be emitted");
-        Assert.True(idxYoutube > idxUdpPass, "UDP pass shield must stand before preset sections");
+        Assert.True(idxIpSetGfUdp > idxUdpPass, "Gaming UDP (1024-65535) stands after UDP pass shield");
+        Assert.True(idxYoutube > idxIpSetGfUdp, "Gaming UDP (1024-65535, no 443/TCP) stands before preset UDP sections (Discord UDP / Amazon UDP)");
         Assert.True(idxIpSetTcp > idxYoutube, "IpSet TCP profile must stand AFTER domain preset sections");
         Assert.True(idxIpSetGfTcp > idxYoutube, "IpSet Game Filter TCP must stand AFTER domain preset sections");
-        Assert.True(idxIpSetGfUdp > idxYoutube, "IpSet Game Filter UDP must stand AFTER domain preset sections");
-        Assert.True(idxGlobalGf > idxIpSetGfUdp, "IpSet profiles must stand BEFORE global GameFilter");
+        Assert.True(idxGlobalGf > idxIpSetTcp && idxGlobalGf > idxIpSetGfTcp, "IpSet TCP profiles must stand BEFORE global GameFilter");
 
         // Одноимённые чисто-адресные секции пресета (ipset-discord.txt TCP и discord-voice-net.txt UDP) замещены.
         Assert.DoesNotContain("--name=discord.com (IP fallback)", built);
@@ -221,6 +221,150 @@ public sealed class IpSetDesyncTests : IDisposable
         // Порты перехвата расширены на 1024-65535 даже под CaptureWidth.Sites.
         Assert.Contains(built, a => a.StartsWith("--wf-udp-out=", StringComparison.Ordinal) && a.Contains("1024-65535", StringComparison.Ordinal));
         Assert.Contains(built, a => a.StartsWith("--wf-tcp-out=", StringComparison.Ordinal) && a.Contains("1024-65535", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Build_beats_broad_udp_and_tail_tcp_fallbacks_without_stealing_domain_or_ytfix_sections()
+    {
+        var preset = new ZapretPreset
+        {
+            Name = "V14Shape",
+            FilePath = "V14Shape.txt",
+            GlobalArguments =
+            [
+                "--wf-tcp-out=80,443",
+                "--wf-udp-out=443",
+                "--lua-init=@lua/zapret-lib.lua",
+                "--lua-init=@lua/zapret-antidpi.lua",
+            ],
+            Sections =
+            [
+                new ZapretSection
+                {
+                    Name = "discord.com (QUIC по имени)",
+                    HostListPaths = ["lists/discord.txt"],
+                    InlineDomains = [],
+                    IpSetPaths = [],
+                    DesyncRecipes = ["fake:blob=quic_google"],
+                    RawArguments =
+                    [
+                        "--name=discord.com (QUIC по имени)",
+                        "--filter-udp=443",
+                        "--filter-l7=quic",
+                        "--hostlist=lists/discord.txt",
+                        "--lua-desync=fake:blob=quic_google",
+                    ],
+                },
+                new ZapretSection
+                {
+                    Name = "Discord UDP (обычно не нужно)",
+                    HostListPaths = [],
+                    InlineDomains = [],
+                    IpSetPaths = ["lists/ipset-discord.txt"],
+                    DesyncRecipes = ["udplen:increment=2:min=64"],
+                    RawArguments =
+                    [
+                        "--name=Discord UDP (обычно не нужно)",
+                        "--filter-udp=443-65535",
+                        "--ipset=lists/ipset-discord.txt",
+                        "--lua-desync=udplen:increment=2:min=64",
+                    ],
+                },
+                new ZapretSection
+                {
+                    Name = "Amazon UDP",
+                    HostListPaths = [],
+                    InlineDomains = [],
+                    IpSetPaths = ["lists/ipset-amazon.txt"],
+                    DesyncRecipes = ["fake:blob=quic_google"],
+                    RawArguments =
+                    [
+                        "--name=Amazon UDP",
+                        "--filter-udp=443-65535",
+                        "--ipset=lists/ipset-amazon.txt",
+                        "--lua-desync=fake:blob=quic_google",
+                    ],
+                },
+                new ZapretSection
+                {
+                    Name = "Russia blacklist TCP 443",
+                    HostListPaths = ["lists/russia-blacklist.txt"],
+                    InlineDomains = [],
+                    IpSetPaths = [],
+                    DesyncRecipes = ["multidisorder:pos=1"],
+                    RawArguments =
+                    [
+                        "--name=Russia blacklist TCP 443",
+                        "--filter-tcp=443",
+                        "--hostlist=lists/russia-blacklist.txt",
+                        "--lua-desync=multidisorder:pos=1",
+                    ],
+                },
+                new ZapretSection
+                {
+                    Name = "Узлы видео Google: малое окно по надобности",
+                    HostListPaths = [],
+                    InlineDomains = [],
+                    IpSetPaths = [],
+                    DesyncRecipes = ["nz_first2:syn:far=35:scale=1"],
+                    RawArguments =
+                    [
+                        "--name=Узлы видео Google: малое окно по надобности",
+                        "--filter-tcp=443",
+                        "--ipset-ip=74.125.0.0/16,173.194.0.0/16",
+                        "--lua-desync=nz_first2:syn:far=35:scale=1",
+                    ],
+                },
+                new ZapretSection
+                {
+                    Name = "discord.com (IP fallback)",
+                    HostListPaths = [],
+                    InlineDomains = [],
+                    IpSetPaths = ["lists/ipset-discord.txt"],
+                    DesyncRecipes = ["syndata:blob=tls_google"],
+                    RawArguments =
+                    [
+                        "--name=discord.com (IP fallback)",
+                        "--filter-tcp=80,443-65535",
+                        "--ipset=lists/ipset-discord.txt",
+                        "--lua-desync=syndata:blob=tls_google",
+                    ],
+                },
+            ],
+        };
+
+        var dir = Path.Combine(_temp, "desync-ipsets-order");
+        var udpFake = UdpRecipeCatalog.Find("game-udp-fake")!;
+        var udpQuic = UdpRecipeCatalog.Find("udp-quic")!;
+
+        var ipSetConfig = WinwsCommandLine.WriteIpSetLists(
+            byRecipe: [("tls-multisplit-sni", ["multisplit:pos=1,midsld"], ["104.18.37.0/24"], ["ipset-twitter.txt"])],
+            directory: dir,
+            byUdpRecipe:
+            [
+                (udpFake, false, ["52.59.48.0/20", "35.217.16.0/20"], ["roblox-network.txt", "discord-voice-net.txt"], false),
+                (udpQuic, false, ["64.233.161.0/24"], ["ipset-youtube.txt"], false),
+            ]);
+
+        var built = WinwsCommandLine.Build(preset, gameFilter: true, ipSetDesync: ipSetConfig).ToList();
+
+        int idxGameUdp = built.FindIndex(a => a == "--name=NetZapret: адреса (Игровой UDP)");
+        int idxDiscordQuicDom = built.FindIndex(a => a == "--name=discord.com (QUIC по имени)");
+        int idxIpSetQuic = built.FindIndex(a => a == "--name=NetZapret: адреса (QUIC / HTTP3)");
+        int idxDiscordUdp = built.FindIndex(a => a == "--name=Discord UDP (обычно не нужно)");
+        int idxAmazonUdp = built.FindIndex(a => a == "--name=Amazon UDP");
+        int idxBlacklist = built.FindIndex(a => a == "--name=Russia blacklist TCP 443");
+        int idxYtFix = built.FindIndex(a => a == "--name=Узлы видео Google: малое окно по надобности");
+        int idxIpSetTcp = built.FindIndex(a => a == "--name=NetZapret: адреса (tls-multisplit-sni)");
+        int idxIpFallback = built.FindIndex(a => a == "--name=discord.com (IP fallback)");
+        int idxGlobalGf = built.FindIndex(a => a == $"--name={GameFilter.TcpName}");
+
+        // 1) Игровой UDP (1024-65535) — выше Discord UDP и Amazon UDP (решает Roblox 11/17 и Discord Voice 14/15).
+        Assert.True(idxGameUdp >= 0 && idxGameUdp < idxDiscordUdp && idxGameUdp < idxAmazonUdp);
+        // 2) QUIC по адресам (443) — после доменного QUIC, но выше Discord UDP / Amazon UDP.
+        Assert.True(idxDiscordQuicDom < idxIpSetQuic && idxIpSetQuic < idxDiscordUdp);
+        // 3) TCP по адресам — после всех доменных секций и YT FIX, но выше discord.com (IP fallback) и GameFilter.
+        Assert.True(idxBlacklist < idxYtFix && idxYtFix < idxIpSetTcp && idxIpSetTcp < idxIpFallback && idxIpFallback < idxGlobalGf);
     }
 
     [Fact]
@@ -302,6 +446,44 @@ public sealed class IpSetDesyncTests : IDisposable
         Assert.Contains(checks, c => c.Text.Contains("albion-network.txt", StringComparison.Ordinal) && c.Text.Contains("--wf-raw=", StringComparison.Ordinal));
         Assert.Contains(checks, c => c.Text.Contains("photon-network.txt", StringComparison.Ordinal) && c.Text.Contains("nonexistent-udp-id", StringComparison.Ordinal));
         Assert.Contains(checks, c => c.Text.Contains("albion-network.txt", StringComparison.Ordinal) && c.Text.Contains("Только сайты", StringComparison.Ordinal));
+
+        // Предупреждения Doctor для ipset-discord.txt (TCP) и discord-voice-net.txt (UDP поверх автонастройки Discord).
+        var discordRuleSet = new RuleSet
+        {
+            DefaultMode = RoutingMode.Desync,
+            Rules =
+            [
+                new RoutingRule
+                {
+                    Match = MatchKind.IpSet,
+                    Value = "config/lists/ipset-discord.txt",
+                    Mode = RoutingMode.Desync,
+                    Recipe = "tls-multisplit-sni",
+                    Enabled = true,
+                },
+                new RoutingRule
+                {
+                    Match = MatchKind.IpSet,
+                    Value = "config/lists/discord-voice-net.txt",
+                    Mode = RoutingMode.Desync,
+                    UdpRecipe = "game-udp-fake",
+                    Enabled = true,
+                },
+            ],
+        };
+        var discordSettings = settings with
+        {
+            Capture = CaptureWidth.Preset,
+            Discord = new DiscordTune
+            {
+                IpFallback = DiscordIpFallbackMode.ExcludeDiscordCloudflare,
+                VoiceIpFallback = true,
+            },
+        };
+
+        var discordChecks = Doctor.CheckProcessRules(discordSettings, discordRuleSet, activePreset: null);
+        Assert.Contains(discordChecks, c => c.Text.Contains("ipset-discord.txt", StringComparison.Ordinal) && c.Text.Contains("162.159.128.0/17", StringComparison.Ordinal));
+        Assert.Contains(discordChecks, c => c.Text.Contains("discord-voice-net.txt", StringComparison.Ordinal) && c.Text.Contains("автонастройки Discord", StringComparison.Ordinal));
     }
 
     [Fact]

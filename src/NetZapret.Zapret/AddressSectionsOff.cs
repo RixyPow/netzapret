@@ -110,7 +110,7 @@ public static class AddressSectionsOff
         return dropped.Count == 0 ? preset : preset with { Sections = kept };
     }
 
-    internal static string Bare(string path)
+    public static string Bare(string path)
     {
         var name = Path.GetFileName(path.Replace('\\', '/'));
         return name.StartsWith("nz-", StringComparison.OrdinalIgnoreCase) ? name[3..] : name;

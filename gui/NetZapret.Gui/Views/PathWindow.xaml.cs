@@ -112,6 +112,9 @@ public sealed record PathIpSetOptions
 
     /// <summary>Выбранный UDP- или игровой рецепт списка адресов (<see cref="UdpRecipeCatalog"/>); <c>null</c> — по пресету.</summary>
     public string? UdpRecipe { get; init; }
+
+    /// <summary>Предупреждение для особых списков адресов (например, широкий <c>ipset-discord.txt</c> или <c>discord-voice-net.txt</c>).</summary>
+    public string? DesyncWarning { get; init; }
 }
 
 /// <summary>
@@ -661,6 +664,24 @@ public partial class PathWindow : Window
         };
 
         panel.Children.Add(udpBtn);
+
+        if (!string.IsNullOrWhiteSpace(_ipSet?.DesyncWarning))
+        {
+            var wrapper = new StackPanel();
+            wrapper.Children.Add(panel);
+
+            var warn = new TextBlock
+            {
+                Text = _ipSet.DesyncWarning,
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 6, 0, 0),
+            };
+            warn.SetResourceReference(TextBlock.ForegroundProperty, "Warn");
+            wrapper.Children.Add(warn);
+            return wrapper;
+        }
+
         return panel;
     }
 

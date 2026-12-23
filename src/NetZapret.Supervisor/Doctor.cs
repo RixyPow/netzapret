@@ -1003,6 +1003,34 @@ public static class Doctor
                 + "нестандартные порты игр и клиентов в десинк не попадут. На вкладке «Десинк» выберите «Как в пресете» или «Шире»."));
         }
 
+        // Предупреждения для широких / особых адресных списков Discord (24.12):
+        // ipset-discord.txt держит подделку SYN для сайтов Cloudflare и голоса Discord,
+        // а discord-voice-net.txt пересекается с автонастройкой голоса Discord.
+        bool hasDiscordIpFallbackTcp = ipSetDesyncRules.Any(r =>
+            !string.IsNullOrWhiteSpace(r.Recipe)
+            && string.Equals(AddressSectionsOff.Bare(r.Value), "ipset-discord.txt", StringComparison.OrdinalIgnoreCase));
+
+        if (hasDiscordIpFallbackTcp)
+        {
+            bool tuneExcluded = settings.Discord is { Active: true, IpFallback: DiscordIpFallbackMode.ExcludeDiscordCloudflare };
+            checks.Add(Warn("Для «Запасного пути по адресам» Discord (ipset-discord.txt) задан свой TCP-рецепт: "
+                + "он заменяет секцию «discord.com (IP fallback)» с подделкой SYN (3,4 млн адресов Cloudflare, Google Cloud и Amazon)"
+                + (tuneExcluded ? " и отменяет поправку автонастройки Discord (исключение 162.159.128.0/17)" : string.Empty)
+                + ". Если сайты Cloudflare или голос Discord перестали работать — верните рецепт «По пресету»."));
+        }
+
+        bool hasDiscordVoiceUdp = ipSetDesyncRules.Any(r =>
+            !string.IsNullOrWhiteSpace(r.UdpRecipe)
+            && string.Equals(AddressSectionsOff.Bare(r.Value), "discord-voice-net.txt", StringComparison.OrdinalIgnoreCase));
+
+        if (hasDiscordVoiceUdp
+            && settings.Discord is { Active: true } discordTune
+            && (discordTune.VoiceIpFallback || !string.IsNullOrWhiteSpace(discordTune.VoiceFakeBlob)))
+        {
+            checks.Add(Warn("Для «Звука голоса (адреса)» Discord (discord-voice-net.txt) задан свой UDP-рецепт поверх активной автонастройки Discord: "
+                + "он заменяет секцию «Discord voice (IP fallback)» и её подобранную подделку."));
+        }
+
         return checks;
     }
 
