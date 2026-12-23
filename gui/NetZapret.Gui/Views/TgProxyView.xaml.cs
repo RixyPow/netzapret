@@ -145,7 +145,11 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
         DirectMain.IsEnabled = !settings.TelegramProxyAuto;
 
         if (!_tuning)
-            TuneState.Text = NetZapret.Proxy.TgProxyTune.Describe(tuning);
+        {
+            TuneState.Text = tuning is not null && tuning.CfTls != settings.TelegramProxyCfTls
+                ? "Режим TLS для Cloudflare изменён — нажмите «Проверить сейчас» или перезапустите прокси."
+                : NetZapret.Proxy.TgProxyTune.Describe(tuning);
+        }
 
         if (settings.TelegramProxyAuto && tuning is not null)
         {
@@ -157,6 +161,10 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
         var timeout = TgWsProxy.CfTimeout(settings.TelegramProxyCfTimeout).ToString(System.Globalization.CultureInfo.InvariantCulture);
         var items = CfTimeoutChoice.Items.OfType<ComboBoxItem>().ToList();
         CfTimeoutChoice.SelectedItem = items.FirstOrDefault(i => i.Tag as string == timeout) ?? items[^1];
+
+        var cfTlsTag = settings.TelegramProxyCfTls.ToString();
+        var cfTlsItems = CfTlsChoice.Items.OfType<ComboBoxItem>().ToList();
+        CfTlsChoice.SelectedItem = cfTlsItems.FirstOrDefault(i => i.Tag as string == cfTlsTag) ?? cfTlsItems[0];
 
         // Поле не трогается, пока человек в нём печатает: показ приходит
         // и по таймеру состояния, и затёр бы недописанный домен.
@@ -580,6 +588,20 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
             return;
 
         SaveRoutes(s => s with { TelegramProxyCfTimeout = seconds }, $"Домен Cloudflare прокси ждёт {seconds} с.");
+    }
+
+    private void OnCfTls(object sender, SelectionChangedEventArgs e)
+    {
+        if (_showingRoutes || CfTlsChoice.SelectedItem is not ComboBoxItem { Tag: string tag }
+            || !Enum.TryParse<TgCfTlsMode>(tag, ignoreCase: true, out var mode))
+        {
+            return;
+        }
+
+        if (AppSettings.Load(AppSettings.DefaultPath).TelegramProxyCfTls == mode)
+            return;
+
+        SaveRoutes(s => s with { TelegramProxyCfTls = mode }, $"Cloudflare для прокси Telegram: {TgWsProxy.DescribeCfTls(mode)}.");
     }
 
     private void OnWorkerDomains(object sender, RoutedEventArgs e) => SaveWorkerDomains();

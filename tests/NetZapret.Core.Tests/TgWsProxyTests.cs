@@ -305,4 +305,60 @@ public sealed class TgWsProxyTests
         // Выключенный ни разу не включённый секрета не заводит.
         Assert.Null(TgWsProxy.Switch(new AppSettings(), on: false).TelegramProxySecret);
     }
+
+    [Fact]
+    public void CfTlsModesMapToExpectedProxyFlagsAndSurviveSettings()
+    {
+        var defaultArgs = TgWsProxy.Arguments(1443);
+        Assert.DoesNotContain("--cf-disable-tls", defaultArgs);
+        Assert.DoesNotContain("--cf-http-fallback", defaultArgs);
+
+        var fallbackArgs = TgWsProxy.Arguments(1443, new TgWsProxyRoutes(CfTls: TgCfTlsMode.HttpFallback));
+        Assert.Contains("--cf-http-fallback", fallbackArgs);
+        Assert.DoesNotContain("--cf-disable-tls", fallbackArgs);
+
+        var noTlsArgs = TgWsProxy.Arguments(1443, new TgWsProxyRoutes(CfTls: TgCfTlsMode.NoTls));
+        Assert.Contains("--cf-disable-tls", noTlsArgs);
+        Assert.DoesNotContain("--cf-http-fallback", noTlsArgs);
+
+        var tuned = NetZapret.Proxy.TgProxyTune.Apply(
+            TgWsProxyRoutes.From(new AppSettings { TelegramProxyCfTls = TgCfTlsMode.NoTls }),
+            new NetZapret.Proxy.TgProxyTuning(DateTimeOffset.Now, false, null, [new("d1.co.uk", 85, "104.21.10.1", PlainHttp: true)], 10, TgCfTlsMode.NoTls));
+        Assert.Equal(TgCfTlsMode.NoTls, tuned.CfTls);
+
+        var path = Path.Combine(Path.GetTempPath(), $"netzapret-tgcftls-{Guid.NewGuid():N}.json");
+        try
+        {
+            var saved = new AppSettings { TelegramProxy = true, TelegramProxyCfTls = TgCfTlsMode.NoTls };
+            saved.Save(path);
+            var loaded = AppSettings.Load(path);
+            Assert.Equal(TgCfTlsMode.NoTls, loaded.TelegramProxyCfTls);
+            Assert.Equal(TgCfTlsMode.NoTls, TgWsProxyRoutes.From(loaded).CfTls);
+
+            var baseline = new NetZapret.Core.PendingChanges.ConfigSnapshot
+            {
+                Settings = new AppSettings { TelegramProxy = true, TelegramProxyCfTls = TgCfTlsMode.Tls },
+            };
+            var pending = new NetZapret.Core.PendingChanges.ConfigSnapshot { Settings = loaded };
+            var diff = NetZapret.Core.PendingChanges.PendingChangesDiff.Compute(baseline, pending);
+            Assert.Contains(diff, c => c.Key == "tgproxy.cf_tls" && c.NewValue.Contains("порт 80", StringComparison.Ordinal));
+
+            var reverted = NetZapret.Core.PendingChanges.PendingChangesDiff.RevertOne(baseline, pending, "tgproxy.cf_tls");
+            Assert.Equal(TgCfTlsMode.Tls, reverted.Settings.TelegramProxyCfTls);
+        }
+        finally
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+
+        var report = TgProxyReport.Build(
+            new AppSettings { TelegramProxy = true, TelegramProxyCfTls = TgCfTlsMode.NoTls },
+            mainState: null,
+            standaloneState: null,
+            logText: null,
+            tunePath: null,
+            machine: false);
+        Assert.Contains("TLS для CF: без TLS (порт 80)", report);
+    }
 }

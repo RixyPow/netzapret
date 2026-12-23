@@ -1,4 +1,8 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
+using NetZapret.Core;
 using NetZapret.Core.Rules;
 using NetZapret.Proxy;
 using NetZapret.Subscriptions;
@@ -169,5 +173,64 @@ public sealed class TgProxyTuneTests
             Keys = EngineKeys.Generate(),
         }).Json;
         Assert.DoesNotContain("tg-ws-proxy.exe", strictJson);
+    }
+
+    [Fact]
+    public async Task Plain_http_upgrade_succeeds_without_tls_on_loopback_server()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+        string? received = null;
+        var serverTask = Task.Run(async () =>
+        {
+            using var client = await listener.AcceptTcpClientAsync();
+            using var stream = client.GetStream();
+            var buf = new byte[1024];
+            int n = await stream.ReadAsync(buf);
+            received = Encoding.ASCII.GetString(buf, 0, n);
+            var reply = Encoding.ASCII.GetBytes(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+            await stream.WriteAsync(reply);
+        });
+
+        var ms = await TgProxyTune.UpgradeAtPortAsync("127.0.0.1", "kws2.example.co.uk", port, plainHttp: true, CancellationToken.None);
+        await serverTask;
+
+        Assert.NotNull(ms);
+        Assert.NotNull(received);
+        Assert.Contains("GET /apiws HTTP/1.1", received);
+        Assert.Contains("Host: kws2.example.co.uk", received);
+        Assert.Contains("Upgrade: websocket", received);
+    }
+
+    [Fact]
+    public void Tuning_round_trips_cf_tls_mode_and_plain_http_bridge_description()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"nz-tg-tune-notls-{Guid.NewGuid():N}.json");
+        var tuning = new TgProxyTuning(
+            DateTimeOffset.Now,
+            Direct: false,
+            DirectMs: null,
+            Bridges: [new TgBridge("fastbridge.co.uk", 95, "104.21.10.2", PlainHttp: true)],
+            Tried: 20,
+            CfTls: TgCfTlsMode.NoTls);
+
+        try
+        {
+            TgProxyTune.Save(tuning, path);
+            var back = TgProxyTune.Load(path);
+
+            Assert.NotNull(back);
+            Assert.Equal(TgCfTlsMode.NoTls, back!.CfTls);
+            Assert.True(back.Bridges[0].PlainHttp);
+            Assert.Contains("HTTP:80", TgProxyTune.Describe(back));
+        }
+        finally
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
     }
 }

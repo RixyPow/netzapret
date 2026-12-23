@@ -61,7 +61,7 @@ public static class TgProxyReport
         sb.AppendLine($"  включён: {(settings.TelegramProxy ? "да" : "нет")}; отдельно от движков: {(settings.TelegramProxyAlways ? "да" : "нет")}");
         sb.AppendLine($"  порт MTProto: {(settings.TelegramProxyLan ? "0.0.0.0" : "127.0.0.1")}:{settings.TelegramProxyPort}");
         sb.AppendLine($"  SOCKS5: {(settings.TelegramProxySocks ? $"включён (порт {effectiveSocksPort})" : "выключен")}");
-        sb.AppendLine($"  автоподбор путей: {(settings.TelegramProxyAuto ? "включён" : "выключен")}; прямой DC2/DC4: {(settings.TelegramProxyDirect ? "да" : "нет")}; прямой DC1/3/5: {(settings.TelegramProxyDirectOther ? "да" : "нет")}; таймаут CF: {settings.TelegramProxyCfTimeout} с");
+        sb.AppendLine($"  автоподбор путей: {(settings.TelegramProxyAuto ? "включён" : "выключен")}; прямой DC2/DC4: {(settings.TelegramProxyDirect ? "да" : "нет")}; прямой DC1/3/5: {(settings.TelegramProxyDirectOther ? "да" : "нет")}; таймаут CF: {settings.TelegramProxyCfTimeout} с; TLS для CF: {TgWsProxy.DescribeCfTls(settings.TelegramProxyCfTls)}");
 
         if (!string.IsNullOrWhiteSpace(settings.TelegramProxyWorkerDomains))
         {
@@ -134,7 +134,8 @@ public static class TgProxyReport
                 foreach (var b in tuning.Bridges.Take(6))
                 {
                     var ip = string.IsNullOrWhiteSpace(b.Address) ? string.Empty : $" ({b.Address})";
-                    sb.AppendLine($"  мост: {b.Domain}{ip} — {b.Ms} мс");
+                    var transport = b.PlainHttp ? " [HTTP:80]" : string.Empty;
+                    sb.AppendLine($"  мост: {b.Domain}{ip}{transport} — {b.Ms} мс");
                 }
             }
         }
@@ -304,7 +305,7 @@ public static class TgProxyReport
 
         TgBridge? topBridge = tuning?.Bridges.FirstOrDefault();
         Task<string?> cfWsTask = topBridge is not null
-            ? ProbeWsPathAsync(topBridge.Address, $"kws2.{topBridge.Domain}", token)
+            ? ProbeCfWsPathAsync(topBridge, settings.TelegramProxyCfTls, token)
             : Task.FromResult<string?>(null);
 
         await Task.WhenAll(localMtTask, directWsTask, cfWsTask).ConfigureAwait(false);
@@ -349,7 +350,7 @@ public static class TgProxyReport
 
         TgBridge? topBridge = tuning?.Bridges.FirstOrDefault();
         Task<string?> cfWsTask = topBridge is not null
-            ? ProbeWsPathAsync(topBridge.Address, $"kws2.{topBridge.Domain}", token)
+            ? ProbeCfWsPathAsync(topBridge, settings.TelegramProxyCfTls, token)
             : Task.FromResult<string?>(null);
 
         Task.WhenAll(localMtTask, localSocksTask, directWsTask, cfWsTask).GetAwaiter().GetResult();
@@ -386,12 +387,30 @@ public static class TgProxyReport
         }
     }
 
-    private static async Task<string?> ProbeWsPathAsync(string? address, string host, CancellationToken cancellationToken)
+    private static async Task<string?> ProbeCfWsPathAsync(
+        TgBridge bridge, TgCfTlsMode cfTls, CancellationToken cancellationToken)
+    {
+        var host = $"kws2.{bridge.Domain}";
+
+        if (cfTls == TgCfTlsMode.NoTls || bridge.PlainHttp)
+            return await ProbeWsPathAsync(bridge.Address, host, cancellationToken, plainHttp: true).ConfigureAwait(false);
+
+        var tls = await ProbeWsPathAsync(bridge.Address, host, cancellationToken, plainHttp: false).ConfigureAwait(false);
+        if (tls?.StartsWith("HTTP 101", StringComparison.Ordinal) == true || cfTls != TgCfTlsMode.HttpFallback)
+            return tls;
+
+        var plain = await ProbeWsPathAsync(bridge.Address, host, cancellationToken, plainHttp: true).ConfigureAwait(false);
+        return plain?.StartsWith("HTTP 101", StringComparison.Ordinal) == true ? plain : tls;
+    }
+
+    private static async Task<string?> ProbeWsPathAsync(
+        string? address, string host, CancellationToken cancellationToken, bool plainHttp = false)
     {
         try
         {
-            var ms = await TgProxyTune.UpgradeAsync(address, host, cancellationToken).ConfigureAwait(false);
-            return ms is { } elapsed ? $"HTTP 101 WebSocket ок ({elapsed} мс)" : "не ответил переходом 101 (таймаут или 503/блокировка)";
+            var ms = await TgProxyTune.UpgradeAsync(address, host, cancellationToken, plainHttp).ConfigureAwait(false);
+            var tag = plainHttp ? " [HTTP:80]" : string.Empty;
+            return ms is { } elapsed ? $"HTTP 101 WebSocket ок{tag} ({elapsed} мс)" : $"не ответил переходом 101{tag} (таймаут или 503/блокировка)";
         }
         catch (OperationCanceledException)
         {

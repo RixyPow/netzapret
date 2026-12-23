@@ -182,6 +182,15 @@ public static class TgWsProxy
                 timeout.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
         }
 
+        // Обсуждение №50 (23.12): у части провайдеров TLS-рукопожатие к Cloudflare
+        // рвётся или зависает, тогда как WebSocket по открытому HTTP на порту 80
+        // проходит. В tg-ws-proxy-rs ключи действуют только на cfproxy и cfworker —
+        // прямой путь к DC Telegram всегда остаётся на TLS.
+        if (routes.CfTls == TgCfTlsMode.NoTls)
+            arguments.Add("--cf-disable-tls");
+        else if (routes.CfTls == TgCfTlsMode.HttpFallback)
+            arguments.Add("--cf-http-fallback");
+
         // Свои воркеры — ступенью cfworker между прямым WebSocket и общими
         // доменами (порядок ступеней у прокси по умолчанию: ws, cfworker,
         // cfproxy, mtproto, tcp — docs/Fallbacks.md). Воркер по коду Flowseal
@@ -272,6 +281,30 @@ public static class TgWsProxy
 
     /// <summary>Ожидание домена Cloudflare в разумных пределах.</summary>
     public static int CfTimeout(int seconds) => seconds is >= 1 and <= 30 ? seconds : DefaultCfConnectTimeout;
+
+    /// <summary>Короткое описание режима TLS для Cloudflare — для журнала, отчёта и списка изменений.</summary>
+    public static string DescribeCfTls(TgCfTlsMode mode) => mode switch
+    {
+        TgCfTlsMode.HttpFallback => "откат на HTTP (порт 80) при таймауте",
+        TgCfTlsMode.NoTls => "без TLS (порт 80)",
+        _ => "TLS (порт 443)",
+    };
+}
+
+/// <summary>
+/// Режим TLS для ступеней Cloudflare (<c>cfproxy</c> и <c>cfworker</c>) в <c>tg-ws-proxy-rs</c>.
+/// Прямой WebSocket к дата-центрам Telegram всегда идёт по TLS.
+/// </summary>
+public enum TgCfTlsMode
+{
+    /// <summary>Стандартный <c>wss://</c> на порту 443.</summary>
+    Tls = 0,
+
+    /// <summary>Сначала <c>wss://</c> (443), при таймауте откат на <c>ws://</c> (80) — ключ <c>--cf-http-fallback</c>.</summary>
+    HttpFallback = 1,
+
+    /// <summary>Сразу <c>ws://</c> (80) без TLS для CF-прокси и CF-воркера — ключ <c>--cf-disable-tls</c>.</summary>
+    NoTls = 2,
 }
 
 /// <summary>Пути прокси к Telegram — настройки вкладки «TG Proxy» (владелец 21.10).</summary>
@@ -284,6 +317,7 @@ public static class TgWsProxy
 /// <param name="Socks">Поднимать отдельный вход SOCKS5 только к дата-центрам Telegram.</param>
 /// <param name="SocksPort">Порт входа SOCKS5 (<see cref="TgWsProxy.DefaultSocksPort"/>).</param>
 /// <param name="CfIps">Проверенные крайние адреса IPv4 Cloudflare (<c>--cf-ip</c>), чтобы не виснуть на нерабочем IPv6.</param>
+/// <param name="CfTls">Режим TLS для CF-прокси и CF-воркера (<c>--cf-disable-tls</c> / <c>--cf-http-fallback</c>).</param>
 public sealed record TgWsProxyRoutes(
     bool DirectMain = false,
     bool DirectOther = false,
@@ -293,7 +327,8 @@ public sealed record TgWsProxyRoutes(
     bool Lan = false,
     bool Socks = false,
     int SocksPort = TgWsProxy.DefaultSocksPort,
-    IReadOnlyList<string>? CfIps = null)
+    IReadOnlyList<string>? CfIps = null,
+    TgCfTlsMode CfTls = TgCfTlsMode.Tls)
 {
     public static TgWsProxyRoutes From(AppSettings settings) => new(
         settings.TelegramProxyDirect,
@@ -302,5 +337,6 @@ public sealed record TgWsProxyRoutes(
         settings.TelegramProxyWorkerDomains,
         Lan: settings.TelegramProxyLan,
         Socks: settings.TelegramProxySocks,
-        SocksPort: settings.TelegramProxySocksPort);
+        SocksPort: settings.TelegramProxySocksPort,
+        CfTls: settings.TelegramProxyCfTls);
 }

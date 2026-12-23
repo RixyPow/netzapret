@@ -6,18 +6,26 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using NetZapret.Core;
 
 namespace NetZapret.Proxy;
 
-/// <summary>Рабочий домен Cloudflare для прокси Telegram, его время ответа и проверенный IPv4.</summary>
-public sealed record TgBridge(string Domain, int Ms, string? Address = null);
+/// <summary>Рабочий домен Cloudflare для прокси Telegram, его время ответа, проверенный IPv4 и транспорт (TLS/HTTP:80).</summary>
+public sealed record TgBridge(string Domain, int Ms, string? Address = null, bool PlainHttp = false);
 
 /// <summary>Итог автонастройки прокси Telegram.</summary>
 /// <param name="Direct">Прямой путь к DC2 и DC4 (149.154.167.220) отвечает переходом на WebSocket.</param>
 /// <param name="Bridges">Домены Cloudflare, ответившие переходом, — быстрые первыми.</param>
 /// <param name="Tried">Сколько доменов проверено.</param>
-public sealed record TgProxyTuning(DateTimeOffset At, bool Direct, int? DirectMs, IReadOnlyList<TgBridge> Bridges, int Tried);
+/// <param name="CfTls">Режим TLS для Cloudflare, в котором выполнялся замер.</param>
+public sealed record TgProxyTuning(
+    DateTimeOffset At,
+    bool Direct,
+    int? DirectMs,
+    IReadOnlyList<TgBridge> Bridges,
+    int Tried,
+    TgCfTlsMode CfTls = TgCfTlsMode.Tls);
 
 /// <summary>
 /// Автонастройка прокси Telegram: какие пути к Telegram сейчас живы.
@@ -93,7 +101,11 @@ public static class TgProxyTune
 
     private static readonly SemaphoreSlim Gate = new(1, 1);
 
-    private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() },
+    };
 
     /// <summary>
     /// Домен общего списка в настоящий вид. Flowseal пишет их сдвигом букв:
@@ -146,13 +158,17 @@ public static class TgProxyTune
             return manual;
 
         var tuning = Load();
+        // Если режим TLS для Cloudflare сменился (например, с 443 на HTTP:80),
+        // прошлый кэш другого режима подмешивать нельзя.
+        if (tuning is not null && tuning.CfTls != settings.TelegramProxyCfTls)
+            tuning = null;
 
         try
         {
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             budget.CancelAfter(StartBudget);
 
-            var fresh = await RunAsync(budget.Token);
+            var fresh = await RunAsync(budget.Token, settings.TelegramProxyCfTls);
 
             // Ни одного ответа — скорее сеть, чем Telegram: прежний итог честнее.
             // При отмене или исчерпании бюджета пустой итог не записываем.
@@ -228,15 +244,28 @@ public static class TgProxyTune
             return "Ещё не проверялось.";
 
         var direct = tuning.Direct ? $"отвечает, {tuning.DirectMs} мс" : "не отвечает";
-        var bridges = tuning.Bridges.Count == 0
-            ? $"живых доменов Cloudflare нет из {tuning.Tried}"
-            : $"живых доменов Cloudflare {tuning.Bridges.Count} из {tuning.Tried}, первый — {tuning.Bridges[0].Domain} ({tuning.Bridges[0].Ms} мс)";
+        string bridges;
+        if (tuning.Bridges.Count == 0)
+        {
+            var modeSuffix = tuning.CfTls == TgCfTlsMode.NoTls ? " (порт 80, без TLS)" : string.Empty;
+            bridges = $"живых доменов Cloudflare нет из {tuning.Tried}{modeSuffix}";
+        }
+        else
+        {
+            var first = tuning.Bridges[0];
+            var transport = first.PlainHttp ? ", HTTP:80" : string.Empty;
+            bridges = $"живых доменов Cloudflare {tuning.Bridges.Count} из {tuning.Tried}, первый — {first.Domain} ({first.Ms} мс{transport})";
+        }
 
         return $"Проверено {tuning.At.ToLocalTime():dd.MM HH:mm}: прямой путь к DC2 и DC4 {direct}; {bridges}.";
     }
 
-    /// <summary>Проверяет прямой путь и общий список доменов.</summary>
-    public static async Task<TgProxyTuning> RunAsync(CancellationToken cancellationToken)
+    /// <summary>Проверяет прямой путь и общий список доменов (по умолчанию — по TLS 443).</summary>
+    public static Task<TgProxyTuning> RunAsync(CancellationToken cancellationToken) =>
+        RunAsync(cancellationToken, TgCfTlsMode.Tls);
+
+    /// <summary>Проверяет прямой путь (всегда TLS 443) и общий список доменов Cloudflare в выбранном режиме TLS.</summary>
+    public static async Task<TgProxyTuning> RunAsync(CancellationToken cancellationToken, TgCfTlsMode cfTls)
     {
         await Gate.WaitAsync(cancellationToken);
 
@@ -267,22 +296,35 @@ public static class TgProxyTune
 
                 try
                 {
-                    // Сначала kws2; к kws4 идём только если до сервера достучались
-                    // (например, 503 на kws2), а не после сетевого таймаута — иначе
-                    // каждый заблокированный домен тратил два таймаута подряд (Issue #88).
-                    var first = await ProbeUpgradeAsync(null, $"kws2.{domain}", cancellationToken);
-                    int? ms = first.Ms;
-                    string? ip = first.Address;
+                    TgBridge? bridge = null;
 
-                    if (ms is null && first.ReachedServer && !cancellationToken.IsCancellationRequested)
+                    if (cfTls == TgCfTlsMode.NoTls)
                     {
-                        var second = await ProbeUpgradeAsync(null, $"kws4.{domain}", cancellationToken);
-                        ms = second.Ms;
-                        ip = second.Address;
+                        var plain = await ProbeCfDomainAsync(domain, plainHttp: true, cancellationToken);
+                        if (plain.Ms is { } ms)
+                            bridge = new TgBridge(domain, ms, IsUsableCfIp(plain.Address) ? plain.Address : null, PlainHttp: true);
+                    }
+                    else
+                    {
+                        var tls = await ProbeCfDomainAsync(domain, plainHttp: false, cancellationToken);
+                        if (tls.Ms is { } ms)
+                        {
+                            bridge = new TgBridge(domain, ms, IsUsableCfIp(tls.Address) ? tls.Address : null, PlainHttp: false);
+                        }
+                        else if (cfTls == TgCfTlsMode.HttpFallback
+                            && !tls.ReachedServer
+                            && !cancellationToken.IsCancellationRequested)
+                        {
+                            // Поведение --cf-http-fallback: при таймауте/блокировке TLS (443)
+                            // пробуем обычный WebSocket upgrade по HTTP на порту 80.
+                            var plain = await ProbeCfDomainAsync(domain, plainHttp: true, cancellationToken);
+                            if (plain.Ms is { } plainMs)
+                                bridge = new TgBridge(domain, plainMs, IsUsableCfIp(plain.Address) ? plain.Address : null, PlainHttp: true);
+                        }
                     }
 
-                    if (ms is { } value)
-                        found.Add(new TgBridge(domain, value, IsUsableCfIp(ip) ? ip : null));
+                    if (bridge is not null)
+                        found.Add(bridge);
                 }
                 catch (OperationCanceledException)
                 {
@@ -309,12 +351,27 @@ public static class TgProxyTune
                 directMs is not null,
                 directMs,
                 found.OrderBy(b => b.Ms).ToList(),
-                domains.Count);
+                domains.Count,
+                cfTls);
         }
         finally
         {
             Gate.Release();
         }
+    }
+
+    private static async Task<(int? Ms, bool ReachedServer, string? Address)> ProbeCfDomainAsync(
+        string domain, bool plainHttp, CancellationToken cancellationToken)
+    {
+        // Сначала kws2; к kws4 идём только если до сервера достучались
+        // (например, 503 на kws2), а не после сетевого таймаута — иначе
+        // каждый заблокированный домен тратил два таймаута подряд (Issue #88).
+        var first = await ProbeUpgradeAsync(null, $"kws2.{domain}", plainHttp, portOverride: null, cancellationToken);
+        if (first.Ms is not null || !first.ReachedServer || cancellationToken.IsCancellationRequested)
+            return first;
+
+        var second = await ProbeUpgradeAsync(null, $"kws4.{domain}", plainHttp, portOverride: null, cancellationToken);
+        return (second.Ms, first.ReachedServer || second.ReachedServer, second.Address ?? first.Address);
     }
 
     /// <summary>Общий список Flowseal; не скачался — домены прошлой проверки.</summary>
@@ -360,25 +417,32 @@ public static class TgProxyTune
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
-    /// <summary>Прямой путь: переход на WebSocket к kws2, затем kws4.web.telegram.org на адрес DC.</summary>
+    /// <summary>Прямой путь: переход на WebSocket к kws2, затем kws4.web.telegram.org на адрес DC (всегда TLS 443).</summary>
     private static async Task<int?> ProbeDirectAsync(CancellationToken cancellationToken)
     {
-        var first = await ProbeUpgradeAsync(DirectAddress, "kws2.web.telegram.org", cancellationToken);
+        var first = await ProbeUpgradeAsync(DirectAddress, "kws2.web.telegram.org", plainHttp: false, portOverride: null, cancellationToken);
         if (first.Ms is not null || !first.ReachedServer || cancellationToken.IsCancellationRequested)
             return first.Ms;
 
-        return (await ProbeUpgradeAsync(DirectAddress, "kws4.web.telegram.org", cancellationToken)).Ms;
+        return (await ProbeUpgradeAsync(DirectAddress, "kws4.web.telegram.org", plainHttp: false, portOverride: null, cancellationToken)).Ms;
     }
 
     /// <summary>
     /// Переход на WebSocket к <c>/apiws</c>, как у прокси; время до ответа 101 или <c>null</c>.
     /// </summary>
     /// <param name="address"><c>null</c> — адрес по имени через системный DNS.</param>
-    public static async Task<int?> UpgradeAsync(string? address, string host, CancellationToken cancellationToken) =>
-        (await ProbeUpgradeAsync(address, host, cancellationToken)).Ms;
+    /// <param name="plainHttp"><c>true</c> — обычный HTTP на порту 80 без TLS (<c>ws://</c>, как при <c>--cf-disable-tls</c>).</param>
+    public static async Task<int?> UpgradeAsync(
+        string? address, string host, CancellationToken cancellationToken, bool plainHttp = false) =>
+        (await ProbeUpgradeAsync(address, host, plainHttp, portOverride: null, cancellationToken)).Ms;
+
+    /// <summary>Перегрузка с явным портом для модульных тестов на локальном loopback-сервере.</summary>
+    internal static async Task<int?> UpgradeAtPortAsync(
+        string? address, string host, int port, bool plainHttp, CancellationToken cancellationToken) =>
+        (await ProbeUpgradeAsync(address, host, plainHttp, portOverride: port, cancellationToken)).Ms;
 
     private static async Task<(int? Ms, bool ReachedServer, string? Address)> ProbeUpgradeAsync(
-        string? address, string host, CancellationToken cancellationToken)
+        string? address, string host, bool plainHttp, int? portOverride, CancellationToken cancellationToken)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(ProbeTimeout);
@@ -418,27 +482,40 @@ public static class TgProxyTune
             if (target is null)
                 return (null, false, null);
 
-            using var client = ProbePorts.Client(AddressFamily.InterNetwork);
-            await client.ConnectAsync(target, 443, limit.Token).ConfigureAwait(false);
+            int port = portOverride ?? (plainHttp ? 80 : 443);
 
-            // Сертификат не сверяется — так и у прокси к доменам Cloudflare
-            // (у них свой); судим только по ответу 101.
-            using var ssl = new SslStream(client.GetStream(), false, (_, _, _, _) => true);
-            await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
-            {
-                TargetHost = host,
-                ApplicationProtocols = [SslApplicationProtocol.Http11],
-            }, limit.Token).ConfigureAwait(false);
+            using var client = ProbePorts.Client(AddressFamily.InterNetwork);
+            await client.ConnectAsync(target, port, limit.Token).ConfigureAwait(false);
 
             var key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(16));
             var request = Encoding.ASCII.GetBytes(
                 $"GET /apiws HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                 + $"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: binary\r\n\r\n");
 
-            await ssl.WriteAsync(request, limit.Token).ConfigureAwait(false);
-
             var buffer = new byte[512];
-            int read = await ssl.ReadAsync(buffer, limit.Token).ConfigureAwait(false);
+            int read;
+
+            if (plainHttp)
+            {
+                var stream = client.GetStream();
+                await stream.WriteAsync(request, limit.Token).ConfigureAwait(false);
+                read = await stream.ReadAsync(buffer, limit.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                // Сертификат не сверяется — так и у прокси к доменам Cloudflare
+                // (у них свой); судим только по ответу 101.
+                using var ssl = new SslStream(client.GetStream(), false, (_, _, _, _) => true);
+                await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                {
+                    TargetHost = host,
+                    ApplicationProtocols = [SslApplicationProtocol.Http11],
+                }, limit.Token).ConfigureAwait(false);
+
+                await ssl.WriteAsync(request, limit.Token).ConfigureAwait(false);
+                read = await ssl.ReadAsync(buffer, limit.Token).ConfigureAwait(false);
+            }
+
             var head = Encoding.ASCII.GetString(buffer, 0, read);
 
             return head.StartsWith("HTTP/1.1 101", StringComparison.Ordinal)

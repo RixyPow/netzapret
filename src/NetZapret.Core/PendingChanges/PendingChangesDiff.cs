@@ -454,6 +454,16 @@ public static partial class PendingChangesDiff
                     $"{b.TelegramProxyCfTimeout} с"));
             }
 
+            if (a.TelegramProxyCfTls != b.TelegramProxyCfTls)
+            {
+                items.Add(new PendingChange(
+                    "tgproxy.cf_tls",
+                    CategoryTgProxy,
+                    "TLS для Cloudflare",
+                    TgWsProxy.DescribeCfTls(a.TelegramProxyCfTls),
+                    TgWsProxy.DescribeCfTls(b.TelegramProxyCfTls)));
+            }
+
             if (!Eq(a.TelegramProxyWorkerDomains, b.TelegramProxyWorkerDomains))
             {
                 items.Add(new PendingChange(
@@ -596,6 +606,7 @@ public static partial class PendingChangesDiff
             "tgproxy.direct" => b with { TelegramProxyDirect = a.TelegramProxyDirect },
             "tgproxy.direct_other" => b with { TelegramProxyDirectOther = a.TelegramProxyDirectOther },
             "tgproxy.cf_timeout" => b with { TelegramProxyCfTimeout = a.TelegramProxyCfTimeout },
+            "tgproxy.cf_tls" => b with { TelegramProxyCfTls = a.TelegramProxyCfTls },
             "tgproxy.workers" => b with { TelegramProxyWorkerDomains = a.TelegramProxyWorkerDomains },
             "logs.enabled" => b with { LogsEnabled = a.LogsEnabled },
             _ => b,
@@ -692,6 +703,7 @@ public static partial class PendingChangesDiff
             TelegramProxyDirect = tgAffectsEngines ? a.TelegramProxyDirect : b.TelegramProxyDirect,
             TelegramProxyDirectOther = tgAffectsEngines ? a.TelegramProxyDirectOther : b.TelegramProxyDirectOther,
             TelegramProxyCfTimeout = tgAffectsEngines ? a.TelegramProxyCfTimeout : b.TelegramProxyCfTimeout,
+            TelegramProxyCfTls = tgAffectsEngines ? a.TelegramProxyCfTls : b.TelegramProxyCfTls,
             TelegramProxyWorkerDomains = tgAffectsEngines ? a.TelegramProxyWorkerDomains : b.TelegramProxyWorkerDomains,
             LogsEnabled = a.LogsEnabled,
         };

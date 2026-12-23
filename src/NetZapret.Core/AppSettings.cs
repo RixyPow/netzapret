@@ -753,6 +753,13 @@ public sealed record AppSettings
     public int TelegramProxyCfTimeout { get; init; } = TgWsProxy.DefaultCfConnectTimeout;
 
     /// <summary>
+    /// Режим TLS для ступеней Cloudflare (<c>cfproxy</c> и <c>cfworker</c>) в прокси Telegram
+    /// (обсуждение №50, 23.12): стандартный TLS на порту 443, откат на HTTP (порт 80) при таймауте
+    /// (<c>--cf-http-fallback</c>) или сразу без TLS на порту 80 (<c>--cf-disable-tls</c>).
+    /// </summary>
+    public TgCfTlsMode TelegramProxyCfTls { get; init; } = TgCfTlsMode.Tls;
+
+    /// <summary>
     /// Свои воркеры Cloudflare для прокси Telegram — домены через запятую
     /// (<see cref="TgWsProxy.WorkerDomains"/>); пусто — только общий список.
     /// </summary>

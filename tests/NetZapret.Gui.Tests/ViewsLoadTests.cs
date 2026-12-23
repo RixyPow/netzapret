@@ -106,4 +106,17 @@ public sealed class ViewsLoadTests
     {
         Sta.Run(() => Assert.NotNull(new MainWindow()));
     }
+
+    [Fact]
+    public void TgProxyView_exposes_all_cf_tls_modes()
+    {
+        Sta.Run(() =>
+        {
+            var view = new TgProxyView();
+            var combo = Assert.IsType<ComboBox>(view.FindName("CfTlsChoice"));
+            var tags = combo.Items.OfType<ComboBoxItem>().Select(i => i.Tag as string).ToList();
+
+            Assert.Equal(["Tls", "HttpFallback", "NoTls"], tags);
+        });
+    }
 }

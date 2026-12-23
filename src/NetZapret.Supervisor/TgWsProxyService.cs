@@ -45,10 +45,15 @@ public sealed class TgWsProxyService : SupervisedService
 
         _routes = await Routes(cancellationToken);
 
+        var cfTlsNote = _routes.CfTls != TgCfTlsMode.Tls
+            ? $"; Cloudflare: {TgWsProxy.DescribeCfTls(_routes.CfTls)}"
+            : string.Empty;
+
         Note($"пути: прямой к DC2 и DC4 — {(_routes.DirectMain ? "да" : "нет")}"
             + (_routes.CfDomains is { Count: > 0 } first
                 ? $", домены Cloudflare первыми: {string.Join(", ", first)}"
-                : ", домены Cloudflare — общий список"));
+                : ", домены Cloudflare — общий список")
+            + cfTlsNote);
     }
 
     /// <summary>Имя службы — по нему её узнаёт EngineHealth как необязательную.</summary>
