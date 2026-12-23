@@ -230,10 +230,13 @@ public static class SiteFixer
         IProgress<string>? progress,
         CancellationToken cancellationToken,
         IProgress<SiteFixStep>? stepDone = null,
-        string? list = null)
+        string? list = null,
+        bool allowDns = true,
+        bool allowRelay = true)
     {
         var sw = Stopwatch.StartNew();
-        var result = await RunAsync(host, write: false, recipes, progress, cancellationToken, stepDone, list)
+        var result = await RunAsync(host, write: false, recipes, progress, cancellationToken, stepDone, list,
+                allowDns: allowDns, allowRelay: allowRelay)
             .ConfigureAwait(false);
         AppendLog("pick", result, sw.ElapsedMilliseconds);
         return result;
@@ -409,7 +412,9 @@ public static class SiteFixer
         CancellationToken cancellationToken,
         IProgress<SiteFixStep>? stepDone,
         string? list = null,
-        bool checkResources = false)
+        bool checkResources = false,
+        bool allowDns = true,
+        bool allowRelay = true)
     {
         var host = HostOf(input);
         var steps = new StepLog(stepDone);
@@ -533,11 +538,12 @@ public static class SiteFixer
 
         // Для синтетической пробы (probe.discord.media) DNS/пины в hosts бессмысленны:
         // реальные голосовые серверы выдаются под звонок, а у самой пробы нет DNS-записи.
+        // Для маршрутов по IP-списку (recipes == false) и явных запретов DNS и пин посредника тоже не применимы.
         var plan = RoutePlan.For(now, route, settings.NeedsDesync, settings.TunnelCarriesRoutes,
             cloudflare: !syntheticProbe && cloudflare,
             servicePin: !syntheticProbe && solution is not null,
-            relay: !syntheticProbe && settings.Mode != OperatingMode.ProxyStrict,
-            dns: !syntheticProbe && settings.Mode != OperatingMode.ProxyStrict);
+            relay: !syntheticProbe && allowRelay && recipes && settings.Mode != OperatingMode.ProxyStrict,
+            dns: !syntheticProbe && allowDns && recipes && settings.Mode != OperatingMode.ProxyStrict);
 
         // Сайт отвечает проверкой на робота, а скриптов своей зоны у неё нет
         // или они малы для заморозки: судить не по чему. Другие пути увидели бы ту же
@@ -658,7 +664,7 @@ public static class SiteFixer
                 {
                     progress?.Report($"Пробую {host} напрямую, без десинка…");
 
-                    var direct = await TryShieldedAsync(host, keep: write, cancellationToken, syntheticIp, syntheticProbe);
+                    var direct = await TryShieldedAsync(host, keep: write, state, settings, cancellationToken, syntheticIp, syntheticProbe, trialCtx);
                     steps.Add(direct.Step);
 
                     if (!direct.Step.Works)
@@ -670,10 +676,28 @@ public static class SiteFixer
                             Found: RoutingMode.Direct, DebugLines: DebugSnapshot());
                     }
 
-                    Save(host, RoutingMode.Direct);
+                    try
+                    {
+                        Save(host, RoutingMode.Direct);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or RuleConfigurationException)
+                    {
+                        // Если rules.user.yaml не записался — откатываем живой щит, чтобы не оставлять скрытое исключение.
+                        if (direct.Kept)
+                        {
+                            try { await ShieldNamesLiveAsync([StripWww(host)], addToShield: false, CancellationToken.None).ConfigureAwait(false); }
+                            catch (Exception) { }
+                        }
+
+                        var err = "rules.user.yaml не записался: " + ex.GetBaseException().Message;
+                        steps.Add(new("сохранение маршрута", false, err, RouteTry.Direct));
+                        return new(host, steps, null, false,
+                            $"{host} открывается напрямую, но сохранить правило не удалось: {err}",
+                            Found: RoutingMode.Direct, DebugLines: DebugSnapshot());
+                    }
 
                     var timing = direct.NeedsRestart
-                        ? "заработает после перезапуска движков (домен остался в списке дыр щита desync-keep)."
+                        ? "заработает после перезапуска движков (домен остался в списке дыр щита или файла щита ещё нет)."
                         : "действует уже сейчас, перезапуск не нужен.";
 
                     return new(host, steps, RoutingMode.Direct, direct.NeedsRestart,
@@ -812,10 +836,10 @@ public static class SiteFixer
                     if (!write)
                     {
                         return new(host, steps, null, false, opens + $" Прибить имён: {hosts.Count}.",
-                            Found: RoutingMode.Direct, Special: RouteSpecial.RelayPin, PinSource: relay.Name, PinHosts: hosts, DebugLines: DebugSnapshot());
+                            Found: RoutingMode.Direct, Special: RouteSpecial.RelayPin, PinSource: relay.Id, PinHosts: hosts, DebugLines: DebugSnapshot());
                     }
 
-                    if (SaveRelay(host, relay.Name, hosts) is { } failed)
+                    if (SaveRelay(host, relay.Id, hosts) is { } failed)
                     {
                         steps.Add(new("пин в hosts", false, failed, RouteTry.RelayPin));
                         break;
@@ -831,7 +855,7 @@ public static class SiteFixer
                     return new(host, steps, RoutingMode.Direct, needsRestart,
                         opens + $" Прибил {string.Join(", ", hosts.Keys)} к {relay.Address} в hosts и записал маршрут "
                         + $"«пин посредника» для {RuleValue(host)} — {timing}",
-                        Found: RoutingMode.Direct, Special: RouteSpecial.RelayPin, PinSource: relay.Name, PinHosts: hosts, DebugLines: DebugSnapshot());
+                        Found: RoutingMode.Direct, Special: RouteSpecial.RelayPin, PinSource: relay.Id, PinHosts: hosts, DebugLines: DebugSnapshot());
                 }
 
                 case RouteTry.Vpn:
@@ -930,6 +954,14 @@ public static class SiteFixer
 
         if (host is null)
             return new(null, steps, null, false, "Не понял адрес. Впишите имя сайта, например example.com.");
+
+        // Подбор рецептов по --hostlist работает только для доменных имён, не для голых IP.
+        if (System.Net.IPAddress.TryParse(host, out _))
+        {
+            return new(host, steps, null, false,
+                $"Подбор рецепта десинка работает только для доменных имён (SNI), а не для IP-адреса {host}.",
+                Advice: "Укажите домен сайта вместо IP или добавьте маршрут по адресу без рецепта.");
+        }
 
         var state = SupervisorState.Load(SupervisorState.DefaultPath);
 
@@ -1122,7 +1154,7 @@ public static class SiteFixer
         if (!aroundTunnel && route == RoutingMode.Desync && now.Kind is BlockKind.TlsDpi or BlockKind.Stall)
         {
             progress?.Report($"Пробую {host} напрямую, без десинка…");
-            var direct = await TryShieldedAsync(host, keep: false, cancellationToken, syntheticIp, syntheticProbe).ConfigureAwait(false);
+            var direct = await TryShieldedAsync(host, keep: false, state, settings, cancellationToken, syntheticIp, syntheticProbe, trialCtx).ConfigureAwait(false);
             steps.Add(direct.Step);
 
             if (direct.Step.Works)
@@ -1464,6 +1496,22 @@ public static class SiteFixer
                     Tls = report.Tls with { Detail = refinedDetail },
                 };
             }
+        }
+
+        // Нейросети, закрытые по стране (Gemini и др.), на прямом адресе без пина не считаются
+        // открывшимися даже при 200 OK на GET /, иначе подбор рецептов советует «Напрямую».
+        if (report.Kind == BlockKind.None && CountryClosed.Covers(host) && !HasEnabledHostsPin(host))
+        {
+            report = report with
+            {
+                Kind = BlockKind.GeoBlock,
+                PinFirst = true,
+                Data = report.Data with
+                {
+                    Detail = "закрыт для России по стране (по списку): страница может открыться, "
+                        + "а отказ придёт на запрос",
+                },
+            };
         }
 
         return report;
@@ -1824,9 +1872,12 @@ public static class SiteFixer
     private static async Task<(SiteFixStep Step, bool Kept, bool NeedsRestart)> TryShieldedAsync(
         string host,
         bool keep,
+        SupervisorState state,
+        AppSettings settings,
         CancellationToken cancellationToken,
         System.Net.IPAddress? targetIp = null,
-        bool syntheticProbe = false)
+        bool syntheticProbe = false,
+        TrialContext? trialCtx = null)
     {
         var excludePath = NetZapret.Zapret.WinwsCommandLine.DefaultExcludeListPath;
         var keepPath = NetZapret.Zapret.WinwsCommandLine.DefaultKeepListPath;
@@ -1836,7 +1887,38 @@ public static class SiteFixer
         try
         {
             if (!File.Exists(excludePath))
-                return (new SiteFixStep("напрямую", false, "не пробовал: файл щита desync-exclude.txt не найден", RouteTry.Direct), false, false);
+            {
+                // Если desync-exclude.txt ещё не создан (например, в «Десинке» без прямых/VPN-правил),
+                // пробуем проверить напрямую мимо winws2 через порты пробы — но только убедившись,
+                // что адрес не попадает под адресную SYN-секцию пресета (которую щит по имени не обходит).
+                bool canProbeAside = state.Services.Any(s => s.Name == "winws2" && s.KeepsProbesOut);
+                if (!canProbeAside)
+                    return (new SiteFixStep("напрямую", false, "не пробовал: файл щита desync-exclude.txt не найден", RouteTry.Direct), false, false);
+
+                TargetReport asideReport;
+                using (ProbePorts.Through(PhysicalNetwork.Interface()))
+                using (ProbePorts.Use())
+                {
+                    asideReport = targetIp is not null
+                        ? await BlockCheck.CheckAtAsync(host, targetIp, cancellationToken).ConfigureAwait(false)
+                        : await BlockCheck.CheckDirectOpensAsync(host, cancellationToken).ConfigureAwait(false);
+                }
+
+                if (syntheticProbe)
+                    asideReport = NormalizeSyntheticProbeReport(asideReport);
+
+                var asideAddr = targetIp?.ToString() ?? asideReport.Answered ?? asideReport.Addresses.FirstOrDefault();
+                bool blockedBySynSection = asideReport.Opens
+                    && asideAddr is not null
+                    && SectionAt(asideAddr, settings, trialCtx) is not null;
+
+                bool asideWorks = asideReport.Opens && !blockedBySynSection;
+                var detail = blockedBySynSection
+                    ? $"{Said(asideReport)} — но адрес забирает адресная секция пресета на SYN, правило «напрямую» не поможет"
+                    : $"{Said(asideReport)} (мимо десинка, файла щита ещё нет)";
+
+                return (new SiteFixStep("напрямую", asideWorks, detail, RouteTry.Direct), false, asideWorks);
+            }
 
             var originalExclude = await File.ReadAllTextAsync(excludePath, cancellationToken);
             bool hasKeepFile = File.Exists(keepPath);
@@ -1914,8 +1996,10 @@ public static class SiteFixer
 
             // Если в desync-keep.txt лежала более широкая родительская зона, finally вернул её обратно —
             // значит до перезапуска движков winws2 всё ещё применяет десинк к этому поддомену.
+            // Kept = true только если именно этот вызов добавил запись в desync-exclude.txt (excludeChanged),
+            // иначе откат при ошибке Save не должен удалять ранее существовавшее исключение.
             bool needsRestart = works && keep && strippedBroaderParentZone;
-            bool kept = works && keep && !strippedBroaderParentZone;
+            bool kept = works && keep && excludeChanged && !strippedBroaderParentZone;
             return (new SiteFixStep("напрямую", works, report is null ? "не проверилось" : Said(report), RouteTry.Direct), kept, needsRestart);
         }
         finally
@@ -2097,11 +2181,36 @@ public static class SiteFixer
     /// на пустом месте (27.10, после того как такой 403 стал своим вердиктом).
     /// </remarks>
     public static bool TunnelOpens(int code, BlockKind here) =>
-        code < 500 && code != 451 && !(code == 403 && here == BlockKind.Forbidden);
+        code < 500 && code != 451 && code != 429 && !(code == 403 && here == BlockKind.Forbidden);
+
+    /// <summary>
+    /// Подтверждает, что ответ 403 через зарубежный выход VPN — это именно проверка на робота
+    /// (Cloudflare / CloudFront / DDoS-Guard), а не жёсткий бан IP дата-центра.
+    /// </summary>
+    internal static bool Tunnel403IsChallenge(HttpResponseMessage response, string? body)
+    {
+        if (response.Headers.TryGetValues("cf-mitigated", out var cf)
+            && cf.Any(v => v.Contains("challenge", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        return BlockCheck.LooksLikeBotCheck(body);
+    }
+
+    private static bool IsSameSiteHost(string a, string b)
+    {
+        var left = StripWww(a.TrimEnd('.'));
+        var right = StripWww(b.TrimEnd('.'));
+        return left.Equals(right, StringComparison.OrdinalIgnoreCase)
+            || left.EndsWith("." + right, StringComparison.OrdinalIgnoreCase)
+            || right.EndsWith("." + left, StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>Запрос через вход проверки движка: он ведёт в туннель.</summary>
     /// <remarks>Ответ сайта — путь рабочий: соединение через туннель прошло (<see cref="TunnelOpens"/>),
-    /// а явный отказ по стране (451, редирект на region-refusal или 403 со словами о регионе) отсеивается.</remarks>
+    /// поток не замёрз на первых 36 КБ, а явный отказ по стране (451, редирект на region-refusal
+    /// или 403 со словами о регионе) и голый 403-бан дата-центра отсеиваются.</remarks>
     private static async Task<SiteFixStep> ThroughTunnelAsync(
         string host,
         BlockKind here,
@@ -2124,42 +2233,94 @@ public static class SiteFixer
 
             using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
 
-            // Без User-Agent защита сайта отказывает роботу откуда угодно, и 403
-            // через VPN читался как «тот же отказ, что и мимо туннеля». №59, замер
-            // 12.11 через туннель: game8.co (CloudFront) без заголовка — 403 2 из 2,
-            // с тем же, что у пробы проверки блокировок, — 200 2 из 2; мимо
-            // туннеля — 403 с любым (отказ России). Подбор не предлагал VPN.
-            // Путь берём из BlockCheck.DefaultProbePath (у CDN Steam корень / всегда 403).
-            using var request = new HttpRequestMessage(HttpMethod.Get, $"https://{host}{BlockCheck.DefaultProbePath(host)}");
-            request.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
-            request.Headers.TryAddWithoutValidation("Accept", "text/html");
-
-            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-
-            int code = (int)response.StatusCode;
-            bool works = TunnelOpens(code, here);
-
-            if (works)
+            static HttpRequestMessage MakeRequest(Uri uri)
             {
-                Uri? location = null;
-                if (response.Headers.Location is { } rawLoc)
-                {
-                    if (rawLoc.IsAbsoluteUri)
-                        location = rawLoc;
-                    else if (request.RequestUri is not null && Uri.TryCreate(request.RequestUri, rawLoc, out var resolved))
-                        location = resolved;
-                }
-
-                string? body = code == 403
-                    ? await ReadBodyPrefixAsync(response.Content, 32 * 1024, cancellationToken).ConfigureAwait(false)
-                    : null;
-
-                if (BlockCheck.DetectGeoRefusal(code, location, body) is { } geoRefusal)
-                    return new("через VPN", false, $"выход VPN тоже получает отказ по стране: {geoRefusal}", RouteTry.Vpn);
+                // Без User-Agent защита сайта отказывает роботу откуда угодно, и 403
+                // через VPN читался как «тот же отказ, что и мимо туннеля» (№59, game8.co).
+                var req = new HttpRequestMessage(HttpMethod.Get, uri);
+                req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+                req.Headers.TryAddWithoutValidation("Accept", "text/html");
+                return req;
             }
 
-            return new("через VPN", works,
-                !works && code == 403 ? "ответ 403 — тот же отказ, что и мимо туннеля" : $"ответ {code}", RouteTry.Vpn);
+            static Uri? ResolveLocation(HttpResponseMessage resp, Uri? baseUri)
+            {
+                if (resp.Headers.Location is not { } rawLoc)
+                    return null;
+                if (rawLoc.IsAbsoluteUri)
+                    return rawLoc;
+                return baseUri is not null && Uri.TryCreate(baseUri, rawLoc, out var resolved) ? resolved : null;
+            }
+
+            var currentUri = new Uri($"https://{host}{BlockCheck.DefaultProbePath(host)}");
+            HttpResponseMessage? response = null;
+
+            try
+            {
+                for (int hop = 0; hop < 2; hop++)
+                {
+                    using var request = MakeRequest(currentUri);
+                    response?.Dispose();
+                    response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+
+                    int code = (int)response.StatusCode;
+                    bool works = TunnelOpens(code, here);
+                    var location = ResolveLocation(response, request.RequestUri);
+
+                    if (!works)
+                    {
+                        var reason = code switch
+                        {
+                            403 => "ответ 403 — тот же отказ, что и мимо туннеля",
+                            429 => "ответ 429 — лимит запросов на выходе VPN",
+                            _ => $"ответ {code}",
+                        };
+                        return new("через VPN", false, reason, RouteTry.Vpn);
+                    }
+
+                    if (BlockCheck.DetectGeoRefusal(code, location, null) is { } earlyGeo)
+                        return new("через VPN", false, $"выход VPN тоже получает отказ по стране: {earlyGeo}", RouteTry.Vpn);
+
+                    // На 3xx делаем 1 шаг по своей зоне: часто редирект на /login или www. ведёт уже на 451/геоблок или заморозку.
+                    if (hop == 0
+                        && code is 301 or 302 or 303 or 307 or 308
+                        && location is not null
+                        && location.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                        && IsSameSiteHost(host, location.Host))
+                    {
+                        currentUri = location;
+                        continue;
+                    }
+
+                    // Для 200/206/403 вычитываем до 36 КБ со сторожем 3 с, чтобы поймать заморозку 24 КБ
+                    // на выходе VPN и отличить Cloudflare-капчу на 403 от бана дата-центра.
+                    if (code is not (204 or 304) && (code < 300 || code == 403))
+                    {
+                        var (body, bytes, stalled, readErr) = await ReadTunnelBodyAsync(response.Content, 36 * 1024, cancellationToken).ConfigureAwait(false);
+                        if (stalled)
+                            return new("через VPN", false, $"поток замер через VPN на {bytes} Б", RouteTry.Vpn);
+                        if (readErr is not null)
+                            return new("через VPN", false, $"обрыв потока через VPN ({readErr})", RouteTry.Vpn);
+
+                        if (code == 403)
+                        {
+                            if (BlockCheck.DetectGeoRefusal(code, location, body) is { } geoRefusal)
+                                return new("через VPN", false, $"выход VPN тоже получает отказ по стране: {geoRefusal}", RouteTry.Vpn);
+
+                            if (!Tunnel403IsChallenge(response, body))
+                                return new("через VPN", false, "ответ 403 — выход VPN заблокирован сайтом", RouteTry.Vpn);
+                        }
+                    }
+
+                    return new("через VPN", true, $"ответ {code}", RouteTry.Vpn);
+                }
+
+                return new("через VPN", false, "слишком много переадресаций через VPN", RouteTry.Vpn);
+            }
+            finally
+            {
+                response?.Dispose();
+            }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -2183,13 +2344,20 @@ public static class SiteFixer
             return new("через VPN", false, probe.Error ?? "нет ответа через туннель", RouteTry.Vpn);
 
         int code = probe.StatusCode;
-        bool works = syntheticProbe ? (code < 500 && code != 451) : TunnelOpens(code, here);
+        bool works = syntheticProbe ? (code < 500 && code != 451 && code != 429) : TunnelOpens(code, here);
 
         if (works && BlockCheck.DetectGeoRefusal(code, probe.Location, probe.BodyPrefix) is { } geoRefusal)
             return new("через VPN", false, $"выход VPN тоже получает отказ по стране: {geoRefusal}", RouteTry.Vpn);
 
-        return new("через VPN", works,
-            !works && code == 403 ? "ответ 403 — тот же отказ, что и мимо туннеля" : $"ответ {code}", RouteTry.Vpn);
+        if (works && code == 403 && !syntheticProbe && !probe.CfMitigated && !BlockCheck.LooksLikeBotCheck(probe.BodyPrefix))
+            return new("через VPN", false, "ответ 403 — выход VPN заблокирован сайтом", RouteTry.Vpn);
+
+        var reason = !works && code == 403
+            ? "ответ 403 — тот же отказ, что и мимо туннеля"
+            : !works && code == 429
+                ? "ответ 429 — лимит запросов на выходе VPN"
+                : $"ответ {code}";
+        return new("через VPN", works, reason, RouteTry.Vpn);
     }
 
     private sealed record TunnelIpProbe(
@@ -2200,7 +2368,8 @@ public static class SiteFixer
         Uri? Location,
         string? BodyPrefix,
         string? Error,
-        TimeSpan Elapsed);
+        TimeSpan Elapsed,
+        bool CfMitigated = false);
 
     /// <summary>
     /// Открывает соединение до <paramref name="targetIp"/> через служебный вход <c>health-in</c>
@@ -2263,6 +2432,7 @@ public static class SiteFixer
             int statusCode = 0;
             Uri? location = null;
             long? contentLength = null;
+            bool cfMitigated = false;
 
             while (acc.Length < maxRead)
             {
@@ -2329,6 +2499,11 @@ public static class SiteFixer
                             {
                                 contentLength = cl;
                             }
+                            else if (k.Equals("cf-mitigated", StringComparison.OrdinalIgnoreCase)
+                                     && v.Contains("challenge", StringComparison.OrdinalIgnoreCase))
+                            {
+                                cfMitigated = true;
+                            }
                         }
 
                         if (statusCode is 204 or 304 or (>= 300 and < 400))
@@ -2346,7 +2521,7 @@ public static class SiteFixer
             string? bodyPrefix = acc.Length > headerEnd
                 ? Encoding.UTF8.GetString(acc.GetBuffer(), headerEnd, (int)acc.Length - headerEnd)
                 : null;
-            return new TunnelIpProbe(true, true, statusCode, (int)acc.Length, location, bodyPrefix, null, sw.Elapsed);
+            return new TunnelIpProbe(true, true, statusCode, (int)acc.Length, location, bodyPrefix, null, sw.Elapsed, cfMitigated);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -2358,29 +2533,41 @@ public static class SiteFixer
         }
     }
 
-    private static async Task<string?> ReadBodyPrefixAsync(HttpContent content, int maxBytes, CancellationToken cancellationToken)
+    private static async Task<(string? Body, int Bytes, bool Stalled, string? Error)> ReadTunnelBodyAsync(
+        HttpContent content,
+        int maxBytes,
+        CancellationToken cancellationToken)
     {
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        cts.CancelAfter(TimeSpan.FromSeconds(3));
+        var buffer = new byte[maxBytes];
+        int total = 0;
+
         try
         {
-            await using var stream = await content.ReadAsStreamAsync(cts.Token).ConfigureAwait(false);
-            var buffer = new byte[maxBytes];
-            int total = 0;
-
+            await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
             while (total < maxBytes)
             {
-                int read = await stream.ReadAsync(buffer.AsMemory(total, maxBytes - total), cts.Token).ConfigureAwait(false);
+                using var readCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                readCts.CancelAfter(TimeSpan.FromSeconds(3));
+                int read;
+                try
+                {
+                    read = await stream.ReadAsync(buffer.AsMemory(total, maxBytes - total), readCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    return (total == 0 ? null : Encoding.UTF8.GetString(buffer, 0, total), total, Stalled: true, Error: null);
+                }
+
                 if (read == 0)
                     break;
                 total += read;
             }
 
-            return total == 0 ? null : System.Text.Encoding.UTF8.GetString(buffer, 0, total);
+            return (total == 0 ? null : Encoding.UTF8.GetString(buffer, 0, total), total, Stalled: false, Error: null);
         }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return null;
+            return (total == 0 ? null : Encoding.UTF8.GetString(buffer, 0, total), total, Stalled: false, Error: ex.GetBaseException().Message);
         }
     }
 
@@ -2964,7 +3151,9 @@ public static class SiteFixer
 
             progress?.Report($"Пробую {name} на адресе самого сервиса {address}…");
 
-            var report = await BlockCheck.CheckAtAsync(name, ip, cancellationToken);
+            TargetReport report;
+            using (ProbePorts.Through(PhysicalNetwork.Interface()))
+                report = await BlockCheck.CheckAtAsync(name, ip, cancellationToken);
             bool works = report.Opens;
 
             steps.Add(new($"пин сервиса {address}", works, Said(report), RouteTry.ServicePin));
@@ -3160,14 +3349,25 @@ public static class SiteFixer
                 && ((e.Match == MatchKind.HostList && e.Matches(list)) || DomainRuleCoversHost(e, host, bare)))
             .ToList();
 
+        var removedOldRelays = new List<UserRuleEntry>();
         foreach (var oldRelay in oldRelays)
         {
             try
             {
-                RoutePins.Remove(oldRelay);
+                if (RoutePins.Remove(oldRelay).Count > 0)
+                    removedOldRelays.Add(oldRelay);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+            }
+        }
+
+        void RestoreOldRelays()
+        {
+            foreach (var oldRelay in removedOldRelays)
+            {
+                try { RoutePins.Apply(oldRelay, haveIpV6: false); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             }
         }
 
@@ -3177,14 +3377,19 @@ public static class SiteFixer
             var result = RoutePins.Apply(entry, haveIpV6);
 
             if (result?.Reverted is { } reverted)
+            {
+                RestoreOldRelays();
                 return ("hosts откатили сразу после записи: " + reverted, false);
+            }
         }
         catch (UnauthorizedAccessException)
         {
+            RestoreOldRelays();
             return ("hosts не записался: нужны права администратора", false);
         }
         catch (IOException ex)
         {
+            RestoreOldRelays();
             return ("hosts не записался: " + ex.Message, false);
         }
 
@@ -3202,6 +3407,8 @@ public static class SiteFixer
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or RuleConfigurationException)
         {
             try { RoutePins.Remove(entry); } catch (Exception) { }
+            RestoreOldRelays();
+            HostsEditor.FlushDns();
             return ("rules.user.yaml не записался: " + ex.GetBaseException().Message, false);
         }
     }
@@ -3215,7 +3422,7 @@ public static class SiteFixer
     /// сайт ответил сам, а браузер её пройдёт (у Claude через Zapret DNS так и есть).
     /// Не больше шести адресов — посредников восемь, и подбор не должен бить их залпом.
     /// </remarks>
-    private static async Task<(string Name, string Address, string Detail)?> TryRelayAsync(
+    private static async Task<(string Id, string Name, string Address, string Detail)?> TryRelayAsync(
         string host,
         StepLog steps,
         IProgress<string>? progress,
@@ -3238,7 +3445,9 @@ public static class SiteFixer
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var name = RoutePins.Relay(candidate.Via)?.Name ?? candidate.Label;
+            var relayObj = RoutePins.Relay(candidate.Via);
+            var id = relayObj?.Key ?? candidate.Via ?? candidate.Label;
+            var name = relayObj?.Name ?? candidate.Label;
             progress?.Report($"Пробую {host} через посредника {name} ({candidate.Address}) мимо десинка…");
 
             var probe = await PinPicker.ProbeAsync(candidate, host, cancellationToken);
@@ -3247,7 +3456,7 @@ public static class SiteFixer
             steps.Add(new($"посредник {name} {candidate.Address}", works, probe.Detail, RouteTry.RelayPin));
 
             if (works)
-                return (name, candidate.Address, probe.Detail);
+                return (id, name, candidate.Address, probe.Detail);
         }
 
         return null;
@@ -3338,6 +3547,7 @@ public static class SiteFixer
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or RuleConfigurationException)
         {
             try { RoutePins.Remove(entry); } catch (Exception) { }
+            HostsEditor.FlushDns();
             return "rules.user.yaml не записался: " + ex.GetBaseException().Message;
         }
     }
@@ -3359,6 +3569,7 @@ public static class SiteFixer
         IProgress<string>? progress,
         CancellationToken cancellationToken)
     {
+        using var adapter = ProbePorts.Through(PhysicalNetwork.Interface());
         foreach (var spare in CloudflareNet.Spares.Where(a => !knownAddresses.Contains(a)))
         {
             cancellationToken.ThrowIfCancellationRequested();

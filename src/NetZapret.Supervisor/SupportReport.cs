@@ -84,17 +84,8 @@ public static class SupportReport
         // в отчёте?»). Адреса в них нет — история его не хранит.
         var speed = SpeedHistory.Load(At(root, SpeedHistory.DefaultPath));
 
-        var hidden = (secrets ?? [])
-            .Append(settings.SubscriptionUrl)
-            .Append(settings.TelegramProxySecret)
-            .Concat(book)
-            .Concat(bookKeys)
-            .Where(s => !string.IsNullOrWhiteSpace(s))
-            .Select(s => s!.Trim())
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
-
         var singBoxJson = Read(singBoxConfigPath);
+        var hidden = BuildKnownSecrets(settings, book, bookKeys, singBoxJson, secrets);
         var summaryPrefix = Summary(version, settings, state, tgState, book.Count, blockcheck, speed, when)
             + SingBoxSummary(singBoxConfigPath, settingsPath, singBoxJson)
             + WinwsOptimizerSummary(At(root, NetZapret.Zapret.WinwsOptimizer.DefaultReportPath));
@@ -348,7 +339,7 @@ public static class SupportReport
         // пользователь уже перезагрузил ПК и движки сейчас здоровы, сбои из прошлых
         // запусков и обновлений сразу видны в summary.txt и подробно — в errors.txt.
         var errorLogs = parts.Where(p => IsErrorScanLog(p.Name));
-        var errorFindings = EngineErrors.ScanReport(state, tgState, errorLogs, when);
+        var errorFindings = EngineErrors.ScanReport(state, tgState, errorLogs, when, hidden);
         var errorSummary = EngineErrors.FormatSummaryBlock(errorFindings);
 
         if (errorSummary.Length > 0)
@@ -1720,7 +1711,12 @@ public static class SupportReport
 
         var result = joined.ToString().TrimEnd() + Environment.NewLine;
         if (result.Length > maxChars)
-            result = result[^maxChars..];
+        {
+            // Обрезаем по границе строки, чтобы не разрезать путь %USERPROFILE% пополам.
+            int cut = result.Length - maxChars;
+            int nl = result.IndexOf('\n', cut);
+            result = nl >= 0 && nl + 1 < result.Length ? result[(nl + 1)..] : result[cut..];
+        }
 
         return result;
 
@@ -1797,21 +1793,98 @@ public static class SupportReport
     /// прочих ссылок оставило бы от них имя панели, а это лишнее. Путь профиля
     /// Windows заменяется, потому что в нём имя учётной записи человека.
     /// </remarks>
-    /// <summary>Собирает известные секреты установки (ссылки подписок, ключи и секрет прокси Telegram) для вычистки.</summary>
+    /// <summary>Собирает известные секреты установки (ссылки подписок, ключи, Clash/health-in пароли, личные пути DoH и секрет прокси Telegram) для вычистки.</summary>
     public static IReadOnlyList<string> CollectKnownSecrets(string? root = null, IEnumerable<string?>? extra = null)
     {
         var settings = AppSettings.Load(At(root, AppSettings.DefaultPath));
         var (book, bookKeys) = BookSecrets(At(root, Path.Combine("config", "subscriptions.json")));
+        var singBoxJson = Read(At(root, EngineKeys.DefaultConfigPath));
 
-        return (extra ?? [])
-            .Append(settings.SubscriptionUrl)
-            .Append(settings.TelegramProxySecret)
-            .Concat(book)
-            .Concat(bookKeys)
-            .Where(s => !string.IsNullOrWhiteSpace(s))
-            .Select(s => s!.Trim())
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
+        return BuildKnownSecrets(settings, book, bookKeys, singBoxJson, extra);
+    }
+
+    private static List<string> BuildKnownSecrets(
+        AppSettings settings,
+        IEnumerable<string> bookUrls,
+        IEnumerable<string> bookKeys,
+        string? singBoxJson,
+        IEnumerable<string?>? extra)
+    {
+        var raw = new List<string>();
+        void Add(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return;
+            var trimmed = value.Trim();
+            raw.Add(trimmed);
+            // В JSON-логах и экранированных полях URL/секреты могут идти через \uXXXX (+, &, =).
+            var jsonEncoded = JsonEncodedText.Encode(trimmed).ToString();
+            if (!string.Equals(jsonEncoded, trimmed, StringComparison.Ordinal))
+                raw.Add(jsonEncoded);
+        }
+
+        void AddUrl(string? url)
+        {
+            if (string.IsNullOrWhiteSpace(url))
+                return;
+            var trimmed = url.Trim();
+            Add(trimmed);
+            // Обёртки вроде happ://add/https://... — прячем и развёрнутую ссылку подписки.
+            if (Uri.TryCreate(trimmed, UriKind.Absolute, out var parsedUri))
+            {
+                var unwrapped = Subscriptions.SubscriptionClient.Unwrap(parsedUri).OriginalString;
+                if (!string.Equals(unwrapped, trimmed, StringComparison.Ordinal))
+                    Add(unwrapped);
+            }
+        }
+
+        if (extra is not null)
+        {
+            foreach (var item in extra)
+                AddUrl(item);
+        }
+
+        AddUrl(settings.SubscriptionUrl);
+        Add(settings.TelegramProxySecret);
+
+        foreach (var url in bookUrls)
+            AddUrl(url);
+        foreach (var key in bookKeys)
+            Add(key);
+
+        foreach (var profile in settings.DnsProfiles)
+        {
+            var path = profile.Path?.Trim();
+            if (!string.IsNullOrEmpty(path)
+                && path.Length >= 6
+                && !string.Equals(path, "/dns-query", StringComparison.OrdinalIgnoreCase))
+            {
+                Add(path);
+            }
+        }
+
+        if (!string.IsNullOrEmpty(singBoxJson) && EngineKeys.Parse(singBoxJson) is { } engineKeys)
+        {
+            Add(engineKeys.ClashSecret);
+            Add(engineKeys.Password);
+        }
+
+        return raw.Distinct(StringComparer.Ordinal).ToList();
+    }
+
+    private static string PercentEncodeProfile(string profile, char separator)
+    {
+        var parts = profile.Replace('\\', '/').Split('/');
+        for (int i = 0; i < parts.Length; i++)
+        {
+            // Букву диска (C:) не кодируем: в file:///C:/Users/... двоеточие остаётся как есть.
+            if (i == 0 && parts[i].Length == 2 && parts[i][1] == ':')
+                continue;
+            if (parts[i].Length > 0)
+                parts[i] = Uri.EscapeDataString(parts[i]);
+        }
+
+        return string.Join(separator, parts);
     }
 
     public static string Redact(string text, IReadOnlyList<string> secrets)
@@ -1835,6 +1908,14 @@ public static class SupportReport
             // (старые desync-own.json и др. JSON-файлы в отчёте): чистим и такую запись.
             result = result.Replace(JsonEncodedText.Encode(profile).ToString(), "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
             result = result.Replace(JsonEncodedText.Encode(profile.Replace('\\', '/')).ToString(), "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+
+            // В URI/file://-строках пробелы и кириллица в имени пользователя Windows кодируются через %XX.
+            var pctForward = PercentEncodeProfile(profile, '/');
+            var pctBack = PercentEncodeProfile(profile, '\\');
+            if (!string.Equals(pctForward, profile.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase))
+                result = result.Replace(pctForward, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+            if (!string.Equals(pctBack, profile, StringComparison.OrdinalIgnoreCase))
+                result = result.Replace(pctBack, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
 
             // В JSON-файлах (desync-own.json и др.) обратные слэши удвоены: C:\\Users\\имя
             // (отчёт NZ-14CDF2, 12.12). Заменяем до одинарных слэшей.

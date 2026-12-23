@@ -210,14 +210,17 @@ public static class AdapterDns
             return [];
         }
 
-        var provider = DnsSurvey.ByAddress(settings.DnsServer);
+        var dnsServer = settings.EffectiveDnsMode == DnsMode.Split
+            ? settings.EffectiveDirectDnsServer
+            : settings.DnsServer;
+        var provider = DnsSurvey.ByAddress(dnsServer);
         var addresses = provider?.Udp
             .Where(a => IPAddress.TryParse(a, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork)
             .ToList() ?? [];
 
         if (addresses.Count == 0)
         {
-            refusal = $"У «{provider?.Name ?? settings.DnsServer}» нет обычного DNS, только DoH — в адаптер его не вписать.";
+            refusal = $"У «{provider?.Name ?? dnsServer}» нет обычного DNS, только DoH — в адаптер его не вписать.";
             return [];
         }
 
@@ -231,7 +234,10 @@ public static class AdapterDns
         if (settings.UseRouterDns || settings.DnsCryptActive is not null || settings.ModDnsActive is not null)
             return [];
 
-        var provider = DnsSurvey.ByAddress(settings.DnsServer);
+        var dnsServer = settings.EffectiveDnsMode == DnsMode.Split
+            ? settings.EffectiveDirectDnsServer
+            : settings.DnsServer;
+        var provider = DnsSurvey.ByAddress(dnsServer);
         if (provider is null)
             return [];
 
@@ -389,7 +395,8 @@ public static class AdapterDns
     {
         try
         {
-            var start = new ProcessStartInfo("netsh")
+            var netsh = Path.Combine(Environment.SystemDirectory, "netsh.exe");
+            var start = new ProcessStartInfo(File.Exists(netsh) ? netsh : "netsh")
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,

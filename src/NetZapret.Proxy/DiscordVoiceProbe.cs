@@ -165,18 +165,18 @@ public static class DiscordVoiceProbe
 
         var controlTasks = controlIp is null
             ? Array.Empty<Task<VoiceControlResult>>()
-            : ControlPorts.Select(p => ProbeTlsPortAsync(controlIp, p, ControlSni, "*.discord.media", token)).ToArray();
+            : ControlPorts.Select(p => ProbeTlsPortAsync(controlIp, p, ControlSni, "*.discord.media", token, cancellationToken)).ToArray();
 
         Task<VoiceControlResult>? gatewayTask = gatewayIp is not null
-            ? ProbeTlsPortAsync(gatewayIp, 443, GatewayHost, GatewayHost, token)
+            ? ProbeTlsPortAsync(gatewayIp, 443, GatewayHost, GatewayHost, token, cancellationToken)
             : null;
 
         Task<VoiceControlResult>? updatesTask = updatesIp is not null
-            ? ProbeTlsPortAsync(updatesIp, 443, UpdatesHost, UpdatesHost, token)
+            ? ProbeTlsPortAsync(updatesIp, 443, UpdatesHost, UpdatesHost, token, cancellationToken)
             : null;
 
         Task<VoiceUdpResult>? udpTask = udpTarget is not null && udpPort is > 0 and <= 65535
-            ? ProbeUdpAsync(udpTarget, udpPort, token)
+            ? ProbeUdpAsync(udpTarget, udpPort, token, cancellationToken)
             : null;
 
         var controlResults = controlTasks.Length > 0
@@ -228,8 +228,10 @@ public static class DiscordVoiceProbe
     internal static async Task<VoiceUdpResult> ProbeUdpAsync(
         IPAddress target,
         int port,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CancellationToken? outer = null)
     {
+        var userCancel = outer ?? cancellationToken;
         var label = $"{target}:{port}";
         using var step = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         step.CancelAfter(StepTimeout);
@@ -261,25 +263,27 @@ public static class DiscordVoiceProbe
             // ICMP Port Unreachable означает, что UDP-пакет дошёл до узла, но старый динамический порт уже закрыт.
             return new VoiceUdpResult(label, Responded: false, RouteReachable: true, ms, $"порт закрыт сервером (маршрут UDP жив, {ms} мс)");
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (!userCancel.IsCancellationRequested)
         {
             sw.Stop();
             return new VoiceUdpResult(label, Responded: false, RouteReachable: false, (int)sw.ElapsedMilliseconds, "тишина (таймаут 2,5 с — UDP не доходит или порт молчит)");
         }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (!userCancel.IsCancellationRequested)
         {
             sw.Stop();
             return new VoiceUdpResult(label, Responded: false, RouteReachable: false, (int)sw.ElapsedMilliseconds, "ошибка: " + ex.GetBaseException().Message);
         }
     }
 
-    private static async Task<VoiceControlResult> ProbeTlsPortAsync(
+    internal static async Task<VoiceControlResult> ProbeTlsPortAsync(
         IPAddress target,
         int port,
         string sni,
         string labelForTimeout,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CancellationToken? outer = null)
     {
+        var userCancel = outer ?? cancellationToken;
         using var step = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         step.CancelAfter(StepTimeout);
 
@@ -315,7 +319,7 @@ public static class DiscordVoiceProbe
 
             return new VoiceControlResult(port, TcpOk: true, TlsOk: true, proto, totalMs, $"TCP ок ({tcpMs} мс), {proto} ок ({totalMs} мс)");
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (!userCancel.IsCancellationRequested)
         {
             sw.Stop();
             var detail = tcpOk
@@ -323,7 +327,7 @@ public static class DiscordVoiceProbe
                 : "TCP таймаут (адрес или порт закрыт)";
             return new VoiceControlResult(port, tcpOk, TlsOk: false, null, (int)sw.ElapsedMilliseconds, detail);
         }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (!userCancel.IsCancellationRequested)
         {
             sw.Stop();
             var msg = ex.GetBaseException().Message.Trim();

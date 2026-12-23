@@ -148,7 +148,11 @@ internal static partial class PageAssets
             return null;
         }
 
-        return uri.PathAndQuery == "/" ? null : uri.PathAndQuery;
+        var pathAndQuery = uri.GetComponents(UriComponents.PathAndQuery, UriFormat.UriEscaped);
+        if (string.IsNullOrEmpty(pathAndQuery) || pathAndQuery == "/" || pathAndQuery.IndexOfAny(['\r', '\n']) >= 0)
+            return null;
+
+        return pathAndQuery;
     }
 
     /// <summary>
@@ -193,20 +197,26 @@ internal static partial class PageAssets
             int lineEnd = IndexOfCrlf(body, pos);
 
             if (lineEnd < 0)
-                return null;
+                return output.Length > 0 ? output.ToArray() : null;
 
             var line = Encoding.ASCII.GetString(body, pos, lineEnd - pos);
             var sizeText = line.Split(';')[0].Trim();
 
-            if (!int.TryParse(sizeText, System.Globalization.NumberStyles.HexNumber, null, out var size) || size < 0)
-                return null;
+            // Отсекаем заведомо битые размеры чанков (> 16 МБ) и отрицательные значения,
+            // чтобы повреждённый поток не выдавал мусор вместо отказа разбора.
+            if (!int.TryParse(sizeText, System.Globalization.NumberStyles.HexNumber, null, out var size)
+                || size < 0
+                || size > 16 * 1024 * 1024)
+            {
+                return output.Length > 0 ? output.ToArray() : null;
+            }
 
             pos = lineEnd + 2;
 
             if (size == 0)
                 break;
 
-            if (pos + size > body.Length)
+            if (size > body.Length - pos)
             {
                 // Последний кусок не дошёл целиком — берём, что есть: ссылки
                 // стоят в начале, а дальше читать уже некому.
@@ -265,7 +275,7 @@ internal static partial class PageAssets
         {
             using (decoder)
             {
-                return ReadUpTo(decoder, DecodedLimit);
+                return ReadUpTo(decoder, DecodedLimit, allowTruncated: true);
             }
         }
         catch (InvalidDataException) when (encoding == "deflate")
@@ -273,23 +283,31 @@ internal static partial class PageAssets
             using var again = new MemoryStream(raw);
             using var bare = new DeflateStream(again, CompressionMode.Decompress);
 
-            return ReadUpTo(bare, DecodedLimit);
+            return ReadUpTo(bare, DecodedLimit, allowTruncated: true);
         }
     }
 
-    private static byte[] ReadUpTo(Stream stream, int limit)
+    private static byte[] ReadUpTo(Stream stream, int limit, bool allowTruncated = false)
     {
         var output = new MemoryStream();
         var buffer = new byte[16 * 1024];
 
-        while (output.Length < limit)
+        try
         {
-            int read = stream.Read(buffer, 0, (int)Math.Min(buffer.Length, limit - output.Length));
+            while (output.Length < limit)
+            {
+                int read = stream.Read(buffer, 0, (int)Math.Min(buffer.Length, limit - output.Length));
 
-            if (read <= 0)
-                break;
+                if (read <= 0)
+                    break;
 
-            output.Write(buffer, 0, read);
+                output.Write(buffer, 0, read);
+            }
+        }
+        catch (Exception ex) when (allowTruncated && output.Length > 0 && ex is InvalidDataException or EndOfStreamException)
+        {
+            // Тело могло быть обрезано по KeptCap (64 КБ) или на сетевом разрыве:
+            // уже распакованный префикс HTML содержит ссылки и текст отказа.
         }
 
         return output.ToArray();

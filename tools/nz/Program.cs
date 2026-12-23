@@ -778,7 +778,7 @@ async Task<int> YoutubeTune(List<string> options)
     if (options.Contains("--streams")) symptoms |= YoutubeSymptoms.StreamsFreeze;
 
     var settings = AppSettings.Load(AppSettings.DefaultPath);
-    var progress = new Progress<string>(msg => Console.WriteLine("  " + msg));
+    var progress = new SyncProgress(msg => Console.WriteLine("  " + msg));
     Console.WriteLine("замер YouTube (страница, превью, кэш и 10 узлов видео), ~20 с…");
 
     var (before, decision, why) = await VideoNodesRun.TuneAsync(settings, symptoms, progress, CancellationToken.None, "nz");
@@ -869,6 +869,36 @@ async Task<int> YoutubeTune(List<string> options)
         return 0;
     }
 
+    void RollbackYoutube(string who)
+    {
+        if (appliedPins.Count > 0)
+        {
+            var pinErr = VideoNodesRun.RollbackServicePin(appliedPins, haveIpV6);
+            if (pinErr is not null)
+                Console.WriteLine("предупреждение: пин сервиса не снялся — " + pinErr);
+        }
+
+        if (appliedCleanup.Any)
+        {
+            var cleanErr = TuneCleanup.RollbackForeignHostsAndRules(appliedCleanup);
+            if (cleanErr is not null)
+                Console.WriteLine("предупреждение: часть помех не вернулась — " + cleanErr);
+        }
+
+        VideoNodesRun.Save(
+            previous,
+            who: who,
+            restoreFakeSwaps: appliedCleanup.RemovedFakeSwaps);
+        if (appliedPins.Count > 0 || appliedCleanup.Any)
+        {
+            YoutubeTuneLog.RolledBack(
+                previous,
+                who,
+                appliedPins.FirstOrDefault()?.SolutionId,
+                appliedCleanup.Any ? appliedCleanup.Describe() : null);
+        }
+    }
+
     Console.WriteLine("записано; перезапускаю движки…");
 
     if (await Engines(EngineVerb.Restart, []) != 0)
@@ -876,8 +906,10 @@ async Task<int> YoutubeTune(List<string> options)
 
     if (!await VideoNodesRun.WaitDesyncAsync(TimeSpan.FromSeconds(40), CancellationToken.None))
     {
-        YoutubeTuneLog.Failed("десинк не поднялся за 40 с после перезапуска — перезамер не делался", "nz");
-        Console.WriteLine("десинк не поднялся за 40 с — перемерить нечем; настройка записана");
+        YoutubeTuneLog.Failed("десинк не поднялся за 40 с после перезапуска — откатываю настройку", "nz");
+        RollbackYoutube("nz, откат — десинк не поднялся");
+        Console.WriteLine("десинк не поднялся за 40 с — возвращаю прежнее и перезапускаю движки…");
+        await Engines(EngineVerb.Restart, []);
         return 1;
     }
 
@@ -897,28 +929,7 @@ async Task<int> YoutubeTune(List<string> options)
         return 0;
     }
 
-    if (appliedPins.Count > 0)
-        VideoNodesRun.RollbackServicePin(appliedPins, haveIpV6);
-
-    if (appliedCleanup.Any)
-    {
-        var cleanErr = TuneCleanup.RollbackForeignHostsAndRules(appliedCleanup);
-        if (cleanErr is not null)
-            Console.WriteLine("предупреждение: часть помех не вернулась — " + cleanErr);
-    }
-
-    VideoNodesRun.Save(
-        previous,
-        who: "nz, откат после перезамера",
-        restoreFakeSwaps: appliedCleanup.RemovedFakeSwaps);
-    if (appliedPins.Count > 0 || appliedCleanup.Any)
-    {
-        YoutubeTuneLog.RolledBack(
-            previous,
-            "nz, откат после перезамера",
-            appliedPins.FirstOrDefault()?.SolutionId,
-            appliedCleanup.Any ? appliedCleanup.Describe() : null);
-    }
+    RollbackYoutube("nz, откат после перезамера");
     Console.WriteLine("стало хуже — возвращаю прежнее и перезапускаю движки…");
     await Engines(EngineVerb.Restart, []);
     return 1;
@@ -948,6 +959,14 @@ async Task<int> DiscordTuneCmd(List<string> options)
 {
     if (options.Contains("off"))
     {
+        var cur = AppSettings.Load(AppSettings.DefaultPath);
+        if (cur.Discord?.AppliedServicePins is { Count: > 0 } storedPins)
+        {
+            var pinErr = DiscordTuneRun.RollbackStoredServicePins(storedPins);
+            if (pinErr is not null)
+                Console.WriteLine("предупреждение: часть пинов сервиса не снялась: " + pinErr);
+        }
+
         DiscordTuneRun.Save(null, who: "nz discord tune off");
         Console.WriteLine("автонастройка Discord снята — пресет как есть; перезапускаю движки…");
         return await Engines(EngineVerb.Restart, []);
@@ -961,7 +980,7 @@ async Task<int> DiscordTuneCmd(List<string> options)
     if (options.Contains("--unstable")) symptoms |= DiscordSymptoms.VoiceUnstable;
 
     var settings = AppSettings.Load(AppSettings.DefaultPath);
-    var progress = new Progress<string>(msg => Console.WriteLine(msg));
+    var progress = new SyncProgress(msg => Console.WriteLine(msg));
     var (before, decision, why) = await DiscordTuneRun.TuneAsync(settings, symptoms, progress, CancellationToken.None, "nz");
 
     if (before is not null)
@@ -1067,14 +1086,47 @@ async Task<int> DiscordTuneCmd(List<string> options)
         return 0;
     }
 
+    void RollbackDiscord(string who)
+    {
+        if (appliedPins.Count > 0)
+        {
+            var pinErr = DiscordTuneRun.RollbackServicePins(appliedPins, haveIpV6);
+            if (pinErr is not null)
+                Console.WriteLine("предупреждение: часть пинов сервиса не снялась — " + pinErr);
+        }
+
+        if (appliedCleanup.Any)
+        {
+            var cleanErr = TuneCleanup.RollbackForeignHostsAndRules(appliedCleanup);
+            if (cleanErr is not null)
+                Console.WriteLine("предупреждение: часть помех не вернулась — " + cleanErr);
+        }
+
+        DiscordTuneRun.Save(
+            previous,
+            newCapture is not null ? previousCapture : null,
+            who: who,
+            restoreFakeSwaps: appliedCleanup.RemovedFakeSwaps);
+        if (appliedPins.Count > 0 || appliedCleanup.Any)
+        {
+            DiscordTuneLog.RolledBack(
+                previous,
+                who,
+                appliedPins.Select(p => p.SolutionId).ToList(),
+                appliedCleanup.Any ? appliedCleanup.Describe() : null);
+        }
+    }
+
     Console.WriteLine("записано; перезапускаю движки…");
     if (await Engines(EngineVerb.Restart, []) != 0)
         return 1;
 
     if (!await VideoNodesRun.WaitDesyncAsync(TimeSpan.FromSeconds(40), CancellationToken.None))
     {
-        DiscordTuneLog.Failed("десинк не поднялся за 40 с после перезапуска — перезамер не делался", "nz");
-        Console.WriteLine("десинк не поднялся за 40 с — перемерить нечем; настройка записана");
+        DiscordTuneLog.Failed("десинк не поднялся за 40 с после перезапуска — откатываю настройку", "nz");
+        RollbackDiscord("nz, откат — десинк не поднялся");
+        Console.WriteLine("десинк не поднялся за 40 с — возвращаю прежнее и перезапускаю движки…");
+        await Engines(EngineVerb.Restart, []);
         return 1;
     }
 
@@ -1093,33 +1145,7 @@ async Task<int> DiscordTuneCmd(List<string> options)
         return 0;
     }
 
-    if (appliedPins.Count > 0)
-    {
-        var pinErr = DiscordTuneRun.RollbackServicePins(appliedPins, haveIpV6);
-        if (pinErr is not null)
-            Console.WriteLine("предупреждение: часть пинов сервиса не снялась — " + pinErr);
-    }
-
-    if (appliedCleanup.Any)
-    {
-        var cleanErr = TuneCleanup.RollbackForeignHostsAndRules(appliedCleanup);
-        if (cleanErr is not null)
-            Console.WriteLine("предупреждение: часть помех не вернулась — " + cleanErr);
-    }
-
-    DiscordTuneRun.Save(
-        previous,
-        newCapture is not null ? previousCapture : null,
-        who: "nz, откат после перезамера",
-        restoreFakeSwaps: appliedCleanup.RemovedFakeSwaps);
-    if (appliedPins.Count > 0 || appliedCleanup.Any)
-    {
-        DiscordTuneLog.RolledBack(
-            previous,
-            "nz, откат после перезамера",
-            appliedPins.Select(p => p.SolutionId).ToList(),
-            appliedCleanup.Any ? appliedCleanup.Describe() : null);
-    }
+    RollbackDiscord("nz, откат после перезамера");
     Console.WriteLine("стало хуже — возвращаю прежнее и перезапускаю движки…");
     await Engines(EngineVerb.Restart, []);
     return 1;

@@ -95,8 +95,11 @@ public static class DnsRouteProbe
     private static readonly TimeSpan QueryTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan TunnelQueryTimeout = TimeSpan.FromSeconds(4);
 
-    /// <summary>Максимум уникальных новых IP на одну волну, чтобы не затягивать подбор.</summary>
-    private const int MaxIpChecksPerWave = 4;
+    /// <summary>Базовый максимум уникальных новых IP на одну волну, чтобы не затягивать подбор.</summary>
+    private const int MaxIpChecksPerWave = 6;
+
+    /// <summary>Лимит параллельных DoH-запросов в волне (без залпа по всему расширенному каталогу).</summary>
+    private const int MaxParallelQueries = 6;
 
     /// <summary>
     /// Годится ли новый адрес от другого DNS для пробы «другой DNS + десинк (пресет или рецепт)»:
@@ -146,8 +149,9 @@ public static class DnsRouteProbe
         // 1. Встроенные роли (не добавляют лишних серверов в singbox.json):
         // если сейчас имя идёт не через настроенный прямой DNS — пробуем прямой;
         // если сейчас не через настроенный туннельный и туннель живой — пробуем туннельный через health-in.
-        var directSrv = CanonicalDoHProvider(settings.EffectiveDirectDnsServer);
-        var tunnelSrv = CanonicalDoHProvider(settings.EffectiveTunnelDnsServer);
+        // Для ролей пользователя разрешаем и фильтрующие / собственные DoH (Quad9, AdGuard, 1.1.1.2).
+        var directSrv = DoHProviderForRole(settings.EffectiveDirectDnsServer);
+        var tunnelSrv = DoHProviderForRole(settings.EffectiveTunnelDnsServer);
 
         if (directSrv is not null
             && !seenRuleDns.Contains(DnsProfiles.Direct)
@@ -370,11 +374,27 @@ public static class DnsRouteProbe
         if (candidates.Count == 0)
             return null;
 
-        var answers = await Task.WhenAll(candidates.Select(c => QueryCandidateAsync(c, host, nic, cancellationToken)))
-            .ConfigureAwait(false);
+        // Ограничиваем параллельность DoH-запросов, чтобы расширенная волна (15+ серверов)
+        // не устраивала сетевой залп и не ловила таймауты на слабом канале.
+        using var queryGate = new SemaphoreSlim(MaxParallelQueries, MaxParallelQueries);
+        var answers = await Task.WhenAll(candidates.Select(async c =>
+        {
+            await queryGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                return await QueryCandidateAsync(c, host, nic, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                queryGate.Release();
+            }
+        })).ConfigureAwait(false);
 
         int checksThisWave = 0;
         const int MaxChecksPerCandidate = 2;
+        // В первой волне каждый резолвер (встроенные роли + 5 курируемых) должен получить
+        // минимум одну пробу, чтобы последние (Yandex, ControlD) не оставались за лимитом.
+        int maxWaveChecks = wave == 1 ? Math.Max(MaxIpChecksPerWave, candidates.Count) : MaxIpChecksPerWave;
 
         // Готовим отфильтрованный список новых IPv4 по каждому кандидату и опрашиваем их по кругу
         // (сначала 1-й новый IP каждого резолвера, затем 2-й), чтобы один резолвер с 4 мёртвыми
@@ -436,6 +456,9 @@ public static class DnsRouteProbe
 
         DnsProbeMatch? matched = null;
 
+        // Привязываем сокеты к физическому интерфейсу (без портов пробы, чтобы winws2 продолжал
+        // работать, а TUN sing-box не перехватил пробу IP от другого DNS в туннель).
+        using (ProbePorts.Through(nic))
         for (int depth = 0; depth < maxDepth && matched is null; depth++)
         {
             for (int i = 0; i < candidates.Count; i++)
@@ -456,7 +479,7 @@ public static class DnsRouteProbe
                         continue;
                     }
 
-                    if (checksThisWave >= MaxIpChecksPerWave)
+                    if (checksThisWave >= maxWaveChecks)
                     {
                         notesByCandidate[i].Add($"{addr} (лимит волны)");
                         continue;
@@ -575,6 +598,17 @@ public static class DnsRouteProbe
         && !string.IsNullOrWhiteSpace(p.TlsName)
         && !string.IsNullOrWhiteSpace(p.DohPath);
 
+    /// <summary>
+    /// Годится ли провайдер для встроенных ролей пользователя (<c>direct</c>/<c>tunnel</c>):
+    /// допускаем фильтрующие и собственные DoH (Quad9 9.9.9.9, AdGuard, 1.1.1.2), отсекая лишь посредников и моды.
+    /// </summary>
+    private static bool IsUsableRoleDoH(DnsProvider p) =>
+        !p.Intermediary
+        && p.Group is not (DnsGroup.Intermediary or DnsGroup.Encrypted or DnsGroup.Mod)
+        && !string.IsNullOrWhiteSpace(p.TlsAddress)
+        && !string.IsNullOrWhiteSpace(p.TlsName)
+        && !string.IsNullOrWhiteSpace(p.DohPath);
+
     private static DnsProvider? CanonicalDoHProvider(string? address)
     {
         if (string.IsNullOrWhiteSpace(address))
@@ -588,6 +622,18 @@ public static class DnsRouteProbe
         return provider;
     }
 
+    private static DnsProvider? DoHProviderForRole(string? address)
+    {
+        if (string.IsNullOrWhiteSpace(address))
+            return null;
+
+        var clean = address.Trim();
+        return DnsSurvey.All.FirstOrDefault(p =>
+            IsUsableRoleDoH(p)
+            && (string.Equals(p.TlsAddress, clean, StringComparison.OrdinalIgnoreCase)
+                || p.Udp.Any(u => string.Equals(u, clean, StringComparison.OrdinalIgnoreCase))));
+    }
+
     private static string? CanonicalAddress(string? address) =>
-        CanonicalDoHProvider(address)?.TlsAddress ?? (string.IsNullOrWhiteSpace(address) ? null : address.Trim());
+        DoHProviderForRole(address)?.TlsAddress ?? (string.IsNullOrWhiteSpace(address) ? null : address.Trim());
 }

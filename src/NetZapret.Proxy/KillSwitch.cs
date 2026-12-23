@@ -280,6 +280,8 @@ public sealed class KillSwitch : IDisposable
     internal static IReadOnlyList<byte[]> ResolveAppIdBlobs(string path)
     {
         Check(Native.FwpmGetAppIdFromFileName0(path, out var ptr), "найти программу " + path);
+        if (ptr == IntPtr.Zero)
+            throw new InvalidOperationException($"kill switch: пустой указатель идентификатора программы {path}");
 
         try
         {
@@ -294,7 +296,8 @@ public sealed class KillSwitch : IDisposable
         }
         finally
         {
-            Native.FwpmFreeMemory0(ref ptr);
+            if (ptr != IntPtr.Zero)
+                Native.FwpmFreeMemory0(ref ptr);
         }
     }
 
@@ -315,8 +318,16 @@ public sealed class KillSwitch : IDisposable
             : Encoding.Unicode.GetBytes(lowered);
     }
 
+    ~KillSwitch() => CloseSession();
+
     /// <summary>Снимает правила: закрывает динамическую сессию.</summary>
     public void Dispose()
+    {
+        CloseSession();
+        GC.SuppressFinalize(this);
+    }
+
+    private void CloseSession()
     {
         var engine = Interlocked.Exchange(ref _engine, IntPtr.Zero);
 
@@ -445,6 +456,8 @@ public sealed class KillSwitch : IDisposable
         {
             foreach (var block in _blocks)
                 Marshal.FreeHGlobal(block);
+
+            _blocks.Clear();
         }
     }
 
@@ -565,30 +578,39 @@ public sealed class KillSwitch : IDisposable
         }
 
         [DllImport("fwpuclnt.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         public static extern uint FwpmEngineOpen0(IntPtr serverName, uint authnService, IntPtr authIdentity, ref Session session, out IntPtr engine);
 
         [DllImport("fwpuclnt.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         public static extern uint FwpmEngineClose0(IntPtr engine);
 
         [DllImport("fwpuclnt.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         public static extern uint FwpmTransactionBegin0(IntPtr engine, uint flags);
 
         [DllImport("fwpuclnt.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         public static extern uint FwpmTransactionCommit0(IntPtr engine);
 
         [DllImport("fwpuclnt.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         public static extern uint FwpmTransactionAbort0(IntPtr engine);
 
         [DllImport("fwpuclnt.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         public static extern uint FwpmSubLayerAdd0(IntPtr engine, ref SubLayer subLayer, IntPtr securityDescriptor);
 
         [DllImport("fwpuclnt.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         public static extern uint FwpmFilterAdd0(IntPtr engine, ref Filter filter, IntPtr securityDescriptor, out ulong id);
 
         [DllImport("fwpuclnt.dll", CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         public static extern uint FwpmGetAppIdFromFileName0(string fileName, out IntPtr appId);
 
         [DllImport("fwpuclnt.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         public static extern void FwpmFreeMemory0(ref IntPtr pointer);
     }
 }

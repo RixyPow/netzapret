@@ -189,16 +189,18 @@ public static partial class PageResources
             if (byKey.TryGetValue(key, out var prev))
             {
                 var betterKind = kind < prev.Kind ? kind : prev.Kind;
-                // Сохраняем первый конкретный файл именно на выбранном хосте (для допроверки CDN с 403 на /).
+                // Если ранее был только preconnect без SampleUrl (например i1.ytimg.com),
+                // а на другом шарде той же зоны нашёлся реальный файл (i2.ytimg.com/...),
+                // переходим на шард с файлом — иначе допроверка 403 CDN не сработает.
+                var chosenHost = prev.Host;
                 var keptSample = prev.SampleUrl;
-                if (keptSample is null
-                    && sampleUrl is not null
-                    && host.Equals(prev.Host, StringComparison.OrdinalIgnoreCase))
+                if (keptSample is null && sampleUrl is not null)
                 {
+                    chosenHost = host;
                     keptSample = sampleUrl;
                 }
 
-                byKey[key] = (prev.Host, betterKind, prev.Count + 1, keptSample);
+                byKey[key] = (chosenHost, betterKind, prev.Count + 1, keptSample);
             }
             else
             {
@@ -543,6 +545,7 @@ public static partial class PageResources
         linked.CancelAfter(SampleTimeout);
 
         int received = 0;
+        bool readingBody = false;
 
         try
         {
@@ -585,6 +588,7 @@ public static partial class PageResources
             if (status >= 300)
                 return original;
 
+            readingBody = true;
             await using var stream = await response.Content.ReadAsStreamAsync(linked.Token).ConfigureAwait(false);
             var buffer = new byte[16 * 1024];
 
@@ -603,6 +607,22 @@ public static partial class PageResources
                 received += read;
             }
 
+            if (received == 0 && response.Content.Headers.ContentLength is > 0)
+            {
+                return original with
+                {
+                    Kind = BlockKind.Stall,
+                    Data = original.Data with
+                    {
+                        Ok = false,
+                        Forbidden = false,
+                        Started = true,
+                        Received = 0,
+                        Detail = $"поток ресурса оборвался на 0 из {response.Content.Headers.ContentLength} Б",
+                    },
+                };
+            }
+
             return original with
             {
                 Kind = BlockKind.None,
@@ -613,9 +633,9 @@ public static partial class PageResources
         {
             throw;
         }
-        catch (OperationCanceledException) when (received > 0)
+        catch (OperationCanceledException) when (readingBody || received > 0)
         {
-            // Файл начал скачиваться и завис до 64 КБ — реальная заморозка потока на CDN.
+            // Файл начал скачиваться (или завис сразу после HTTP 200) — реальная заморозка потока на CDN.
             return original with
             {
                 Kind = BlockKind.Stall,
@@ -629,7 +649,7 @@ public static partial class PageResources
                 },
             };
         }
-        catch (IOException ex) when (received > 0)
+        catch (IOException ex) when (readingBody || received > 0)
         {
             return original with
             {
@@ -845,10 +865,33 @@ public static partial class PageResources
                 if (allowed.Count == 0)
                     throw new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.HostNotFound);
 
-                // IPv4 пробуем раньше IPv6: на IPv4-сетях первый AAAA иначе срывает загрузку HTML и ресурсов.
-                var ordered = allowed
-                    .OrderBy(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 0 : 1)
-                    .ToList();
+                // IPv4 пробуем раньше IPv6 (по одному IP из разных /24 сначала) и даём каждому адресу подбюджет (до 2,5 с),
+                // чтобы один мёртвый адрес пула не съедал весь ConnectTimeout на остальные.
+                var v4 = OrderByDistinctSubnet(
+                    allowed.Where(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork).ToList());
+                var v6 = allowed.Where(a => a.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork);
+                var ordered = v4.Concat(v6).Take(4).ToList();
+                var perAddressTimeout = ordered.Count > 1
+                    ? TimeSpan.FromMilliseconds(Math.Clamp(connectTimeout.TotalMilliseconds / 2, 1200, 2500))
+                    : connectTimeout;
+
+                static List<IPAddress> OrderByDistinctSubnet(IReadOnlyList<IPAddress> list)
+                {
+                    var primary = new List<IPAddress>(list.Count);
+                    var rest = new List<IPAddress>();
+                    var seenSubnets = new HashSet<int>();
+                    foreach (var ip in list)
+                    {
+                        var b = ip.GetAddressBytes();
+                        int subnet = b.Length == 4 ? (b[0] << 16) | (b[1] << 8) | b[2] : ip.GetHashCode();
+                        if (seenSubnets.Add(subnet))
+                            primary.Add(ip);
+                        else
+                            rest.Add(ip);
+                    }
+                    primary.AddRange(rest);
+                    return primary;
+                }
 
                 Exception? lastError = null;
                 foreach (var target in ordered)
@@ -857,7 +900,9 @@ public static partial class PageResources
                     var socket = new System.Net.Sockets.Socket(target.AddressFamily, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
                     try
                     {
-                        await socket.ConnectAsync(target, context.DnsEndPoint.Port, ct).ConfigureAwait(false);
+                        using var perIp = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        perIp.CancelAfter(perAddressTimeout);
+                        await socket.ConnectAsync(target, context.DnsEndPoint.Port, perIp.Token).ConfigureAwait(false);
                         return new System.Net.Sockets.NetworkStream(socket, ownsSocket: true);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)

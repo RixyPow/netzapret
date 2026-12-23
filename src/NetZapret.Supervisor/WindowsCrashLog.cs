@@ -85,6 +85,10 @@ public static class WindowsCrashLog
             if (!proc.WaitForExit(4000))
             {
                 try { proc.Kill(entireProcessTree: true); } catch { }
+                // Дожидаемся/наблюдаем потоки stdout/stderr, чтобы после Kill не остался UnobservedTaskException.
+                try { Task.WhenAll(outTask, errTask).Wait(500); } catch { }
+                _ = outTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                _ = errTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
                 return "Чтение журнала Windows «Приложение» превысило таймаут (4 с).";
             }
 
@@ -213,7 +217,8 @@ public static class WindowsCrashLog
             .Take(3)
             .ToList();
 
-        var summary = string.Join(" | ", firstLines);
+        // Вычищаем секреты ДО обрезки на 260 символах, чтобы не разрезать URL/токен из текста исключения пополам.
+        var summary = LogSecrets.Scrub(string.Join(" | ", firstLines));
         if (summary.Length > 260)
             summary = summary[..260] + "…";
 

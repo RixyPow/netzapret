@@ -143,14 +143,19 @@ public sealed class ClashApi : IDisposable
                 + $"?timeout={(int)timeout.TotalMilliseconds}"
                 + $"&url={Uri.EscapeDataString(url)}";
 
-            using var response = await SendAsync(HttpMethod.Get, query, null, cancellationToken).ConfigureAwait(false);
+            // Страховочный потолок поверх timeout самого sing-box: если Clash API зависнет
+            // без ответа, не ждём 100 с HttpClient.Timeout, а возвращаем ApiUnavailable.
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(timeout + TimeSpan.FromSeconds(3));
+
+            using var response = await SendAsync(HttpMethod.Get, query, null, limit.Token).ConfigureAwait(false);
 
             // 401/403 — перезапустился движок с новым секретом или на порту чужой слушатель;
             // 404 — тега нет в текущем конфиге. В обоих случаях сам прокси не проверялся.
             if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
                 return new ClashMeasureResult(ClashMeasureStatus.ApiUnavailable, null);
 
-            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync(limit.Token).ConfigureAwait(false);
 
             // Неудачный замер приходит с HTTP 5xx/504 и телом {"message":"Timeout"}.
             if (!response.IsSuccessStatusCode)

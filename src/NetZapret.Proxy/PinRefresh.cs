@@ -546,10 +546,61 @@ public static class PinRefresh
         var heads = names.ToDictionary(n => n, n => pins[n].FirstOrDefault(Checkable), StringComparer.OrdinalIgnoreCase);
         var alive = new Dictionary<string, bool>(StringComparer.Ordinal);
 
+        // Для каждого уникального IP выбираем сперва корневое имя (меньше точек и без
+        // служебных префиксов вроде api./auth./statsig., которые в каталоге бывают NXDOMAIN),
+        // и при Dead перепроверяем второе имя на том же IP, чтобы один мёртвый поддомен
+        // не объявил мёртвым весь живой прокси-узел.
+        static int HealthProbeRank(string host)
+        {
+            int dots = host.Count(c => c == '.');
+            bool servicePrefix = host.StartsWith("api.", StringComparison.OrdinalIgnoreCase)
+                || host.StartsWith("auth.", StringComparison.OrdinalIgnoreCase)
+                || host.StartsWith("statsig.", StringComparison.OrdinalIgnoreCase);
+            return (servicePrefix ? 100 : 0) + dots;
+        }
+
+        var namesByHead = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         foreach (var name in names)
         {
-            if (heads[name] is { } head && !alive.ContainsKey(head))
-                alive[head] = await ProbeAsync(head, name) != PinVerdict.Dead;
+            if (heads[name] is not { } head)
+                continue;
+
+            if (!namesByHead.TryGetValue(head, out var group))
+                namesByHead[head] = group = [];
+
+            group.Add(name);
+        }
+
+        foreach (var (head, group) in namesByHead)
+        {
+            var ordered = group
+                .OrderBy(HealthProbeRank)
+                .ThenBy(n => n, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var firstVerdict = await ProbeAsync(head, ordered[0]);
+            bool isAlive = firstVerdict != PinVerdict.Dead;
+
+            if (!isAlive && ordered.Count > 1)
+            {
+                PinVerdict secondVerdict;
+                try
+                {
+                    secondVerdict = await net.Probe(head, ordered[1], cancellationToken);
+                }
+                catch (Exception) when (!cancellationToken.IsCancellationRequested)
+                {
+                    secondVerdict = PinVerdict.Dead;
+                }
+
+                if (secondVerdict != PinVerdict.Dead)
+                {
+                    isAlive = true;
+                    verdicts[head] = (secondVerdict, ordered[1]);
+                }
+            }
+
+            alive[head] = isAlive;
         }
 
         var before = LoadSuspects(suspectsPath);
@@ -802,10 +853,12 @@ public static class PinRefresh
                 dead.Add(name);
         }
 
-        // Подозреваемые — и когда сеть молчала: в следующей проверке промах
-        // засчитается вторым, только если сеть тогда будет.
-        var suspects = alive.Where(p => !p.Value).Select(p => p.Key).ToList();
-        SaveSuspects(suspectsPath, suspects);
+        // При online == false сохраняем только прежние подозреваемые, которые по-прежнему молчат
+        // (не добавляем новые промахи без сети); при нормальной сети — все молчащие.
+        // Успешно заменённые IP исключим из suspects сразу после записи hosts.
+        var baseSuspects = online == false
+            ? before.Where(a => alive.TryGetValue(a, out var ok) && !ok).ToList()
+            : alive.Where(p => !p.Value).Select(p => p.Key).ToList();
 
         string? offline = online == false
             ? "контрольные адреса (Яндекс) не отвечают — похоже, нет сети; мёртвые пины не тронуты"
@@ -813,10 +866,11 @@ public static class PinRefresh
 
         if (entries.Count == 0)
         {
+            SaveSuspects(suspectsPath, baseSuspects);
             return new([], dead, null, offline, alive.Count)
             {
                 Silent = silent,
-                Suspects = suspects.Count,
+                Suspects = baseSuspects.Count,
             };
         }
 
@@ -839,28 +893,44 @@ public static class PinRefresh
 
             if (result.RevertedBy is { } by)
             {
+                SaveSuspects(suspectsPath, baseSuspects);
                 return new([], dead, result.Backup, $"hosts вернул к своему {by}", alive.Count)
                 {
                     Silent = silent,
-                    Suspects = suspects.Count,
+                    Suspects = baseSuspects.Count,
                 };
             }
+
+            // Мёртвые IP, которые полностью ушли из hosts после успешной замены,
+            // больше не должны висеть в pin-suspects.json следующие 6 часов.
+            var remainingHeads = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var name in names)
+            {
+                if (entries.ContainsKey(name))
+                    continue;
+                if (heads[name] is { } h)
+                    remainingHeads.Add(h);
+            }
+
+            var finalSuspects = baseSuspects.Where(remainingHeads.Contains).ToList();
+            SaveSuspects(suspectsPath, finalSuspects);
 
             return new(Grouped(replaced), dead, result.Backup, offline, alive.Count)
             {
                 Silent = silent,
                 Moved = Grouped(moved),
                 Reordered = Grouped(reordered),
-                Suspects = suspects.Count,
+                Suspects = finalSuspects.Count,
                 Assigned = assigned.Count,
             };
         }
         catch (Exception ex)
         {
+            SaveSuspects(suspectsPath, baseSuspects);
             return new([], dead, null, "hosts не записался: " + ex.GetBaseException().Message, alive.Count)
             {
                 Silent = silent,
-                Suspects = suspects.Count,
+                Suspects = baseSuspects.Count,
             };
         }
     }

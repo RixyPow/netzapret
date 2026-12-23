@@ -35,7 +35,10 @@ public sealed class RecipeTrial : IAsyncDisposable
     private static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(250);
 
     /// <summary>Сколько ждать ухода снятого процесса: следующий не поднимется, пока WinDivert занят.</summary>
-    private static readonly TimeSpan Leaves = TimeSpan.FromMilliseconds(1500);
+    private static readonly TimeSpan Leaves = TimeSpan.FromMilliseconds(3000);
+
+    /// <summary>Пауза перед однократным повтором, если драйвер WinDivert ещё освобождает фильтр прошлого запуска.</summary>
+    private static readonly TimeSpan FilterBusyRetryDelay = TimeSpan.FromMilliseconds(500);
 
     private readonly Process _process;
     private int _disposed;
@@ -70,6 +73,24 @@ public sealed class RecipeTrial : IAsyncDisposable
     /// Поднимает пробный winws2 с готовой строкой аргументов (например, точечная проба рецепта для VPN-сервера).
     /// </summary>
     public static async Task<(RecipeTrial? Trial, string? Failure)> StartRawAsync(
+        ZapretPaths paths,
+        IReadOnlyList<string> line,
+        CancellationToken cancellationToken)
+    {
+        var first = await StartRawOnceAsync(paths, line, cancellationToken).ConfigureAwait(false);
+        if (first.Trial is not null || !IsFilterBusyFailure(first.Failure))
+            return first;
+
+        // Предыдущий пробный winws2 мог ещё закрывать хэндл WinDivert — даём драйверу 500 мс и пробуем один раз повторно.
+        await Task.Delay(FilterBusyRetryDelay, cancellationToken).ConfigureAwait(false);
+        return await StartRawOnceAsync(paths, line, cancellationToken).ConfigureAwait(false);
+    }
+
+    public static bool IsFilterBusyFailure(string? failure) =>
+        failure is not null
+        && failure.Contains("already running with the same filter", StringComparison.OrdinalIgnoreCase);
+
+    private static async Task<(RecipeTrial? Trial, string? Failure)> StartRawOnceAsync(
         ZapretPaths paths,
         IReadOnlyList<string> line,
         CancellationToken cancellationToken)

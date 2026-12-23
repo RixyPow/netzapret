@@ -378,10 +378,18 @@ public sealed class SweepCoordinator
     {
         lock (_sync)
         {
-            if (_manualPendingOrActive > 0 || _backgroundCts is not null || !_gate.Wait(0))
+            if (_manualPendingOrActive > 0 || _backgroundCts is not null)
                 return null;
 
+            // Создаём linked CTS ДО захвата _gate: если cancellationToken уже освобождён
+            // (ObjectDisposedException), семафор _gate не останется захваченным навсегда.
             var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            if (!_gate.Wait(0))
+            {
+                linked.Dispose();
+                return null;
+            }
+
             _backgroundCts = linked;
             return new SweepLease(this, isManual: false, linkedCts: linked, linked.Token);
         }

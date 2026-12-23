@@ -193,7 +193,11 @@ public static class PinPicker
 
         using var slots = new SemaphoreSlim(MainSlots);
         using var dnsSlots = new SemaphoreSlim(6);
+        var perAddressGates = new System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim>(StringComparer.Ordinal);
+        const int MaxPerAddress = 3;
 
+        try
+        {
         // Два круга переадресаций хватает: голое имя → www, изредка ещё
         // региональное. Больше — уже не тот сайт, а чужая цепочка.
         for (int depth = 0; depth < 3 && round.Count > 0; depth++)
@@ -219,21 +223,29 @@ public static class PinPicker
                 })).ConfigureAwait(false);
 
                 // Кандидаты всех претендентов для одного хоста пробуем параллельно в рамках
-                // общего семафора slots, чтобы один молчащий посредник не задерживал остальных на 6 с.
+                // общего семафора slots и лимита 3 соединения на один IP посредника (pins.md: без залпов).
                 var allCandidates = Distinct(groups.SelectMany(g => g));
                 var result = (await Task.WhenAll(allCandidates.Select(async candidate =>
                 {
-                    await slots.WaitAsync(cancellationToken).ConfigureAwait(false);
-
+                    var addrGate = perAddressGates.GetOrAdd(candidate.Address.ToString(), _ => new SemaphoreSlim(MaxPerAddress));
+                    await addrGate.WaitAsync(cancellationToken).ConfigureAwait(false);
                     try
                     {
-                        var probe = await ProbeAsync(candidate, host, cancellationToken).ConfigureAwait(false);
-                        probes?.Report((host, probe));
-                        return probe;
+                        await slots.WaitAsync(cancellationToken).ConfigureAwait(false);
+                        try
+                        {
+                            var probe = await ProbeAsync(candidate, host, cancellationToken).ConfigureAwait(false);
+                            probes?.Report((host, probe));
+                            return probe;
+                        }
+                        finally
+                        {
+                            slots.Release();
+                        }
                     }
                     finally
                     {
-                        slots.Release();
+                        addrGate.Release();
                     }
                 })).ConfigureAwait(false)).ToList();
 
@@ -250,6 +262,12 @@ public static class PinPicker
                 .Where(p => p.Chosen?.Redirect is { } next && SameSite(p.Host, next))
                 .Select(p => p.Chosen!.Redirect!)
                 .Where(seen.Add)];
+        }
+        }
+        finally
+        {
+            foreach (var gate in perAddressGates.Values)
+                gate.Dispose();
         }
 
         return OneAddress([.. order.Select(h => Pick(h, tried[h]))], main);
@@ -572,19 +590,35 @@ public static class PinPicker
             int read = 0;
 
             // Сервер вправе разбить статус и заголовки на несколько TLS-записей —
-            // дочитываем до \r\n\r\n или до потолка буфера.
-            while (read < buffer.Length)
+            // дочитываем до \r\n\r\n или до потолка буфера, пропуская промежуточные 1xx (100/103).
+            int interimSkipped = 0;
+            int? status = null;
+            while (true)
             {
-                int chunk = await ssl.ReadAsync(buffer.AsMemory(read, buffer.Length - read), limit.Token).ConfigureAwait(false);
-                if (chunk <= 0)
-                    break;
+                int headerEnd = BlockCheck.HeaderLength(buffer, read);
+                while (headerEnd == 0 && read < buffer.Length)
+                {
+                    int chunk = await ssl.ReadAsync(buffer.AsMemory(read, buffer.Length - read), limit.Token).ConfigureAwait(false);
+                    if (chunk <= 0)
+                        break;
 
-                read += chunk;
-                if (buffer.AsSpan(0, read).IndexOf("\r\n\r\n"u8) >= 0)
-                    break;
+                    read += chunk;
+                    headerEnd = BlockCheck.HeaderLength(buffer, read);
+                }
+
+                status = BlockCheck.ParseStatus(buffer, read);
+                if (headerEnd > 0 && status is >= 100 and < 200 and not 101 && interimSkipped < 4)
+                {
+                    interimSkipped++;
+                    int rest = read - headerEnd;
+                    if (rest > 0)
+                        Buffer.BlockCopy(buffer, headerEnd, buffer, 0, rest);
+                    read = rest;
+                    continue;
+                }
+
+                break;
             }
-
-            var status = BlockCheck.ParseStatus(buffer, read);
 
             if (status is null)
                 return new PinProbe(candidate, PinVerdict.Dead, null, null, clock.Elapsed, "ответ не HTTP");
@@ -596,14 +630,18 @@ public static class PinPicker
             if (status is >= 300 and < 400
                 && BlockCheck.HeaderValue(buffer, read, "Location") is { Length: > 0 } rawLocation)
             {
-                if (!Uri.TryCreate(rawLocation, UriKind.Absolute, out location))
-                    Uri.TryCreate(new Uri($"https://{host}/"), rawLocation, out location);
+                var locText = rawLocation.Trim();
+                if (locText.StartsWith("//", StringComparison.Ordinal) && !locText.StartsWith("///", StringComparison.Ordinal))
+                    locText = "https:" + locText;
+
+                if (!Uri.TryCreate(locText, UriKind.Absolute, out location))
+                    Uri.TryCreate(new Uri($"https://{host}/"), locText, out location);
             }
 
             bool regionRefusal = IsRegionRefusal(location);
 
-            var verdict = status is 403 or 451 || regionRefusal
-                ? !regionRefusal && BlockCheck.IsBotChallenge(buffer, read) ? PinVerdict.Challenge : PinVerdict.Refused
+            var verdict = status is 403 or 429 or 451 || regionRefusal
+                ? !regionRefusal && status == 403 && BlockCheck.IsBotChallenge(buffer, read) ? PinVerdict.Challenge : PinVerdict.Refused
                 : PinVerdict.Works;
 
             var redirect = location?.Host.ToLowerInvariant();
@@ -611,6 +649,7 @@ public static class PinPicker
             var detail = verdict switch
             {
                 PinVerdict.Refused when regionRefusal => $"ответ {status} → {redirect}{location!.AbsolutePath} — отказ по стране",
+                PinVerdict.Refused when status == 429 => "ответ 429 — лимит запросов",
                 PinVerdict.Refused => $"ответ {status} — сайт отказывает",
                 PinVerdict.Challenge => $"проверка на робота, {status}",
                 _ when redirect is not null && redirect != host => $"ответ {status} → {redirect}",

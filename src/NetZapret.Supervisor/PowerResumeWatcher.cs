@@ -29,6 +29,7 @@ internal sealed class PowerResumeWatcher : IDisposable
 
     private readonly Action? _onResume;
     private readonly DeviceNotifyCallbackRoutine? _callback;
+    private GCHandle _callbackHandle;
     private IntPtr _registrationHandle;
     private int _suspended;
     private long _suspendGeneration;
@@ -43,6 +44,7 @@ internal sealed class PowerResumeWatcher : IDisposable
             return;
 
         _callback = OnPowerNotification;
+        _callbackHandle = GCHandle.Alloc(_callback);
 
         try
         {
@@ -58,12 +60,19 @@ internal sealed class PowerResumeWatcher : IDisposable
                 out var handle);
 
             if (result == 0 && handle != IntPtr.Zero)
+            {
                 _registrationHandle = handle;
+            }
+            else
+            {
+                FreeCallbackHandle();
+            }
         }
         catch (Exception)
         {
             // На системе без powrprof.dll остаётся запасной детектор скачка часов в ProcessSupervisor.
             _registrationHandle = IntPtr.Zero;
+            FreeCallbackHandle();
         }
     }
 
@@ -133,7 +142,15 @@ internal sealed class PowerResumeWatcher : IDisposable
         return 0;
     }
 
+    ~PowerResumeWatcher() => Unregister();
+
     public void Dispose()
+    {
+        Unregister();
+        GC.SuppressFinalize(this);
+    }
+
+    private void Unregister()
     {
         var handle = Interlocked.Exchange(ref _registrationHandle, IntPtr.Zero);
 
@@ -148,8 +165,17 @@ internal sealed class PowerResumeWatcher : IDisposable
             }
         }
 
-        // Удерживаем делегат живым до завершения отписки в нативном коде.
+        // Удерживаем делегат живым через GCHandle до завершения отписки в нативном коде.
         GC.KeepAlive(_callback);
+        FreeCallbackHandle();
+    }
+
+    private int _callbackHandleFreed;
+
+    private void FreeCallbackHandle()
+    {
+        if (Interlocked.Exchange(ref _callbackHandleFreed, 1) == 0 && _callbackHandle.IsAllocated)
+            _callbackHandle.Free();
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
@@ -163,11 +189,13 @@ internal sealed class PowerResumeWatcher : IDisposable
     }
 
     [DllImport("powrprof.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern uint PowerRegisterSuspendResumeNotification(
         uint flags,
         ref DeviceNotifySubscribeParameters recipient,
         out IntPtr registrationHandle);
 
     [DllImport("powrprof.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern uint PowerUnregisterSuspendResumeNotification(IntPtr registrationHandle);
 }

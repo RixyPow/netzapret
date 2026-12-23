@@ -22,17 +22,17 @@ public static class LogSecrets
 {
     /// <summary>Ссылки прокси целиком: в них ключ стоит до адреса (закрывающие скобки/кавычки вокруг ссылки не съедаются).</summary>
     private static readonly Regex ProxyLink = new(
-        @"\b(?:vless|vmess|trojan|ss|ssr|shadowsocks|hysteria2?|hy2|tuic|juicity|wireguard|wg|vpn|socks(?:4a?|5h?)?|anytls|naive\+https|molt)://[^\s)\]""'<>]+",
+        @"\b(?:vless|vmess|trojan|ss|ssr|shadowsocks|hysteria2?|hy2|tuic|juicity|wireguard|wg|vpn|socks(?:4a?|5h?)?|anytls|naive\+https|naive\+quic|molt|happ|clash|mihomo|sn|snell|shadowtls)://[^\s)\]""'<>]+",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-    /// <summary>Учётные данные в HTTP(S)-ссылке (user:pass@host) — имя узла сохраняется.</summary>
+    /// <summary>Учётные данные в HTTP(S)-ссылке (user:pass@host, в том числе с «@» в пароле) — имя узла сохраняется.</summary>
     private static readonly Regex HttpCredentials = new(
-        @"\b(https?://)[^\s/@""'<>]+@",
+        @"\b(https?://)[^\s/""'<>]+@",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>
     /// Секрет прокси Telegram: прокси печатает его при запуске («Secret: …»)
-    /// и в ссылке («secret=dd…», в том числе tg://proxy).
+    /// и в ссылке («secret=dd…» / «secret=ee…», в том числе tg://proxy).
     /// </summary>
     /// <remarks>
     /// Снаружи он бесполезен — прокси слушает только 127.0.0.1, — но чужой
@@ -40,14 +40,14 @@ public static class LogSecrets
     /// он перестал бы быть безобидным.
     /// </remarks>
     private static readonly Regex TelegramSecret = new(
-        @"((?:Secret:\s+|secret=)(?:dd|ee)?)[0-9a-fA-F]{32}",
-        RegexOptions.Compiled);
+        @"((?:Secret:\s+|secret=)(?:dd|ee)?)[0-9a-fA-F]{32,}",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex Uuid = new(
         @"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b",
         RegexOptions.Compiled);
 
-    /// <summary>Поля с ключами в JSON, YAML, .conf и дампе WireGuard: значение прячется, имя поля остаётся.</summary>
+    /// <summary>Поля с ключами в JSON, YAML, .conf, заголовках и дампе WireGuard: значение прячется, имя поля остаётся.</summary>
     /// <remarks>
     /// Не справился с настройкой WireGuard — sing-box печатает в журнал весь дамп
     /// устройства строками «имя=значение» (опыт 05.11, AmneziaWG 3 с малым S3):
@@ -56,7 +56,7 @@ public static class LogSecrets
     /// Структура дампа — jc, s3, endpoint, allowed_ip — остаётся: по ней и разбирают.
     /// </remarks>
     private static readonly Regex KeyField = new(
-        @"(""?(?:password|passwd|passphrase|private_?key|public_?key|pre_?shared_?key|header_?protection_?key|secret_?key|access_?key|master_?key|psk|short_id|shortId|uuid|token|gate_?token|(?:server|client)_?priv(?:ate)?(?:_?key)?|reality_?priv(?:ate)?(?:_?key)?|api_?key|auth_?key|secret|auth_str|obfs_password)""?\s*[:=]\s*)(""[^""]*""|[^\s,}\]]+)",
+        @"((?:\\?[""'])?(?:password|passwd|passphrase|private[_-]?key|public[_-]?key|pre[_-]?shared[_-]?key|header[_-]?protection[_-]?key|secret[_-]?key|access[_-]?key|master[_-]?key|psk|short[_-]?id|shortId|uuid|token|gate[_-]?token|(?:server|client)[_-]?priv(?:ate)?(?:[_-]?key)?|reality[_-]?priv(?:ate)?(?:[_-]?key)?|x[_-]?api[_-]?key|api[_-]?key|auth[_-]?key|secret|auth[_-]?str|obfs[_-]?password|(?:proxy[_-])?authorization)(?:\\?[""'])?\s*[:=]\s*)(?!(?:Bearer|Basic)\b)(\\""[^""]*\\""|""[^""]*""|'[^']*'|[^\s,}\]]+)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>Токен авторизации вида <c>Bearer &lt;token&gt;</c> в заголовках и логах.</summary>
@@ -64,14 +64,14 @@ public static class LogSecrets
         @"\b(Bearer\s+)[^\s""',;}\]]+",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-    /// <summary>Заголовок HTTP Basic-авторизации (<c>Basic &lt;base64&gt;</c>).</summary>
+    /// <summary>Заголовок HTTP Basic-авторизации (<c>Basic &lt;base64&gt;</c>, включая короткие значения и padding «=»).</summary>
     private static readonly Regex BasicAuth = new(
-        @"\b(Basic\s+)[A-Za-z0-9+/]{8,}={0,2}\b",
+        @"\b(Basic\s+)[A-Za-z0-9+/]{4,}={0,2}(?![A-Za-z0-9+/=])",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-    /// <summary>Секреты в аргументах командной строки вида <c>--password secret</c>.</summary>
+    /// <summary>Секреты в аргументах командной строки вида <c>--password secret</c> и <c>--token=secret</c>.</summary>
     private static readonly Regex CliSecretFlag = new(
-        @"(--(?:password|passwd|passphrase|token|secret|api-key|auth-key|private-key)\s+)(""[^""]*""|[^\s""']+)",
+        @"(--(?:password|passwd|passphrase|token|secret|api-key|auth-key|private-key)(?:\s+|=))(""[^""]*""|'[^']*'|[^\s""']+)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>
@@ -104,18 +104,20 @@ public static class LogSecrets
                 result = HttpCredentials.Replace(result, "$1<учётка скрыта>@");
         }
 
-        if (result.Contains("Secret:", StringComparison.Ordinal) || result.Contains("secret=", StringComparison.Ordinal))
+        if (result.Contains("secret", StringComparison.OrdinalIgnoreCase))
             result = TelegramSecret.Replace(result, "$1<скрыт>");
 
         if (HasKeyHint(result))
         {
-            result = KeyField.Replace(result, "$1\"<скрыто>\"");
-
+            // Bearer/Basic прогоняем ДО KeyField, чтобы «Authorization: Bearer <token>»
+            // чистился как Bearer и не оставлял второй токен открытым.
             if (result.Contains("bearer", StringComparison.OrdinalIgnoreCase))
                 result = BearerToken.Replace(result, "$1<скрыто>");
 
             if (result.Contains("basic", StringComparison.OrdinalIgnoreCase))
                 result = BasicAuth.Replace(result, "$1<скрыто>");
+
+            result = KeyField.Replace(result, "$1\"<скрыто>\"");
 
             if (result.Contains("--", StringComparison.Ordinal))
                 result = CliSecretFlag.Replace(result, "$1<скрыто>");

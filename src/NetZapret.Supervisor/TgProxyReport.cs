@@ -227,7 +227,9 @@ public static class TgProxyReport
 
             if (isErr || isWarn)
             {
-                var trimmed = line.Length > 180 ? line[..180] + "…" : line;
+                // Вычищаем секреты ДО обрезки на 180 символах, чтобы не разрезать secret= или ключ пополам.
+                var scrubbed = LogSecrets.Scrub(line);
+                var trimmed = scrubbed.Length > 180 ? scrubbed[..180] + "…" : scrubbed;
                 if (sampleErrors.Count >= 4)
                     sampleErrors.RemoveAt(0);
                 sampleErrors.Add(trimmed);

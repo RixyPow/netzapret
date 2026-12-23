@@ -725,6 +725,12 @@ public static class VideoNodesRun
 
                     // 2. Если превью i.ytimg.com всё ещё не открылись и их адрес лежит в сети Google вне nz_first2
                     //    (например 192.178.41.6 на тульском Ростелекоме 10.12) — пробуем добавить /16 в малое окно.
+                    //    Проверяем с тем же AlwaysSmallWindow, что будет сохранён, и 2 попытками (1-я может
+                    //    запустить nz_first2:reset, 2-я сразу пойдёт малым окном — как в живом браузере).
+                    bool presetHasRecipe = basePreset.GlobalArguments
+                        .Concat(basePreset.Sections.SelectMany(s => s.RawArguments))
+                        .Any(a => a.StartsWith("--lua-desync=nz_first2", StringComparison.Ordinal));
+
                     if (trialStartFailure is null
                         && needThumbs && thumbsPick is not { Found: true }
                         && VideoNodes.ExtraWindowCidrFor(thumbs!.Address) is { } extraCidr)
@@ -735,7 +741,7 @@ public static class VideoNodesRun
                         var extraTune = (settings.Youtube ?? new YoutubeTune()) with
                         {
                             ExtraWindowCidrs = [extraCidr],
-                            AlwaysSmallWindow = true,
+                            AlwaysSmallWindow = settings.Youtube?.AlwaysSmallWindow ?? false,
                         };
                         var extraPreset = YoutubeAddon.Apply(basePreset, extraTune, paths!.Root, providers);
                         var (extraTrial, extraFailure) = await RecipeTrial.StartAsync(paths, extraPreset, null, cancellationToken).ConfigureAwait(false);
@@ -743,7 +749,7 @@ public static class VideoNodesRun
                         {
                             await using (extraTrial)
                             {
-                                var opened = await ProbePartsThroughTrialAsync([thumbs], cancellationToken).ConfigureAwait(false);
+                                var opened = await ProbePartsThroughTrialAsync([thumbs], cancellationToken, maxAttempts: 2).ConfigureAwait(false);
                                 if (opened.Contains(YoutubePartKind.Thumbnails))
                                     thumbsExtraCidr = extraCidr;
                             }
@@ -769,8 +775,11 @@ public static class VideoNodesRun
                             step++;
                             progress?.Report($"Подбираю TCP-рецепт для узлов видео ({step} из {candidates.Count}): «{recipe.Title}»…");
 
+                            // На пресете без встроенного nz_first2 YoutubeTuner сохранит Nodes = true —
+                            // тестируем рецепт ровно в той же сборке (с nz_first2:reset + syn).
                             var candidateTune = (settings.Youtube ?? new YoutubeTune()) with
                             {
+                                Nodes = !presetHasRecipe || (settings.Youtube?.Nodes ?? false),
                                 VideoRecipeId = recipe.Id,
                             };
                             var videoPreset = YoutubeAddon.Apply(basePreset, candidateTune, paths!.Root, providers);
@@ -883,7 +892,8 @@ public static class VideoNodesRun
 
     private static async Task<List<YoutubePartKind>> ProbePartsThroughTrialAsync(
         IReadOnlyList<YoutubePartResult> parts,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int maxAttempts = 1)
     {
         using var adapter = ProbePorts.Through(PhysicalNetwork.Interface());
         using var ports = ProbePorts.Use();
@@ -891,17 +901,25 @@ public static class VideoNodesRun
         var results = await Task.WhenAll(parts.Select(async part =>
         {
             var ip = IPAddress.Parse(part.Address!);
-            var tls = await DiscordNodes.ProbeTcpTlsAsync(ip, 443, part.Host, TrialTimeout, cancellationToken).ConfigureAwait(false);
-            if (!tls.TlsOk)
-                return (part.Kind, Ok: false);
-
-            if (part.HttpStalled || !string.IsNullOrEmpty(part.HttpProbePath))
+            for (int attempt = 0; attempt < maxAttempts; attempt++)
             {
-                var http = await DiscordNodes.ProbeHttpsAsync(ip, 443, part.Host, part.HttpProbePath ?? "/", TrialTimeout, cancellationToken).ConfigureAwait(false);
-                return (part.Kind, Ok: http.Ok);
+                cancellationToken.ThrowIfCancellationRequested();
+                var tls = await DiscordNodes.ProbeTcpTlsAsync(ip, 443, part.Host, TrialTimeout, cancellationToken).ConfigureAwait(false);
+                if (!tls.TlsOk)
+                    continue;
+
+                if (part.HttpStalled || !string.IsNullOrEmpty(part.HttpProbePath))
+                {
+                    var http = await DiscordNodes.ProbeHttpsAsync(ip, 443, part.Host, part.HttpProbePath ?? "/", TrialTimeout, cancellationToken).ConfigureAwait(false);
+                    if (http.Ok)
+                        return (part.Kind, Ok: true);
+                    continue;
+                }
+
+                return (part.Kind, Ok: true);
             }
 
-            return (part.Kind, Ok: true);
+            return (part.Kind, Ok: false);
         })).ConfigureAwait(false);
 
         return results.Where(r => r.Ok).Select(r => r.Kind).ToList();

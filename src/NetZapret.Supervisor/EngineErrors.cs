@@ -477,7 +477,8 @@ public static class EngineErrors
         SupervisorState? state,
         SupervisorState? tgState,
         IEnumerable<(string Name, string Text)> logs,
-        DateTimeOffset? now = null)
+        DateTimeOffset? now = null,
+        IReadOnlyList<string>? secrets = null)
     {
         var acc = new Dictionary<string, Accumulator>(StringComparer.OrdinalIgnoreCase);
 
@@ -511,9 +512,14 @@ public static class EngineErrors
                 bucket.LastSeen = ts;
 
             // Сохраняем первый образец (первая ошибка — первопричина), а вычищаем
-            // секреты ДО обрезки, чтобы обрезка не разрезала ключ пополам мимо Redact.
+            // известные секреты и ключи ДО обрезки, чтобы обрезка не разрезала URL подписки или ключ пополам.
             if (string.IsNullOrEmpty(bucket.Sample) && !string.IsNullOrWhiteSpace(sample))
-                bucket.Sample = TrimSample(LogSecrets.Scrub(sample));
+            {
+                var cleaned = secrets is { Count: > 0 }
+                    ? SupportReport.Redact(sample, secrets)
+                    : LogSecrets.Scrub(sample);
+                bucket.Sample = TrimSample(cleaned);
+            }
         }
 
         var nowLocal = (now ?? DateTimeOffset.Now).LocalDateTime;

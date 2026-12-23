@@ -118,8 +118,6 @@ public static class TgWsProxyKeeper
         {
             var stop = _stop;
             var running = _running;
-            _stop = null;
-            Volatile.Write(ref _running, null);
 
             try
             {
@@ -141,10 +139,14 @@ public static class TgWsProxyKeeper
             }
             finally
             {
-                // Не освобождаем CTS, если супервизор не успел выйти за 10 с:
-                // иначе работающий цикл словит ObjectDisposedException при регистрации токена.
+                // Очищаем _running и _stop только когда задача реально завершилась:
+                // если она подвисла дольше 10 с, параллельный Start() не должен поднимать дубликат на тот же порт.
                 if (running is null || running.IsCompleted)
+                {
+                    Volatile.Write(ref _running, null);
+                    _stop = null;
                     stop?.Dispose();
+                }
             }
         }
     }

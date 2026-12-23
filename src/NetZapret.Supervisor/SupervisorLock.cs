@@ -84,17 +84,28 @@ public sealed class SupervisorLock : IDisposable
             // Держат — читаем, кто.
         }
 
-        try
+        // Между SetLength(0) и Write/Flush в TryAcquire файл на мгновение пуст (0 байт):
+        // делаем до 4 коротких повторов, чтобы не вернуть null при живом держателе.
+        for (int attempt = 0; attempt < 4; attempt++)
         {
-            using var read = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            using var reader = new StreamReader(read, Encoding.ASCII);
+            try
+            {
+                using var read = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var reader = new StreamReader(read, Encoding.ASCII);
 
-            return int.TryParse(reader.ReadToEnd().Trim(), out int id) ? id : null;
+                var text = reader.ReadToEnd().Trim();
+                if (int.TryParse(text, out int id) && id > 0)
+                    return id;
+            }
+            catch (Exception ex) when (SupervisorState.IsBusy(ex))
+            {
+            }
+
+            if (attempt < 3)
+                Thread.Sleep(25);
         }
-        catch (Exception ex) when (SupervisorState.IsBusy(ex))
-        {
-            return null;
-        }
+
+        return null;
     }
 
     /// <summary>

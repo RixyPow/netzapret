@@ -114,7 +114,8 @@ public static class ProblemDetector
     /// </summary>
     public static ProblemNotice? FromEngineStartFailure(string title, string? message)
     {
-        var fullDetail = Trim(message, DescriptionDetailLimit);
+        var scrubbedMessage = message is null ? null : LogSecrets.Scrub(message);
+        var fullDetail = Trim(scrubbedMessage, DescriptionDetailLimit);
         if (fullDetail is not null
             && (IsCancelledMessage(fullDetail)
                 || fullDetail.Contains(Subscriptions.SubscriptionParser.HtmlBodyError, StringComparison.OrdinalIgnoreCase)
@@ -123,8 +124,8 @@ public static class ProblemDetector
             return null;
         }
 
-        var bodyDetail = Trim(message, 150);
-        var safeTitle = Trim(title, 60) ?? "Не удалось запустить движки";
+        var bodyDetail = Trim(scrubbedMessage, 150);
+        var safeTitle = Trim(LogSecrets.Scrub(title), 60) ?? "Не удалось запустить движки";
         var body = bodyDetail is not null
             ? $"{EnsureSentence(bodyDetail)} Отправить отчёт разработчику?"
             : "Произошла ошибка при запуске движков. Отправить отчёт разработчику?";
@@ -220,7 +221,8 @@ public static class ProblemDetector
     public static ProblemNotice FromUnhandledException(Exception error)
     {
         var type = error.GetType().Name;
-        var rawMsg = error.GetBaseException().Message;
+        // Вычищаем секреты ДО обрезки, чтобы в предзаполненном описании и уведомлении не обрезался ключ/ссылка.
+        var rawMsg = LogSecrets.Scrub(error.GetBaseException().Message);
         var bodyMsg = Trim(rawMsg, 140);
         var fullMsg = Trim(rawMsg, DescriptionDetailLimit);
         var body = bodyMsg is not null

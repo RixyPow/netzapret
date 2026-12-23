@@ -127,7 +127,7 @@ public sealed class TgWsProxyService : SupervisedService
     }
 
     public override Task<ServiceCheck> CheckFunctionalAsync(CancellationToken cancellationToken) =>
-        Task.FromResult(WinwsService.Ready(IsProcessAlive, _listening, StartedAt, DateTimeOffset.Now)
+        Task.FromResult(WinwsService.Ready(IsProcessAlive, _listening, ElapsedSinceStart)
             ? ServiceCheck.Healthy
             : ServiceCheck.Broken);
 }

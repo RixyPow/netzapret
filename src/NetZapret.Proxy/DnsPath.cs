@@ -132,21 +132,32 @@ public static class DnsPath
         return lines;
     }
 
-    private static bool HasRuleSetRules(JsonNode? dns) =>
-        (dns?["rules"] as JsonArray ?? [])
+    private static bool HasRuleSetRules(JsonNode? dns)
+    {
+        var inlineRuleSets = LoadInlineRuleSets(dns);
+        return (dns?["rules"] as JsonArray ?? [])
             .OfType<JsonObject>()
-            .Any(ContainsRuleSet);
+            .Any(r => ContainsExternalRuleSet(r, inlineRuleSets));
+    }
 
-    private static bool ContainsRuleSet(JsonObject rule)
+    private static bool ContainsExternalRuleSet(
+        JsonObject rule,
+        Dictionary<string, IReadOnlyList<string>>? inlineRuleSets)
     {
         if (rule.ContainsKey("rule_set"))
-            return true;
+        {
+            foreach (var tag in RawStrings(rule, "rule_set"))
+            {
+                if (inlineRuleSets is null || !inlineRuleSets.ContainsKey(tag))
+                    return true;
+            }
+        }
 
         if (rule["rules"] is JsonArray nested)
         {
             foreach (var child in nested.OfType<JsonObject>())
             {
-                if (ContainsRuleSet(child))
+                if (ContainsExternalRuleSet(child, inlineRuleSets))
                     return true;
             }
         }
@@ -527,14 +538,17 @@ public static class DnsPath
         IReadOnlyList<string> systemResolvers,
         string? ruleDns)
     {
-        if (!settings.NeedsProxy && !settings.NeedsDnsEngine)
+        if ((!settings.NeedsProxy && !settings.NeedsDnsEngine) || settings.HybridProxyOnlyActive)
         {
             var sys = systemResolvers.Count == 0 ? "резолвер Windows" : string.Join(", ", systemResolvers.Select(Plain));
+            var why = settings.HybridProxyOnlyActive
+                ? $"режим «только локальный прокси» (без TUN) — системные запросы разрешает Windows ({sys})"
+                : $"движок DNS выключен — имя разрешает Windows ({sys})";
             return new DnsResolutionInfo(
                 DnsResolutionKind.System,
                 "системный",
                 sys,
-                $"движок DNS выключен — имя разрешает Windows ({sys})",
+                why,
                 RuleDns: ruleDns);
         }
 
@@ -618,11 +632,12 @@ public static class DnsPath
         }
 
         bool proxyStrict = settings.Mode == OperatingMode.ProxyStrict && settings.NeedsProxy;
+        bool fullTunnel = settings.Mode is OperatingMode.ProxyAll or OperatingMode.ProxyStrict;
+        bool routedViaTunnel = (decision?.Mode == RoutingMode.Proxy || proxyStrict) && settings.NeedsProxy;
 
         if (settings.UseRouterDns)
         {
-            if ((decision?.Mode == RoutingMode.Proxy || proxyStrict) && settings.NeedsProxy
-                && (!proxyStrict || settings.FakeIpInFullTunnel))
+            if (routedViaTunnel && (!fullTunnel || settings.FakeIpInFullTunnel))
             {
                 return new DnsResolutionInfo(
                     DnsResolutionKind.FakeIp,
@@ -645,23 +660,29 @@ public static class DnsPath
         var directSrv = FormatServerLabel(settings.EffectiveDirectDnsServer);
         var tunnelSrv = FormatServerLabel(settings.EffectiveTunnelDnsServer);
 
-        if ((decision?.Mode == RoutingMode.Proxy || proxyStrict) && settings.NeedsProxy)
+        if (routedViaTunnel)
         {
-            if (proxyStrict && !settings.FakeIpInFullTunnel)
+            if (fullTunnel && !settings.FakeIpInFullTunnel)
             {
+                var scopeWord = proxyStrict
+                    ? "полный туннель без исключений (FakeIP выкл.)"
+                    : "полный туннель (FakeIP выкл.)";
+
                 return settings.EffectiveDnsMode == DnsMode.Direct
                     ? new DnsResolutionInfo(
                         DnsResolutionKind.Direct,
                         "прямой",
                         $"{directSrv} (прям.)",
-                        $"полный туннель без исключений (FakeIP выкл.): {directSrv} напрямую",
+                        $"{scopeWord}: {directSrv} напрямую",
                         ServerTag: "remote")
                     : new DnsResolutionInfo(
                         DnsResolutionKind.Tunnel,
                         "туннель",
                         $"{tunnelSrv} (VPN)",
-                        $"полный туннель без исключений (FakeIP выкл.): {tunnelSrv} через VPN",
-                        ServerTag: "remote");
+                        $"{scopeWord}: {tunnelSrv} через VPN",
+                        ServerTag: settings.EffectiveDnsMode == DnsMode.Split && !proxyStrict
+                            ? SingBoxOptions.DnsTunnelTag
+                            : "remote");
             }
 
             var realUpstream = settings.EffectiveDnsMode == DnsMode.Direct

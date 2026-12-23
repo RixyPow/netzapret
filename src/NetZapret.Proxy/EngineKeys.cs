@@ -74,6 +74,18 @@ public sealed record EngineKeys(string ClashSecret, string User, string Password
     /// окно обновляет по таймеру, и разбирать шестьдесят килобайт JSON на каждый
     /// тик незачем.
     /// </remarks>
+    /// <summary>Сбрасывает кэш паролей при перезаписи <c>singbox.json</c> (защита от совпадения mtime и длины).</summary>
+    public static void Invalidate(string? configPath = null)
+    {
+        lock (Cache)
+        {
+            if (configPath is null)
+                Cache.Clear();
+            else
+                Cache.Remove(Path.GetFullPath(configPath));
+        }
+    }
+
     public static EngineKeys? Current(string? configPath = null)
     {
         var path = Path.GetFullPath(configPath ?? DefaultConfigPath);
@@ -90,18 +102,27 @@ public sealed record EngineKeys(string ClashSecret, string User, string Password
 
             var stamp = info.LastWriteTimeUtc;
             var length = info.Length;
+            // Свежий файл (< 2 с) не кэшируем: при быстрой перезаписи другим процессом
+            // в ту же секунду с той же длиной (смена секрета той же длины) mtime может совпасть.
+            bool cacheable = (DateTime.UtcNow - stamp) > TimeSpan.FromSeconds(2);
 
-            lock (Cache)
+            if (cacheable)
             {
-                if (Cache.TryGetValue(path, out var cached) && cached.Stamp == stamp && cached.Length == length)
-                    return cached.Keys;
+                lock (Cache)
+                {
+                    if (Cache.TryGetValue(path, out var cached) && cached.Stamp == stamp && cached.Length == length)
+                        return cached.Keys;
+                }
             }
 
             // Повторы чтения защищают от кратковременного sharing violation во время AtomicFile.WriteAllText.
             var keys = Parse(Core.AtomicFile.ReadAllTextWithRetry(path, attempts: 3, delayMs: 15));
 
-            lock (Cache)
-                Cache[path] = (stamp, length, keys);
+            if (cacheable)
+            {
+                lock (Cache)
+                    Cache[path] = (stamp, length, keys);
+            }
 
             return keys;
         }

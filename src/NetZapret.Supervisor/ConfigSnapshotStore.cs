@@ -39,6 +39,7 @@ public sealed class ConfigSnapshotStore : IDisposable
     private readonly Action<string>? _log;
 
     private readonly object _sync = new();
+    private readonly object _ioLock = new();
     private readonly List<StoredSnapshot> _snapshots = [];
 
     private CancellationTokenSource? _rollbackTimerCts;
@@ -64,9 +65,15 @@ public sealed class ConfigSnapshotStore : IDisposable
         var id = $"{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6]}";
         var meta = new ConfigSnapshotMeta(id, cleanLabel, DateTime.UtcNow);
 
-        var settingsBytes = TryReadBytes(_settingsPath);
-        var userRulesBytes = TryReadBytes(_userRulesPath);
-        var ownLists = CaptureOwnLists();
+        byte[]? settingsBytes;
+        byte[]? userRulesBytes;
+        IReadOnlyDictionary<string, byte[]> ownLists;
+        lock (_ioLock)
+        {
+            settingsBytes = TryReadBytes(_settingsPath);
+            userRulesBytes = TryReadBytes(_userRulesPath);
+            ownLists = CaptureOwnLists();
+        }
 
         lock (_sync)
         {
@@ -114,9 +121,13 @@ public sealed class ConfigSnapshotStore : IDisposable
 
         try
         {
-            RestoreFile(_settingsPath, snap.SettingsBytes);
-            RestoreFile(_userRulesPath, snap.UserRulesBytes);
-            RestoreOwnLists(snap.OwnLists);
+            // Сериализуем запись с чтением Create(), чтобы снимок и восстановление не перемешивали файлы.
+            lock (_ioLock)
+            {
+                RestoreFile(_settingsPath, snap.SettingsBytes);
+                RestoreFile(_userRulesPath, snap.UserRulesBytes);
+                RestoreOwnLists(snap.OwnLists);
+            }
 
             restored = snap.Meta;
             error = null;
@@ -155,7 +166,13 @@ public sealed class ConfigSnapshotStore : IDisposable
             if (_disposed)
             {
                 nextCts.Dispose();
-                return pending;
+                throw new ObjectDisposedException(nameof(ConfigSnapshotStore));
+            }
+
+            if (!_snapshots.Any(s => string.Equals(s.Meta.Id, snapshotId.Trim(), StringComparison.OrdinalIgnoreCase)))
+            {
+                nextCts.Dispose();
+                throw new ArgumentException($"Снимок «{snapshotId}» не найден.", nameof(snapshotId));
             }
 
             previousToCancel = DetachTimerLocked();

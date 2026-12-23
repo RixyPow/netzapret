@@ -359,7 +359,8 @@ public static class DnsSurvey
         var all = All;
 
         return all.FirstOrDefault(p => p.Choosable && string.Equals(p.TlsAddress, address, StringComparison.Ordinal))
-            ?? all.FirstOrDefault(p => p.Choosable && DnsProviderAddresses.Matches(p, address));
+            ?? all.FirstOrDefault(p => p.Choosable && DnsProviderAddresses.Matches(p, address))
+            ?? all.FirstOrDefault(p => p.Choosable && p.Udp.Contains(address, StringComparer.OrdinalIgnoreCase));
     }
 
     /// <summary>

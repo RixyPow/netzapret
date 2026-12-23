@@ -23,6 +23,7 @@ namespace NetZapret.Supervisor;
 /// </remarks>
 public sealed class ProcessJob : IDisposable
 {
+    private readonly object _gate = new();
     private IntPtr _handle;
 
     public ProcessJob()
@@ -41,30 +42,41 @@ public sealed class ProcessJob : IDisposable
         };
 
         int size = Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>();
-        var buffer = Marshal.AllocHGlobal(size);
+        var buffer = IntPtr.Zero;
+        bool configured = false;
 
         try
         {
+            buffer = Marshal.AllocHGlobal(size);
             Marshal.StructureToPtr(limits, buffer, fDeleteOld: false);
 
             // Без успешного KILL_ON_JOB_CLOSE задание не гарантирует остановку
             // дочерних движков при аварии — закрываем дескриптор сразу.
-            if (!SetInformationJobObject(handle, JobObjectExtendedLimitInformation, buffer, (uint)size))
+            if (SetInformationJobObject(handle, JobObjectExtendedLimitInformation, buffer, (uint)size))
             {
-                CloseHandle(handle);
-                return;
+                _handle = handle;
+                configured = true;
             }
-
-            _handle = handle;
         }
         finally
         {
-            Marshal.FreeHGlobal(buffer);
+            if (buffer != IntPtr.Zero)
+                Marshal.FreeHGlobal(buffer);
+
+            if (!configured)
+                CloseHandle(handle);
         }
     }
 
     /// <summary>Удалось ли создать задание. При неудаче поведение прежнее.</summary>
-    public bool IsAvailable => Volatile.Read(ref _handle) != IntPtr.Zero;
+    public bool IsAvailable
+    {
+        get
+        {
+            lock (_gate)
+                return _handle != IntPtr.Zero;
+        }
+    }
 
     /// <summary>
     /// Включает процесс в задание.
@@ -72,24 +84,42 @@ public sealed class ProcessJob : IDisposable
     /// <returns><c>false</c>, если не вышло — тогда процесс просто остаётся сам по себе.</returns>
     public bool Assign(Process process)
     {
-        var handle = Volatile.Read(ref _handle);
-        if (handle == IntPtr.Zero)
-            return false;
+        // Держим _gate на время AssignProcessToJobObject, чтобы параллельный Dispose()
+        // не закрыл Win32-дескриптор задания прямо под нативным вызовом.
+        lock (_gate)
+        {
+            if (_handle == IntPtr.Zero)
+                return false;
 
-        try
-        {
-            return AssignProcessToJobObject(handle, process.Handle);
-        }
-        catch (Exception)
-        {
-            // Процесс мог успеть завершиться между запуском и включением.
-            return false;
+            try
+            {
+                return AssignProcessToJobObject(_handle, process.Handle);
+            }
+            catch (Exception)
+            {
+                // Процесс мог успеть завершиться между запуском и включением.
+                return false;
+            }
         }
     }
 
+    ~ProcessJob() => CloseCore();
+
     public void Dispose()
     {
-        var handle = Interlocked.Exchange(ref _handle, IntPtr.Zero);
+        CloseCore();
+        GC.SuppressFinalize(this);
+    }
+
+    private void CloseCore()
+    {
+        IntPtr handle;
+        lock (_gate)
+        {
+            handle = _handle;
+            _handle = IntPtr.Zero;
+        }
+
         if (handle != IntPtr.Zero)
             CloseHandle(handle);
     }
@@ -98,9 +128,11 @@ public sealed class ProcessJob : IDisposable
     private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern IntPtr CreateJobObjectW(IntPtr securityAttributes, string? name);
 
     [DllImport("kernel32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetInformationJobObject(
         IntPtr job,
@@ -109,10 +141,12 @@ public sealed class ProcessJob : IDisposable
         uint infoLength);
 
     [DllImport("kernel32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
 
     [DllImport("kernel32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CloseHandle(IntPtr handle);
 

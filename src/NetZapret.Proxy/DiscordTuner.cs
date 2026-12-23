@@ -875,6 +875,7 @@ public static class DiscordTuner
             IpFallback = ipFallback,
             VoiceIpFallback = voiceIpFallback,
             VoiceFakeBlob = voiceFakeBlob,
+            AppliedServicePins = ctx.CurrentTune?.AppliedServicePins,
             Symptoms = symptoms,
             Measured = DateTime.Now,
             Summary = report.Totals,

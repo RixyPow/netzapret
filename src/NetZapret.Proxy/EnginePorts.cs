@@ -32,6 +32,18 @@ public static class EnginePorts
     private static readonly EnginePortSet Defaults =
         new(TunnelStatus.DefaultClashPort, SingBoxOptions.DefaultHealthPort);
 
+    /// <summary>Сбрасывает кэш портов при перезаписи <c>singbox.json</c>.</summary>
+    public static void Invalidate(string? configPath = null)
+    {
+        lock (Cache)
+        {
+            if (configPath is null)
+                Cache.Clear();
+            else
+                Cache.Remove(Path.GetFullPath(configPath));
+        }
+    }
+
     /// <summary>Фактические служебные порты из конфига; если файла нет — порты по умолчанию.</summary>
     public static EnginePortSet Current(string? configPath = null)
     {
@@ -49,17 +61,24 @@ public static class EnginePorts
 
             var stamp = info.LastWriteTimeUtc;
             var length = info.Length;
+            bool cacheable = (DateTime.UtcNow - stamp) > TimeSpan.FromSeconds(2);
 
-            lock (Cache)
+            if (cacheable)
             {
-                if (Cache.TryGetValue(path, out var cached) && cached.Stamp == stamp && cached.Length == length)
-                    return cached.Ports;
+                lock (Cache)
+                {
+                    if (Cache.TryGetValue(path, out var cached) && cached.Stamp == stamp && cached.Length == length)
+                        return cached.Ports;
+                }
             }
 
             var ports = Parse(Core.AtomicFile.ReadAllTextWithRetry(path, attempts: 3, delayMs: 15));
 
-            lock (Cache)
-                Cache[path] = (stamp, length, ports);
+            if (cacheable)
+            {
+                lock (Cache)
+                    Cache[path] = (stamp, length, ports);
+            }
 
             return ports;
         }

@@ -93,7 +93,15 @@ public sealed record RemovedForeignHost(string Address, string Name, string? Not
 /// <summary>Итог снятия чужих записей из файла <c>hosts</c>.</summary>
 public sealed record ForeignHostsRemoveResult(
     string Backup,
-    IReadOnlyList<RemovedForeignHost> Removed);
+    IReadOnlyList<RemovedForeignHost> Removed,
+    string? RevertedBy = null)
+{
+    /// <summary>Сообщение, если защитник вернул удалённые строки сразу после записи; <c>null</c> — правка удержалась.</summary>
+    public string? Reverted => RevertedBy is null
+        ? null
+        : $"Убрал чужие строки — но {RevertedBy} сразу вернул hosts обратно. "
+          + "Внесите файл hosts в доверенные защитника и повторите.";
+}
 
 /// <summary>
 /// Правит файл hosts: включает, выключает и прибивает записи.
@@ -420,7 +428,40 @@ public static class HostsEditor
             }
 
             Write(target, content);
-            return new(backup, removed);
+
+            // Перечитываем файл после записи: если антивирус мгновенно откатил hosts
+            // и снятые чужие строки вернулись, сообщаем об этом вызывающему коду.
+            string? revertedBy = null;
+            try
+            {
+                var after = File.ReadAllLines(target);
+                var (afterStart, afterEnd) = FindBlock(after);
+                var afterNested = afterStart >= 0 ? NestedLines(after, afterStart, afterEnd) : [];
+                var removedPairs = removed
+                    .Select(r => (r.Address, r.Name.TrimEnd('.')))
+                    .ToHashSet(new AddressNameComparer());
+
+                foreach (var entry in ParseLines(after))
+                {
+                    if (!entry.Enabled)
+                        continue;
+
+                    bool inOwnBlock = afterStart >= 0 && entry.Line > afterStart && entry.Line < afterEnd && !afterNested.Contains(entry.Line);
+                    if (inOwnBlock)
+                        continue;
+
+                    if (entry.Names.Any(n => removedPairs.Contains((entry.Address, n.TrimEnd('.')))))
+                    {
+                        revertedBy = WhoReplaced(target) ?? "защитник";
+                        break;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+
+            return new(backup, removed, revertedBy);
         }
     }
 
@@ -1871,9 +1912,10 @@ public static class HostsEditor
     {
         try
         {
+            var ipconfig = Path.Combine(Environment.SystemDirectory, "ipconfig.exe");
             using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
-                FileName = "ipconfig",
+                FileName = File.Exists(ipconfig) ? ipconfig : "ipconfig",
                 Arguments = "/flushdns",
                 UseShellExecute = false,
                 CreateNoWindow = true,

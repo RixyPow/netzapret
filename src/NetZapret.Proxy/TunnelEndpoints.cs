@@ -61,6 +61,19 @@ public static class TunnelEndpoints
     private static long _snapshotLength;
     private static ConfigSnapshot? _snapshotValue;
 
+    /// <summary>Сбрасывает кэш снимка конфига после перезаписи <c>singbox.json</c>.</summary>
+    public static void Invalidate(string? configPath = null)
+    {
+        lock (SnapshotGate)
+        {
+            if (configPath is null || string.Equals(_snapshotPath, Path.GetFullPath(configPath), StringComparison.OrdinalIgnoreCase))
+            {
+                _snapshotPath = null;
+                _snapshotValue = null;
+            }
+        }
+    }
+
     private static ConfigSnapshot? ReadSnapshot(string configPath)
     {
         try
@@ -71,18 +84,23 @@ public static class TunnelEndpoints
             if (!info.Exists)
                 return null;
 
-            lock (SnapshotGate)
+            bool cacheable = (DateTime.UtcNow - info.LastWriteTimeUtc) > TimeSpan.FromSeconds(2);
+
+            if (cacheable)
             {
-                if (_snapshotValue is not null
-                    && string.Equals(_snapshotPath, full, StringComparison.OrdinalIgnoreCase)
-                    && _snapshotWriteUtc == info.LastWriteTimeUtc
-                    && _snapshotLength == info.Length)
+                lock (SnapshotGate)
                 {
-                    return _snapshotValue;
+                    if (_snapshotValue is not null
+                        && string.Equals(_snapshotPath, full, StringComparison.OrdinalIgnoreCase)
+                        && _snapshotWriteUtc == info.LastWriteTimeUtc
+                        && _snapshotLength == info.Length)
+                    {
+                        return _snapshotValue;
+                    }
                 }
             }
 
-            var root = JsonNode.Parse(File.ReadAllText(full));
+            var root = JsonNode.Parse(Core.AtomicFile.ReadAllTextWithRetry(full, attempts: 3, delayMs: 15));
             var dnsServers = (root?["dns"]?["servers"] as JsonArray ?? []).OfType<JsonObject>().ToList();
             var fakeServers = dnsServers.Where(s => (string?)s["type"] == "fakeip").ToList();
 
@@ -161,12 +179,15 @@ public static class TunnelEndpoints
 
             var snapshot = new ConfigSnapshot(fakeRange, fakeRanges, fakeForAll, routes, excluded, addresses, hasProxyExits, serverTags);
 
-            lock (SnapshotGate)
+            if (cacheable)
             {
-                _snapshotPath = full;
-                _snapshotWriteUtc = info.LastWriteTimeUtc;
-                _snapshotLength = info.Length;
-                _snapshotValue = snapshot;
+                lock (SnapshotGate)
+                {
+                    _snapshotPath = full;
+                    _snapshotWriteUtc = info.LastWriteTimeUtc;
+                    _snapshotLength = info.Length;
+                    _snapshotValue = snapshot;
+                }
             }
 
             return snapshot;

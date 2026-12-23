@@ -197,40 +197,66 @@ public static class TunnelReach
             .ResolveServerAddressAsync(server.Host, Timeout, cancellationToken)
             .ConfigureAwait(false);
 
-        await using var proxy = EphemeralSingBoxProxy.Create(
-            new SingBoxConfigCompiler(), singBoxPath, server, actualPort,
-            configPath, logPath, "warn", address, fragment, realityMlkem);
-
-        bool ready;
+        IReadOnlyList<TunnelReading>? outcome = null;
+        bool cancelled = false;
 
         try
         {
-            ready = await proxy.StartAsync(TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            await using var proxy = EphemeralSingBoxProxy.Create(
+                new SingBoxConfigCompiler(), singBoxPath, server, actualPort,
+                configPath, logPath, "warn", address, fragment, realityMlkem);
+
+            bool ready;
+
+            try
+            {
+                ready = await proxy.StartAsync(TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                outcome = Unavailable(hosts, "движок не успел подняться");
+                ready = false;
+            }
+
+            if (outcome is null && !ready)
+            {
+                outcome = Unavailable(hosts, proxy.ExitCode is { } code
+                    ? $"sing-box завершился с кодом {code}"
+                    : "локальный вход не начал принимать соединения");
+            }
+            else if (outcome is null)
+            {
+                // Перенаправления не нужны: вопрос в том, дошли ли мы до хоста,
+                // а не в том, куда он потом отправит.
+                using var http = proxy.CreateHttpClient(Timeout, allowAutoRedirect: false);
+                var results = new List<TunnelReading>();
+
+                foreach (var host in hosts)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    results.Add(await ReachAsync(http, host, cancellationToken).ConfigureAwait(false));
+                }
+
+                outcome = results;
+            }
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return Unavailable(hosts, "движок не успел подняться");
+            cancelled = true;
+            throw;
         }
-
-        if (!ready)
+        finally
         {
-            return Unavailable(hosts, proxy.ExitCode is { } code
-                ? $"sing-box завершился с кодом {code}"
-                : "локальный вход не начал принимать соединения");
+            // После остановки sing-box файл журнала свободен: при успехе или отмене удаляем,
+            // при отказе — вычищаем секреты на диске перед тем, как его может забрать отчёт.
+            bool allReached = outcome is { Count: > 0 } list && list.All(r => r.Reached);
+            if (cancelled || allReached)
+                EphemeralSingBoxProxy.DeleteQuietly(logPath);
+            else
+                ProxyLogScrubber.ScrubFileQuietly(logPath);
         }
 
-        // Перенаправления не нужны: вопрос в том, дошли ли мы до хоста,
-        // а не в том, куда он потом отправит.
-        using var http = proxy.CreateHttpClient(Timeout, allowAutoRedirect: false);
-        var results = new List<TunnelReading>();
-
-        foreach (var host in hosts)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            results.Add(await ReachAsync(http, host, cancellationToken).ConfigureAwait(false));
-        }
-
-        return results;
+        return outcome;
     }
 
     private static async Task<TunnelReading> ReachAsync(

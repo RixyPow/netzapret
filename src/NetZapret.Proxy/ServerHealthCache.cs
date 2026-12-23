@@ -301,15 +301,20 @@ public sealed class ServerHealthCache
     /// </remarks>
     public void Reload(string? path = null)
     {
-        Dictionary<string, ServerHealth> fresh;
-
-        using (Gate())
-            fresh = Read(path ?? DefaultPath);
-
-        lock (_sync)
+        // Сериализуем с Save() под _saveLock, чтобы Reload() не прочитал старый файл
+        // с диска прямо перед записью Save() и не затёр свежие записи в памяти.
+        lock (_saveLock)
         {
-            ReplayLocked(fresh);
-            ReplaceLocked(fresh);
+            Dictionary<string, ServerHealth> fresh;
+
+            using (Gate())
+                fresh = Read(path ?? DefaultPath);
+
+            lock (_sync)
+            {
+                ReplayLocked(fresh);
+                ReplaceLocked(fresh);
+            }
         }
     }
 

@@ -135,6 +135,13 @@ public abstract class SupervisedService : IDisposable
 
     public DateTimeOffset? StartedAt { get; private set; }
 
+    /// <summary>Монотонная отметка запуска (<see cref="Stopwatch.GetTimestamp"/>), не зависящая от скачков системных часов.</summary>
+    protected long? StartedAtTicks { get; private set; }
+
+    /// <summary>Сколько времени прошло с запуска процесса по монотонным часам.</summary>
+    protected TimeSpan? ElapsedSinceStart =>
+        StartedAtTicks is { } ticks ? Stopwatch.GetElapsedTime(ticks) : null;
+
     public int RestartCount { get; private set; }
 
     public string? LastError { get; protected set; }
@@ -288,6 +295,7 @@ public abstract class SupervisedService : IDisposable
             Process?.Dispose();
             Process = null;
             StartedAt = null;
+            StartedAtTicks = null;
         }
     }
 
@@ -389,6 +397,7 @@ public abstract class SupervisedService : IDisposable
         };
 
         StartedAt = DateTimeOffset.Now;
+        StartedAtTicks = Stopwatch.GetTimestamp();
         OnProcessStarted?.Invoke();
 
         // Монотонные часы вместо DateTime.UtcNow защищают таймаут готовности от скачков NTP,
@@ -528,6 +537,7 @@ public abstract class SupervisedService : IDisposable
         if (Process is null)
         {
             StartedAt = null;
+            StartedAtTicks = null;
             return;
         }
 
@@ -580,6 +590,7 @@ public abstract class SupervisedService : IDisposable
             Process?.Dispose();
             Process = null;
             StartedAt = null;
+            StartedAtTicks = null;
             OnStopped();
         }
     }
@@ -643,11 +654,7 @@ public abstract class SupervisedService : IDisposable
         }
 
         LastExitCode = exitCode;
-        var diagnosis = DiagnoseExit(exitCode, _fatal);
-        LastErrorCode = diagnosis?.Code;
-        var advice = diagnosis?.Advice ?? Advice(exitCode, _fatal);
-        LastError = ExitReason(exitCode, _fatal)
-            + (advice is not null ? " — " + advice : string.Empty);
+        RefreshExitDiagnosis(exitCode, _fatal);
         return exitCode;
     }
 
@@ -2892,8 +2899,8 @@ public sealed class SingBoxService : SupervisedService
             return;
 
         var delay = measured.Delay;
-        if (exit is not null)
-            Record(exit, delay);
+        if (IsRecordableExit(exit))
+            Record(exit!, delay);
 
         bool replaced = _pinnedPlaced && _watch.Replaced(exit);
 
@@ -2938,6 +2945,13 @@ public sealed class SingBoxService : SupervisedService
             except: standIn ? exit : null,
             promise: standIn ? $" Вернём «{exitLabel}», как только ответит дважды подряд." : string.Empty);
     }
+
+    /// <summary>Можно ли записывать тег в <c>server-health.json</c> (отсекаем <c>direct</c> и служебные группы).</summary>
+    internal static bool IsRecordableExit(string? tag) =>
+        !string.IsNullOrWhiteSpace(tag)
+        && !string.Equals(tag, "direct", StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(tag, SelectorGroup, StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(tag, LatencyGroup, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Примечание, пока вместо закреплённого сервера стоит замена.</summary>
     private string StandInRemark => $"временная замена — выбранный «{_preferredExit}» не отвечал";
@@ -3450,14 +3464,12 @@ public sealed class SingBoxService : SupervisedService
 
     private void ResetTrafficHttp()
     {
-        HttpClient? previous;
+        // Не вызываем Dispose() у старого клиента прямо при ротации: параллельный запрос
+        // CheckTrafficAsync может ещё держать его в работе и упасть с ObjectDisposedException.
+        // Простаивающие сокеты старого handler закроются по PooledConnectionLifetime/GC;
+        // текущий клиент гарантированно освобождается в SingBoxService.Dispose().
         lock (_trafficHttpLock)
-        {
-            previous = _trafficHttp;
             _trafficHttp = null;
-        }
-
-        previous?.Dispose();
     }
 
     private HttpClient TrafficHttp(int proxyPort, EngineKeys? keys)
@@ -3471,7 +3483,6 @@ public sealed class SingBoxService : SupervisedService
 
             // Пересоздаём клиент только при смене порта/учётки (перезапуск sing-box):
             // прежний клиент на каждой 5-секундной проверке плодил тысячи сокетов в сутки.
-            var previous = _trafficHttp;
             var handler = new SocketsHttpHandler
             {
                 // SOCKS5: учётку по HTTP .NET 8 шлёт повтором после 407,
@@ -3483,7 +3494,6 @@ public sealed class SingBoxService : SupervisedService
 
             _trafficHttp = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
             _trafficHttpKey = key;
-            previous?.Dispose();
 
             return _trafficHttp;
         }
@@ -3905,9 +3915,13 @@ public sealed class WinwsService : SupervisedService
     }
 
     public override Task<ServiceCheck> CheckFunctionalAsync(CancellationToken cancellationToken) =>
-        Task.FromResult(Ready(IsProcessAlive, _capturing, StartedAt, DateTimeOffset.Now)
+        Task.FromResult(Ready(IsProcessAlive, _capturing, ElapsedSinceStart)
             ? ServiceCheck.Healthy
             : ServiceCheck.Broken);
+
+    /// <summary>Готов ли winws2: жив и перехват начат — либо жив дольше срока (по монотонным часам).</summary>
+    public static bool Ready(bool alive, bool capturing, TimeSpan? elapsed) =>
+        alive && (capturing || elapsed is null || elapsed >= CaptureGrace);
 
     /// <summary>Готов ли winws2: жив и перехват начат — либо жив дольше срока.</summary>
     public static bool Ready(bool alive, bool capturing, DateTimeOffset? started, DateTimeOffset now) =>

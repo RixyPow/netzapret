@@ -394,10 +394,13 @@ public static class Signatures
                 continue;
 
             // Проба шла на прибитый адрес — иначе судить о пине не по чему.
+            // При BlockKind.Dns с подбором альтернативы DoH поле Addresses перезаписывается
+            // рабочими адресами, поэтому проверяем и исходные пробитые адреса (ProbedAddresses).
             var texts = pinned.Select(a => a.ToString()).ToList();
             var hit = report.Answered is { } answered && texts.Contains(answered)
                 ? answered
-                : report.Addresses.FirstOrDefault(texts.Contains);
+                : report.ProbedAddresses.FirstOrDefault(texts.Contains)
+                    ?? report.Addresses.FirstOrDefault(texts.Contains);
 
             if (hit is not null)
                 hits.Add((hit, report));

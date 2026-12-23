@@ -474,6 +474,11 @@ public sealed record TargetReport
     public IReadOnlyList<string> Addresses { get; init; } = Array.Empty<string>();
 
     /// <summary>
+    /// Исходные адреса, к которым стучалась проба (до подстановки альтернатив DoH при <see cref="BlockKind.Dns"/>).
+    /// </summary>
+    public IReadOnlyList<string> ProbedAddresses { get; init; } = Array.Empty<string>();
+
+    /// <summary>
     /// Адрес, с которым встало соединение; <c>null</c> — не встало ни с одним.
     /// </summary>
     /// <remarks>
@@ -1666,13 +1671,38 @@ public static class BlockCheck
     /// </para>
     /// </remarks>
     /// <param name="port">Порт служебного входа <c>health-in</c>.</param>
-    public static async Task<TargetReport> ProbeThroughTunnelAsync(
+    public static Task<TargetReport> ProbeThroughTunnelAsync(
         string host,
         string? service,
         int port,
+        CancellationToken cancellationToken) =>
+        ProbeThroughTunnelCoreAsync(host, service, port, followed: false, cancellationToken);
+
+    private static async Task<TargetReport> ProbeThroughTunnelCoreAsync(
+        string host,
+        string? service,
+        int port,
+        bool followed,
         CancellationToken cancellationToken)
     {
-        var walk = await WalkAsync(host, [], cancellationToken, through: port);
+        var walk = await WalkAsync(host, [], cancellationToken, through: port).ConfigureAwait(false);
+        var data = walk.Data;
+
+        if (data.Assets.Count > 0)
+            data = await WeighAssetsAsync(host, walk.Answered, [], data, cancellationToken, through: port).ConfigureAwait(false);
+
+        var kind = Classify(walk.Tcp, walk.Tls, Failed(null), data, throughTunnel: true);
+
+        if (!followed && kind == BlockKind.None && data.Moved is { } next)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var there = await ProbeThroughTunnelCoreAsync(next, service, port, followed: true, cancellationToken).ConfigureAwait(false);
+            return there with
+            {
+                Host = host,
+                Data = there.Data with { Detail = $"переадресует на {next}: {there.Data.Detail ?? there.Data.Describe()}" },
+            };
+        }
 
         return new TargetReport
         {
@@ -1686,8 +1716,8 @@ public static class BlockCheck
             // маршрут и вмешательство в рукопожатие, а внутри туннеля ни то,
             // ни другое от нашего оператора не зависит.
             Http = Failed(null),
-            Data = walk.Data,
-            Kind = Classify(walk.Tcp, walk.Tls, Failed(null), walk.Data, throughTunnel: true),
+            Data = data,
+            Kind = kind,
             Spoof = walk.Spoof,
             Tunnelled = true,
             ExpectedTunnel = true,
@@ -1755,7 +1785,16 @@ public static class BlockCheck
                 .ToArray();
         }
 
-        if (addresses.All(a => a.AddressFamily != AddressFamily.InterNetwork))
+        var real = addresses.Where(a => a.AddressFamily == AddressFamily.InterNetwork).ToList();
+        var v6Addresses = addresses.Where(a => a.AddressFamily == AddressFamily.InterNetworkV6).ToList();
+
+        if (real.Count == 0 && v6Addresses.Any(a => TunnelHealth.IsFakeIp(a)))
+        {
+            // IPv6 FakeIP (fc00::/18) от нашего sing-box: имя идёт в туннель.
+            real = v6Addresses;
+        }
+
+        if (real.Count == 0)
         {
             // Спрашиваем у DoH, прежде чем объявить, что адреса нет. Иначе
             // два разных случая сливаются в один: у akamai.net записи A нет
@@ -1785,31 +1824,38 @@ public static class BlockCheck
                 };
             }
 
-            // Адреса нет ни у кого — и вот тут решает CNAME. Если имя ведёт
-            // на другое, значит на него ссылаются и ждут ответа, а цепочка
-            // оборвана: это поломка. Если же не ведёт никуда, перед нами
-            // просто маркер зоны вроде akamai.net, и лечить нечего.
-            var alias = await DohCanonicalNameAsync(host, cancellationToken);
-
-            return new TargetReport
+            if (v6Addresses.Count > 0)
             {
-                Host = host,
-                Service = service,
-                Tcp = Failed(alias is null
-                    ? "записи A нет"
-                    : $"ведёт на {alias}, а у того адреса нет"),
-                Tls = Failed(null),
-                Http = Failed(null),
-                Data = Failed(null),
-                Kind = alias is null ? BlockKind.NoAddress : BlockKind.BrokenCname,
-                Tunnelled = false,
-                ExpectedTunnel = throughTunnel,
-            };
+                // Настоящий IPv6-only хост (записи A нет и у честного DoH): пробуем по IPv6.
+                real = v6Addresses;
+            }
+            else
+            {
+                // Адреса нет ни у кого — и вот тут решает CNAME. Если имя ведёт
+                // на другое, значит на него ссылаются и ждут ответа, а цепочка
+                // оборвана: это поломка. Если же не ведёт никуда, перед нами
+                // просто маркер зоны вроде akamai.net, и лечить нечего.
+                var alias = await DohCanonicalNameAsync(host, cancellationToken);
+
+                return new TargetReport
+                {
+                    Host = host,
+                    Service = service,
+                    Tcp = Failed(alias is null
+                        ? "записи A нет"
+                        : $"ведёт на {alias}, а у того адреса нет"),
+                    Tls = Failed(null),
+                    Http = Failed(null),
+                    Data = Failed(null),
+                    Kind = alias is null ? BlockKind.NoAddress : BlockKind.BrokenCname,
+                    Tunnelled = false,
+                    ExpectedTunnel = throughTunnel,
+                };
+            }
         }
 
         // Заглушка распознаётся до всяких проб: стучаться в 127.0.0.1 и потом
         // объявлять хост закрытым — значит назвать чужой отказ своим.
-        var real = addresses.Where(a => a.AddressFamily == AddressFamily.InterNetwork).ToList();
 
         if (real.All(IsStub))
         {
@@ -2049,6 +2095,7 @@ public static class BlockCheck
                     Data = data,
                     Kind = BlockKind.Dns,
                     Addresses = alt.Addresses.Take(3).ToList(),
+                    ProbedAddresses = real.Select(a => a.ToString()).Take(3).ToList(),
 
                     // Адреса взяты у честного резолвера, мимо fakeip, —
                     // значит замер заведомо шёл не через туннель, что бы
@@ -2794,8 +2841,9 @@ public static class BlockCheck
         }
         else
         {
+            var family = real.Count > 0 ? real[0].AddressFamily : AddressFamily.InterNetwork;
             (answered, client, tcp) = await ConnectAnyAsync(
-                host, 443, AddressFamily.InterNetwork, real, cancellationToken, maxTargets);
+                host, 443, family, real, cancellationToken, maxTargets);
         }
 
         if (client is null)
@@ -2814,80 +2862,77 @@ public static class BlockCheck
             };
         }
 
-        using var live = client;
-        using var ssl = new SslStream(live.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true);
-
-        // Дальше разговор идёт с одним адресом — тем, что принял соединение,
-        // и отказ называется им. Прежде называлось первое из всех адресов
-        // имени: 19.10 у ai.google.dev, grok.com и notion.so отчёт писал
-        // «нет ответа за 4 с, 157.22.177.90:443», а тот не принял и TCP —
-        // молчало рукопожатие на 132.243.112.221.
         IReadOnlyList<IPAddress> talked = answered is null ? real : [answered];
-
         var handshake = Stopwatch.StartNew();
-
-        try
-        {
-            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            limit.CancelAfter(Timeout);
-
-            await ssl.AuthenticateAsClientAsync(
-                new SslClientAuthenticationOptions
-                {
-                    TargetHost = host,
-                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-
-                    // Только HTTP/1.1, тогда как браузер предлагает ещё и h2.
-                    // Предложи мы h2 — сторона его и выберет, а говорить
-                    // на нём мы не умеем: следом идёт обычный GET строкой.
-                    ApplicationProtocols = [SslApplicationProtocol.Http11],
-                },
-                limit.Token);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            return new Walk
-            {
-                Answered = answered,
-                Tcp = tcp,
-                Tls = Refusal(ex, handshake.Elapsed, talked),
-                Data = Failed(null),
-                Spoof = DnsSpoof.Judge(host, real, certificate: null),
-            };
-        }
-
-        // Сертификат берётся здесь, пока поток жив: после Dispose обращение
-        // к нему даёт уже освобождённый объект.
-        //
-        // Проверка рукопожатия принимает любой сертификат — ей измеряется
-        // доходимость, а не доверие, — и именно поэтому подменный сертификат
-        // до нас доходит целым, вместо того чтобы оборвать соединение.
-        using var shown = ssl.RemoteCertificate is { } raw
-            ? new System.Security.Cryptography.X509Certificates.X509Certificate2(raw)
-            : null;
-
         bool allowRepeat = through is null && !real.Any(ip => TunnelHealth.IsFakeIp(ip));
-        var streamResult = await ProbeStreamAsync(
-            ssl, host, talked, DefaultProbePath(host),
-            allowSameHostRedirect: true,
-            allowRepeatOnKeepAlive: allowRepeat,
-            cancellationToken).ConfigureAwait(false);
+        string? tlsVersion;
+        DnsSpoofResult spoof;
+        StreamProbeResult streamResult;
+
+        using (var live = client)
+        using (var ssl = new SslStream(live.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true))
+        {
+            try
+            {
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                limit.CancelAfter(Timeout);
+
+                await ssl.AuthenticateAsClientAsync(
+                    new SslClientAuthenticationOptions
+                    {
+                        TargetHost = host,
+                        EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+
+                        // Только HTTP/1.1, тогда как браузер предлагает ещё и h2.
+                        // Предложи мы h2 — сторона его и выберет, а говорить
+                        // на нём мы не умеем: следом идёт обычный GET строкой.
+                        ApplicationProtocols = [SslApplicationProtocol.Http11],
+                    },
+                    limit.Token);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                return new Walk
+                {
+                    Answered = answered,
+                    Tcp = tcp,
+                    Tls = Refusal(ex, handshake.Elapsed, talked),
+                    Data = Failed(null),
+                    Spoof = DnsSpoof.Judge(host, real, certificate: null),
+                };
+            }
+
+            // Сертификат берётся здесь, пока поток жив: после Dispose обращение
+            // к нему даёт уже освобождённый объект.
+            using var shown = ssl.RemoteCertificate is { } raw
+                ? new System.Security.Cryptography.X509Certificates.X509Certificate2(raw)
+                : null;
+
+            tlsVersion = Name(ssl.SslProtocol);
+            spoof = DnsSpoof.Judge(host, real, shown);
+
+            streamResult = await ProbeStreamAsync(
+                ssl, host, talked, DefaultProbePath(host),
+                allowSameHostRedirect: true,
+                allowRepeatOnKeepAlive: allowRepeat,
+                cancellationToken).ConfigureAwait(false);
+        }
 
         var data = streamResult.Data;
 
         // Сервер отдал same-host переадресацию (например / → /en/), но закрыл keep-alive
-        // соединение до второго запроса: идём за целевым путём одним новым сокетом к тому же адресу.
+        // соединение до второго запроса: прежний сокет уже освобождён (вкл. ProbePorts),
+        // идём за целевым путём одним новым сокетом к тому же адресу.
         if (streamResult.FallbackRedirectPath is { } fallbackPath)
         {
             var followed = await FetchPathOnFreshSocketAsync(
                 host, talked, fallbackPath, through, allowRepeat, cancellationToken).ConfigureAwait(false);
 
-            if (followed is not null)
-                data = followed with { OffersHttp3 = data.OffersHttp3 || followed.OffersHttp3 };
+            data = followed with { OffersHttp3 = data.OffersHttp3 || followed.OffersHttp3 };
         }
 
         return new Walk
@@ -2895,8 +2940,8 @@ public static class BlockCheck
             Answered = answered,
             Tcp = tcp,
             Tls = new ProbeOutcome { Ok = true, Elapsed = handshake.Elapsed },
-            Version = Name(ssl.SslProtocol),
-            Spoof = DnsSpoof.Judge(host, real, shown),
+            Version = tlsVersion,
+            Spoof = spoof,
             Data = data,
         };
     }
@@ -2905,7 +2950,7 @@ public static class BlockCheck
         "Security",
         "CA5359:Do not disable certificate validation",
         Justification = "Измеряется доходимость, а не доверие — как в WalkAsync.")]
-    private static async Task<ProbeOutcome?> FetchPathOnFreshSocketAsync(
+    private static async Task<ProbeOutcome> FetchPathOnFreshSocketAsync(
         string host,
         IReadOnlyList<IPAddress> talked,
         string path,
@@ -2914,6 +2959,7 @@ public static class BlockCheck
         CancellationToken cancellationToken)
     {
         TcpClient? client;
+        ProbeOutcome? connectFailure = null;
 
         if (through is { } inbound)
         {
@@ -2925,18 +2971,35 @@ public static class BlockCheck
             {
                 throw;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                return null;
+                client = null;
+                connectFailure = new ProbeOutcome
+                {
+                    Ok = false,
+                    Started = true,
+                    Reset = IsReset(ex),
+                    Detail = $"переадресация {Shorten(path)}: {ex.GetBaseException().Message}",
+                };
             }
         }
         else
         {
-            (_, client, _) = await ConnectAnyAsync(host, 443, AddressFamily.InterNetwork, talked, cancellationToken).ConfigureAwait(false);
+            var family = talked.Count > 0 ? talked[0].AddressFamily : AddressFamily.InterNetwork;
+            (_, client, var tcpOutcome) = await ConnectAnyAsync(host, 443, family, talked, cancellationToken).ConfigureAwait(false);
+            if (client is null)
+            {
+                connectFailure = tcpOutcome with
+                {
+                    Ok = false,
+                    Started = true,
+                    Detail = $"переадресация {Shorten(path)}: {tcpOutcome.Detail ?? tcpOutcome.Describe()}",
+                };
+            }
         }
 
         if (client is null)
-            return null;
+            return connectFailure!;
 
         using var live = client;
         using var ssl = new SslStream(live.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true);
@@ -2959,9 +3022,15 @@ public static class BlockCheck
         {
             throw;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            return null;
+            var refusal = Refusal(ex, TimeSpan.Zero, talked);
+            return refusal with
+            {
+                Ok = false,
+                Started = true,
+                Detail = $"переадресация {Shorten(path)}: {refusal.Detail ?? refusal.Describe()}",
+            };
         }
 
         var res = await ProbeStreamAsync(
@@ -3407,6 +3476,9 @@ public static class BlockCheck
                 await stream.WriteAsync(request, writeLimit.Token).ConfigureAwait(false);
             }
 
+            const int HeaderCap = 32 * 1024;
+            const int KeptCap = 64 * 1024;
+
             var buffer = new byte[16 * 1024];
             int? status = null;
             long? promised = null;
@@ -3422,24 +3494,22 @@ public static class BlockCheck
             bool framedComplete = false;
             bool cleanEof = false;
 
-            // Буфер накопления заголовков: сервер вправе разбить строку статуса
-            // и заголовки на несколько TLS-записей.
+            // Буфер накопления заголовков (до 32 КБ): сервер вправе разбить строку статуса
+            // и заголовки на несколько TLS-записей или прислать 1xx (100/103 Early Hints) до ответа.
             var headerAcc = new MemoryStream(2048);
+            int interimSkipped = 0;
+            int skippedBytes = 0;
 
-            // Последние байты потока — узнать конец ответа кусками (LastChunk) без аллокаций на каждый Read.
-            var tailBuf = new byte[LastChunk.Length];
-            int tailLen = 0;
+            // Потоковый автомат границ chunked-ответа (учитывает chunk-extensions, пустое тело 0\r\n\r\n и трейлеры).
+            var chunkTracker = new ChunkedFrameTracker();
 
-            // Тело страницы целиком — ради ссылок на скрипты и стили, если
-            // страница окажется слишком мала для заморозки (PageAssets).
-            // Хранится, лишь пока она мала: большой и так достаточно.
+            // Тело финального ответа (без 1xx) — ради ссылок на скрипты/стили и текста отказа 403.
             var kept = page ? new MemoryStream() : null;
 
-            // Длина заголовков считается отдельно: Content-Length обещает
-            // только тело, а total растёт с первого байта ответа. Без поправки
-            // сравнение завышало бы полученное и объявляло страницу дочитанной
-            // раньше времени.
+            // Длина финальных заголовков считается отдельно от skippedBytes (1xx), чтобы точно знать
+            // число байт тела (total - finalHeaderEnd).
             int header = 0;
+            int finalHeaderEnd = 0;
 
             void ParseHeadersFrom(byte[] src, int len)
             {
@@ -3447,36 +3517,71 @@ public static class BlockCheck
                 promised = ParseContentLength(src, len);
                 header = HeaderLength(src, len);
                 challenged = IsBotChallenge(src, len);
-                offersHttp3 = OffersHttp3(HeaderValue(src, len, "alt-svc"));
-                serverClose = HeaderValue(src, len, "Connection")?
-                    .Contains("close", StringComparison.OrdinalIgnoreCase) == true;
+                offersHttp3 = HeaderValues(src, len, "alt-svc").Any(OffersHttp3);
+                serverClose = HeaderValues(src, len, "Connection")
+                    .Any(v => v.Contains("close", StringComparison.OrdinalIgnoreCase));
 
-                // Отказ по стране бывает и переадресацией (в т. ч. относительной,
-                // вида Location: /app-unavailable-in-region): claude.ai по настоящему
-                // адресу — 302 на app-unavailable-in-region (замер 10.10).
-                var rawLocation = HeaderValue(src, len, "Location");
-                Uri? location = null;
-                if (status is >= 300 and < 400 && !string.IsNullOrWhiteSpace(rawLocation))
+                // Transfer-Encoding может прийти несколькими строками (например gzip + chunked)
+                // или списком через запятую (Transfer-Encoding: gzip, chunked).
+                string? transferCompression = null;
+                foreach (var teLine in HeaderValues(src, len, "Transfer-Encoding"))
                 {
-                    if (!Uri.TryCreate(rawLocation, UriKind.Absolute, out location))
-                        Uri.TryCreate(new Uri($"https://{host}/"), rawLocation, out location);
+                    foreach (var rawToken in teLine.Split(','))
+                    {
+                        var token = rawToken.Trim().ToLowerInvariant();
+                        if (token == "chunked")
+                            chunked = true;
+                        else if (transferCompression is null && token is "gzip" or "x-gzip" or "deflate" or "br")
+                            transferCompression = token;
+                    }
                 }
 
-                regionRefusal = location is not null && PinPicker.IsRegionRefusal(location);
+                // RFC 9112 §6.3: при Transfer-Encoding: chunked заголовок Content-Length игнорируется.
+                if (chunked)
+                    promised = null;
 
-                chunked = HeaderValue(src, len, "Transfer-Encoding")?
-                    .Contains("chunked", StringComparison.OrdinalIgnoreCase) == true;
                 contentEncoding = HeaderValue(src, len, "Content-Encoding");
+                if (string.IsNullOrWhiteSpace(contentEncoding) && transferCompression is not null)
+                    contentEncoding = transferCompression;
 
-                if (status is >= 300 and < 400 && !regionRefusal)
+                // Все непустые Location: пропускаем пустые строки; при конфликтующих разных
+                // Location не переходим автоматически, но проверяем все на отказ по региону.
+                var locations = HeaderValues(src, len, "Location")
+                    .Select(v => v.Trim())
+                    .Where(v => v.Length > 0)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                if (status is >= 300 and < 400 && locations.Count > 0)
                 {
-                    moved = SameSiteRedirect(host, rawLocation);
-                    if (moved is null)
-                        sameHostPath = SameHostRedirectPath(host, path, rawLocation);
+                    foreach (var locRaw in locations)
+                    {
+                        if (TryParseLocationUri(host, locRaw, out var locUri) && PinPicker.IsRegionRefusal(locUri))
+                        {
+                            regionRefusal = true;
+                            break;
+                        }
+                    }
+
+                    if (!regionRefusal && locations.Count == 1)
+                    {
+                        var rawLocation = locations[0];
+                        moved = SameSiteRedirect(host, rawLocation);
+                        if (moved is null)
+                            sameHostPath = SameHostRedirectPath(host, path, rawLocation);
+                    }
                 }
             }
 
-            const int KeptCap = 64 * 1024;
+            void AppendKept(ReadOnlySpan<byte> slice)
+            {
+                if (kept is null || slice.IsEmpty || kept.Length >= KeptCap)
+                    return;
+
+                int keepTake = (int)Math.Min(slice.Length, KeptCap - kept.Length);
+                if (keepTake > 0)
+                    kept.Write(slice[..keepTake]);
+            }
 
             while (total < EnoughBytes)
             {
@@ -3524,65 +3629,106 @@ public static class BlockCheck
                     break;
                 }
 
+                total += read;
+
                 if (!headersParsed)
                 {
-                    int take = (int)Math.Min(read, 16 * 1024 - headerAcc.Length);
+                    int take = (int)Math.Min(read, HeaderCap - headerAcc.Length);
                     if (take > 0)
                         headerAcc.Write(buffer, 0, take);
 
-                    var raw = headerAcc.GetBuffer();
-                    int rawLen = (int)headerAcc.Length;
-
-                    if (HeaderLength(raw, rawLen) > 0 || rawLen >= 16 * 1024)
+                    while (true)
                     {
-                        ParseHeadersFrom(raw, rawLen);
+                        var raw = headerAcc.GetBuffer();
+                        int rawLen = (int)headerAcc.Length;
+                        int hLen = HeaderLength(raw, rawLen);
+
+                        if (hLen == 0)
+                        {
+                            if (rawLen >= HeaderCap)
+                            {
+                                ParseHeadersFrom(raw, rawLen);
+                                finalHeaderEnd = skippedBytes + header;
+                                headersParsed = true;
+                                AppendKept(raw.AsSpan(0, rawLen));
+                                if (take < read)
+                                    AppendKept(buffer.AsSpan(take, read - take));
+                            }
+
+                            break;
+                        }
+
+                        var candidateStatus = ParseStatus(raw, hLen);
+                        if (candidateStatus is >= 100 and < 200 and not 101 && interimSkipped < 4)
+                        {
+                            // Промежуточный ответ (100 Continue, 103 Early Hints): сдвигаем буфер
+                            // и ждём финальный блок заголовков, не считая его концом ответа.
+                            interimSkipped++;
+                            skippedBytes += hLen;
+                            int leftover = rawLen - hLen;
+                            if (leftover > 0)
+                                Buffer.BlockCopy(raw, hLen, raw, 0, leftover);
+                            headerAcc.SetLength(leftover);
+
+                            if (take < read)
+                            {
+                                int more = (int)Math.Min(read - take, HeaderCap - headerAcc.Length);
+                                if (more > 0)
+                                {
+                                    headerAcc.Position = headerAcc.Length;
+                                    headerAcc.Write(buffer, take, more);
+                                    take += more;
+                                }
+                            }
+
+                            continue;
+                        }
+
+                        ParseHeadersFrom(raw, hLen);
+                        finalHeaderEnd = skippedBytes + hLen;
                         headersParsed = true;
+                        AppendKept(raw.AsSpan(0, rawLen));
+                        if (chunked && rawLen > hLen)
+                            chunkTracker.Feed(raw.AsSpan(hLen, rawLen - hLen));
+
+                        if (take < read)
+                        {
+                            AppendKept(buffer.AsSpan(take, read - take));
+                            if (chunked)
+                                chunkTracker.Feed(buffer.AsSpan(take, read - take));
+                        }
+
+                        break;
                     }
                 }
-
-                total += read;
-                AppendTail(tailBuf, ref tailLen, buffer, read);
-
-                if (kept is not null && kept.Length < KeptCap)
+                else
                 {
-                    int keepTake = (int)Math.Min(read, KeptCap - kept.Length);
-                    if (keepTake > 0)
-                        kept.Write(buffer, 0, keepTake);
+                    AppendKept(buffer.AsSpan(0, read));
+                    if (chunked)
+                        chunkTracker.Feed(buffer.AsSpan(0, read));
                 }
 
-                // Тело пришло целиком — дальше ждать нечего.
-                //
-                // Прежде выход был только через закрытие соединения или через
-                // четверть мегабайта, и сайт, отдавший всё обещанное, но
-                // соединение не закрывший, попадал в тишину на три секунды
-                // и объявлялся оборванным. Разница между «поток убили» и «ответ
-                // закончился» — в том, дошло ли обещанное; закрытие сокета
-                // сервером к этому отношения не имеет и зависит от его
-                // настроек, а не от нашей связи.
-                if (promised is { } body && header > 0 && total - header >= body)
+                if (!headersParsed)
+                    continue;
+
+                // Ответ кусками закончен последним пустым куском (включая chunk-extensions и трейлеры).
+                if (chunked && chunkTracker.IsDone)
                 {
-                    framedComplete = total - header == body;
+                    framedComplete = !chunkTracker.HasTrailingBytes;
                     break;
                 }
 
-                // Ответ кусками закончен последним, пустым куском — длины у него
-                // нет, и прежде проба читала до закрытия соединения. На закрытии
-                // и падала: 14.10 reborder.app (Next.js на Vercel, через туннель)
-                // восемь раз из восьми — «оборвано на 3844 Б: указанные данные
-                // не могут быть расшифрованы», при том что 3844 Б — это весь ответ
-                // (643 Б заголовков, 3179 Б brotli и разметка кусков), а curl,
-                // знающий конец кусков, получал страницу шесть раз из шести.
-                // Вердикт выходил «туннель не доставил» у работающего сайта.
-                if (chunked && tailLen == LastChunk.Length && tailBuf.AsSpan().SequenceEqual(LastChunk))
+                // Тело пришло целиком — дальше ждать нечего.
+                if (!chunked && promised is { } body && header > 0 && total - finalHeaderEnd >= body)
                 {
-                    framedComplete = true;
+                    framedComplete = total - finalHeaderEnd == body;
                     break;
                 }
 
                 // Ответ, которому тело не положено (204/304), закончен на заголовках.
                 if (header > 0 && status is 204 or 304)
                 {
-                    framedComplete = true;
+                    framedComplete = total == finalHeaderEnd;
                     break;
                 }
 
@@ -3595,14 +3741,19 @@ public static class BlockCheck
                         && (chunked || promised is > 0 and <= 16 * 1024);
                     if (!drainForKeepAlive)
                     {
-                        framedComplete = promised == 0;
+                        framedComplete = !chunked && promised == 0 && total == finalHeaderEnd;
                         break;
                     }
                 }
             }
 
             if (!headersParsed && headerAcc.Length > 0)
-                ParseHeadersFrom(headerAcc.GetBuffer(), (int)headerAcc.Length);
+            {
+                var raw = headerAcc.GetBuffer();
+                int rawLen = (int)headerAcc.Length;
+                ParseHeadersFrom(raw, rawLen);
+                AppendKept(raw.AsSpan(0, rawLen));
+            }
 
             // Проверка на робота — не отказ. Cloudflare отвечает на неё тем же
             // 403, но с меткой cf-mitigated: challenge, и браузер её проходит
@@ -3628,12 +3779,13 @@ public static class BlockCheck
 
             challenged = !refused && (challenged || status is 403 && LooksLikeBotCheck(said));
             bool forbidden = status is 403 && !refused && !challenged;
+            bool rateLimited = status is 429 && !refused && !challenged && !forbidden;
 
             // Маленькая страница, пришедшая целиком, заморозки показать
             // не могла — в разметке ищутся скрипты и стили той же зоны,
             // и проба докачает их отдельно (WeighAssetsAsync) или в том же соединении.
             IReadOnlyList<string> assets = [];
-            bool wall = false;
+            bool wall = rateLimited;
 
             if (kept is not null && header > 0 && kept.Length > header && NeedsAsset(status, refused, moved, total)
                 && PageAssets.Decode(kept.ToArray()[header..], chunked, contentEncoding) is { } html)
@@ -3660,6 +3812,8 @@ public static class BlockCheck
                         ? $"сайт ответил {status} и причину не назвал — связь исправна"
                     : challenged
                         ? $"{(cloudflare ? "Cloudflare" : "сайт")} проверяет на робота — связь исправна, браузер проверку пройдёт"
+                    : rateLimited
+                        ? $"сайт ограничил частоту запросов (429), {total} Б: саму страницу проба не видит"
                     : wall
                         ? $"вместо сайта — проверка на робота, {total} Б: саму страницу проба не видит"
                         : promised is { } size ? $"{total} из {size} Б" : $"{total} Б",
@@ -3736,7 +3890,8 @@ public static class BlockCheck
         IPAddress? answered,
         IReadOnlyList<IPAddress> real,
         ProbeOutcome data,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int? through = null)
     {
         int silent = 0;
 
@@ -3744,7 +3899,7 @@ public static class BlockCheck
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var asset = await FetchAssetAsync(host, answered, real, path, cancellationToken);
+            var asset = await FetchAssetAsync(host, answered, real, path, cancellationToken, through).ConfigureAwait(false);
 
             // Тишина с нулевого байта у подресурса — не то же, что у страницы.
             // Страница с нулём байт зовётся «не состоялось»: соединение могло
@@ -3810,10 +3965,36 @@ public static class BlockCheck
         IPAddress? answered,
         IReadOnlyList<IPAddress> real,
         string path,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int? through = null)
     {
         IReadOnlyList<IPAddress> talked = answered is null ? real : [answered];
-        var (_, client, tcp) = await ConnectAnyAsync(host, 443, AddressFamily.InterNetwork, talked, cancellationToken);
+        TcpClient? client;
+        ProbeOutcome tcp;
+
+        if (through is { } inbound)
+        {
+            var reach = Stopwatch.StartNew();
+            try
+            {
+                client = await TunnelProbe.ConnectAsync(inbound, host, 443, Timeout, cancellationToken).ConfigureAwait(false);
+                tcp = new ProbeOutcome { Ok = true, Elapsed = reach.Elapsed };
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                client = null;
+                tcp = new ProbeOutcome { Ok = false, Reset = IsReset(ex), Elapsed = reach.Elapsed, Detail = ex.GetBaseException().Message };
+            }
+        }
+        else
+        {
+            var family = talked.Count > 0 ? talked[0].AddressFamily : AddressFamily.InterNetwork;
+            (_, client, tcp) = await ConnectAnyAsync(host, 443, family, talked, cancellationToken).ConfigureAwait(false);
+        }
 
         if (client is null)
             return tcp;
@@ -3931,7 +4112,9 @@ public static class BlockCheck
     /// обещанного остаётся просто «пришло», как и было.
     /// </remarks>
     internal static long? ParseContentLength(byte[] buffer, int length) =>
-        HeaderValue(buffer, length, "Content-Length") is { } text && long.TryParse(text, out var size)
+        HeaderValue(buffer, length, "Content-Length") is { } text
+        && long.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var size)
+        && size >= 0
             ? size
             : null;
 
@@ -4055,7 +4238,7 @@ public static class BlockCheck
     /// нет, а заголовок тот же: «Just a moment…», дальше «Checking your browser…»
     /// (замер 27.10).
     /// </remarks>
-    internal static bool LooksLikeBotCheck(string? text) =>
+    public static bool LooksLikeBotCheck(string? text) =>
         text is not null && BotCheckWords.Any(word => text.Contains(word, StringComparison.OrdinalIgnoreCase));
 
     /// <remarks>
@@ -4088,9 +4271,28 @@ public static class BlockCheck
     /// сайт со своим вердиктом. Тот же хост с другим путём — не переход:
     /// соединение, фильтр и адрес у него те же.
     /// </remarks>
+    private static bool TryParseLocationUri(string host, string rawLocation, out Uri? uri)
+    {
+        var text = rawLocation.Trim();
+        if (text.StartsWith("//", StringComparison.Ordinal) && !text.StartsWith("///", StringComparison.Ordinal))
+            text = "https:" + text;
+
+        if (Uri.TryCreate(text, UriKind.Absolute, out uri))
+            return true;
+
+        return Uri.TryCreate(new Uri($"https://{host.Trim().TrimEnd('.')}/"), text, out uri);
+    }
+
     public static string? SameSiteRedirect(string host, string? location)
     {
-        if (!Uri.TryCreate(location?.Trim(), UriKind.Absolute, out var target)
+        if (string.IsNullOrWhiteSpace(location))
+            return null;
+
+        var raw = location.Trim();
+        if (raw.StartsWith("//", StringComparison.Ordinal) && !raw.StartsWith("///", StringComparison.Ordinal))
+            raw = "https:" + raw;
+
+        if (!Uri.TryCreate(raw, UriKind.Absolute, out var target)
             || target.Scheme != Uri.UriSchemeHttps
             || !target.IsDefaultPort
             || target.Host.Equals(host, StringComparison.OrdinalIgnoreCase))
@@ -4130,6 +4332,11 @@ public static class BlockCheck
             return null;
         }
 
+        // На Windows Uri.TryCreate("//host/path", Absolute) трактует ссылку как UNC file:// —
+        // разворачиваем protocol-relative URL в https:// заранее.
+        if (raw.StartsWith("//", StringComparison.Ordinal) && !raw.StartsWith("///", StringComparison.Ordinal))
+            raw = "https:" + raw;
+
         var normalizedHost = host.Trim().TrimEnd('.');
         var normalizedCurrent = string.IsNullOrWhiteSpace(currentPath) ? "/" : currentPath.Trim();
         if (!normalizedCurrent.StartsWith('/'))
@@ -4157,7 +4364,7 @@ public static class BlockCheck
             return null;
         }
 
-        var pathAndQuery = target.PathAndQuery;
+        var pathAndQuery = target.GetComponents(UriComponents.PathAndQuery, UriFormat.UriEscaped);
         if (string.IsNullOrWhiteSpace(pathAndQuery)
             || pathAndQuery.IndexOfAny(['\r', '\n']) >= 0
             || string.Equals(pathAndQuery, normalizedCurrent, StringComparison.Ordinal))
@@ -4168,25 +4375,194 @@ public static class BlockCheck
         return pathAndQuery;
     }
 
-    internal static string? HeaderValue(byte[] buffer, int length, string name)
+    internal static IReadOnlyList<string> HeaderValues(byte[] buffer, int length, string name)
     {
-        var head = System.Text.Encoding.ASCII.GetString(buffer, 0, Math.Min(length, 16 * 1024));
+        var head = System.Text.Encoding.ASCII.GetString(buffer, 0, Math.Min(length, 32 * 1024));
+        var values = new List<string>();
+        bool firstLine = true;
 
         foreach (var line in head.Split("\r\n"))
         {
-            // Пустая строка — конец заголовков; дальше тело, и искать там
-            // нечего.
+            if (firstLine)
+            {
+                firstLine = false;
+                continue;
+            }
+
+            // Пустая строка — конец заголовков; дальше тело, и искать там нечего.
             if (line.Length == 0)
                 break;
 
             if (line.Length > name.Length && line[name.Length] == ':'
                 && line.StartsWith(name, StringComparison.OrdinalIgnoreCase))
             {
-                return line[(name.Length + 1)..].Trim();
+                values.Add(line[(name.Length + 1)..].Trim());
             }
         }
 
-        return null;
+        return values;
+    }
+
+    internal static string? HeaderValue(byte[] buffer, int length, string name)
+    {
+        var values = HeaderValues(buffer, length, name);
+        return values.Count > 0 ? values[0] : null;
+    }
+
+    /// <summary>
+    /// Инкрементальный парсер границ HTTP/1.1 <c>Transfer-Encoding: chunked</c>
+    /// (поддерживает пустой ответ <c>0\r\n\r\n</c>, chunk-extensions и трейлеры).
+    /// </summary>
+    internal struct ChunkedFrameTracker
+    {
+        private enum State
+        {
+            SizeLine,
+            SizeCr,
+            Data,
+            DataCr,
+            DataLf,
+            TrailerLineStart,
+            TrailerStartCr,
+            TrailerLine,
+            TrailerLineCr,
+            Done,
+            Invalid,
+        }
+
+        private State _state;
+        private long _remaining;
+        private bool _hasHexDigit;
+        private bool _inExtension;
+
+        public readonly bool IsDone => _state == State.Done;
+
+        public bool HasTrailingBytes { get; private set; }
+
+        public void Feed(ReadOnlySpan<byte> bytes)
+        {
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                if (_state == State.Done)
+                {
+                    HasTrailingBytes = true;
+                    return;
+                }
+
+                if (_state == State.Invalid)
+                    return;
+
+                byte b = bytes[i];
+                switch (_state)
+                {
+                    case State.SizeLine:
+                        if (b == '\r')
+                        {
+                            if (!_hasHexDigit)
+                            {
+                                _state = State.Invalid;
+                                return;
+                            }
+
+                            _state = State.SizeCr;
+                        }
+                        else if (b == ';')
+                        {
+                            _inExtension = true;
+                        }
+                        else if (!_inExtension)
+                        {
+                            int digit = HexDigit(b);
+                            if (digit >= 0)
+                            {
+                                if (_remaining > (long.MaxValue >> 4))
+                                {
+                                    _state = State.Invalid;
+                                    return;
+                                }
+
+                                _remaining = (_remaining << 4) | (uint)digit;
+                                _hasHexDigit = true;
+                            }
+                            else if (b is not ((byte)' ' or (byte)'\t'))
+                            {
+                                _state = State.Invalid;
+                                return;
+                            }
+                        }
+
+                        break;
+
+                    case State.SizeCr:
+                        if (b != '\n')
+                        {
+                            _state = State.Invalid;
+                            return;
+                        }
+
+                        _state = _remaining == 0 ? State.TrailerLineStart : State.Data;
+                        break;
+
+                    case State.Data:
+                    {
+                        long take = Math.Min(_remaining, bytes.Length - i);
+                        _remaining -= take;
+                        i += (int)take - 1;
+                        if (_remaining == 0)
+                            _state = State.DataCr;
+                        break;
+                    }
+
+                    case State.DataCr:
+                        if (b != '\r')
+                        {
+                            _state = State.Invalid;
+                            return;
+                        }
+
+                        _state = State.DataLf;
+                        break;
+
+                    case State.DataLf:
+                        if (b != '\n')
+                        {
+                            _state = State.Invalid;
+                            return;
+                        }
+
+                        _remaining = 0;
+                        _hasHexDigit = false;
+                        _inExtension = false;
+                        _state = State.SizeLine;
+                        break;
+
+                    case State.TrailerLineStart:
+                        _state = b == '\r' ? State.TrailerStartCr : State.TrailerLine;
+                        break;
+
+                    case State.TrailerStartCr:
+                        _state = b == '\n' ? State.Done : State.Invalid;
+                        break;
+
+                    case State.TrailerLine:
+                        if (b == '\r')
+                            _state = State.TrailerLineCr;
+                        break;
+
+                    case State.TrailerLineCr:
+                        _state = b == '\n' ? State.TrailerLineStart : State.Invalid;
+                        break;
+                }
+            }
+        }
+
+        private static int HexDigit(byte b) => b switch
+        {
+            >= (byte)'0' and <= (byte)'9' => b - '0',
+            >= (byte)'a' and <= (byte)'f' => b - 'a' + 10,
+            >= (byte)'A' and <= (byte)'F' => b - 'A' + 10,
+            _ => -1,
+        };
     }
 
     internal static int? ParseStatus(byte[] buffer, int length)

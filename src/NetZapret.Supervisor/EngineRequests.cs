@@ -90,9 +90,65 @@ public static class EngineRequests
         Converters = { new JsonStringEnumConverter() },
     };
 
+    /// <summary>Состояние ожидающей просьбы для <see cref="SendAsync"/>.</summary>
+    internal enum PendingState
+    {
+        /// <summary>Файл всё ещё содержит нашу просьбу.</summary>
+        Waiting,
+
+        /// <summary>Файл удалён — окно забрало просьбу.</summary>
+        Taken,
+
+        /// <summary>Файл перезаписан другим вызовом с другим идентификатором — наша просьба не дойдёт.</summary>
+        Superseded,
+    }
+
+    private static T WithRequestLock<T>(string path, Func<T> action)
+    {
+        var full = Path.GetFullPath(path).ToLowerInvariant();
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(full)))[..16];
+        var mutexName = @"Local\NetZapret.EngineRequests." + hash;
+
+        Mutex? mutex = null;
+        bool acquired = false;
+        try
+        {
+            mutex = new Mutex(initiallyOwned: false, name: mutexName);
+            try
+            {
+                acquired = mutex.WaitOne(TimeSpan.FromSeconds(2));
+            }
+            catch (AbandonedMutexException)
+            {
+                acquired = true;
+            }
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException)
+        {
+            mutex?.Dispose();
+            mutex = null;
+        }
+
+        try
+        {
+            return action();
+        }
+        finally
+        {
+            if (acquired && mutex is not null)
+            {
+                try { mutex.ReleaseMutex(); }
+                catch (ApplicationException) { }
+            }
+
+            mutex?.Dispose();
+        }
+    }
+
     /// <summary>Оставляет просьбу; прежняя, которую окно не забрало, заменяется.</summary>
     public static EngineRequest Ask(EngineVerb verb, string from, DateTimeOffset now, string? path = null)
     {
+        var target = path ?? RequestPath;
         var request = new EngineRequest
         {
             Id = Guid.NewGuid().ToString("N"),
@@ -101,7 +157,11 @@ public static class EngineRequests
             At = now,
         };
 
-        Write(path ?? RequestPath, JsonSerializer.Serialize(request, Options));
+        WithRequestLock(target, () =>
+        {
+            Write(target, JsonSerializer.Serialize(request, Options));
+            return 0;
+        });
 
         return request;
     }
@@ -117,74 +177,84 @@ public static class EngineRequests
     {
         path ??= RequestPath;
 
-        if (!File.Exists(path))
-            return null;
-
-        EngineRequest? request = null;
-
-        try
+        return WithRequestLock(path, () =>
         {
-            var raw = Core.AtomicFile.ReadAllTextWithRetry(path, attempts: 4, delayMs: 20);
-            request = JsonSerializer.Deserialize<EngineRequest>(raw, Options);
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return null;
-        }
-        catch (Exception ex) when (SupervisorState.IsBusy(ex))
-        {
-            // Файл занят в момент атомарной замены (AtomicFile.WriteAllText): не удаляем
-            // исправную просьбу, иначе отправитель решит, что её забрали, и зависнет на 3 минуты.
-            return null;
-        }
-        catch (Exception ex) when (ex is JsonException or NotSupportedException)
-        {
-            // Не просьба — мусор: убрать и забыть.
-        }
+            if (!File.Exists(path))
+                return (EngineRequest?)null;
 
-        try
-        {
-            File.Delete(path);
-        }
-        catch (Exception ex) when (SupervisorState.IsBusy(ex))
-        {
-            return null;
-        }
+            EngineRequest? request = null;
 
-        if (request is null || string.IsNullOrWhiteSpace(request.Id) || !Enum.IsDefined(request.Verb))
-            return null;
+            try
+            {
+                var raw = Core.AtomicFile.ReadAllTextWithRetry(path, attempts: 4, delayMs: 20);
+                request = JsonSerializer.Deserialize<EngineRequest>(raw, Options);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return null;
+            }
+            catch (Exception ex) when (SupervisorState.IsBusy(ex))
+            {
+                // Файл занят в момент атомарной замены (AtomicFile.WriteAllText): не удаляем
+                // исправную просьбу, иначе отправитель решит, что её забрали, и зависнет на 3 минуты.
+                return null;
+            }
+            catch (Exception ex) when (ex is JsonException or NotSupportedException)
+            {
+                // Не просьба — мусор: убрать и забыть.
+            }
 
-        // Из будущего — тоже не свежая: часы у просившего и у окна одни.
-        var age = now - request.At;
+            try
+            {
+                File.Delete(path);
+            }
+            catch (Exception ex) when (SupervisorState.IsBusy(ex))
+            {
+                return null;
+            }
 
-        if (age > Fresh || age < -Fresh)
-            return null;
+            if (request is null || string.IsNullOrWhiteSpace(request.Id) || !Enum.IsDefined(request.Verb))
+                return null;
 
-        return request with { From = Plain(request.From) };
+            // Из будущего — тоже не свежая: часы у просившего и у окна одни.
+            var age = now - request.At;
+
+            if (age > Fresh || age < -Fresh)
+                return null;
+
+            return request with { From = Plain(request.From) };
+        });
     }
 
     /// <summary>Лежит ли ещё просьба с этим номером — окно её не забрало.</summary>
-    public static bool Pending(string id, string? path = null)
+    public static bool Pending(string id, string? path = null) =>
+        CheckPending(id, path) == PendingState.Waiting;
+
+    internal static PendingState CheckPending(string id, string? path = null)
     {
         path ??= RequestPath;
 
         try
         {
             if (!File.Exists(path))
-                return false;
+                return PendingState.Taken;
 
             var raw = Core.AtomicFile.ReadAllTextWithRetry(path, attempts: 4, delayMs: 20);
-            return JsonSerializer.Deserialize<EngineRequest>(raw, Options)?.Id == id;
+            var parsed = JsonSerializer.Deserialize<EngineRequest>(raw, Options);
+            if (parsed is null || string.IsNullOrWhiteSpace(parsed.Id))
+                return PendingState.Taken;
+
+            return parsed.Id == id ? PendingState.Waiting : PendingState.Superseded;
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or JsonException or NotSupportedException)
         {
-            return false;
+            return PendingState.Taken;
         }
         catch (Exception ex) when (SupervisorState.IsBusy(ex))
         {
             // Временная блокировка чтения не доказывает, что просьбу уже забрали:
             // пока файл существует, ждём следующего опроса вместо ложного «принято».
-            return File.Exists(path);
+            return File.Exists(path) ? PendingState.Waiting : PendingState.Taken;
         }
     }
 
@@ -193,17 +263,22 @@ public static class EngineRequests
     {
         path ??= RequestPath;
 
-        if (!Pending(id, path))
-            return;
+        WithRequestLock(path, () =>
+        {
+            if (!Pending(id, path))
+                return 0;
 
-        try
-        {
-            File.Delete(path);
-        }
-        catch (Exception ex) when (SupervisorState.IsBusy(ex))
-        {
-            // Устареет сама: Take её не исполнит.
-        }
+            try
+            {
+                File.Delete(path);
+            }
+            catch (Exception ex) when (SupervisorState.IsBusy(ex))
+            {
+                // Устареет сама: Take её не исполнит.
+            }
+
+            return 0;
+        });
     }
 
     /// <summary>Ответ окна — просившему.</summary>
@@ -253,8 +328,22 @@ public static class EngineRequests
         try
         {
             var takeSw = Stopwatch.StartNew();
-            while (Pending(request.Id, requestPath))
+            while (true)
             {
+                var state = CheckPending(request.Id, requestPath);
+                if (state == PendingState.Taken)
+                    break;
+
+                if (state == PendingState.Superseded)
+                {
+                    // Другой процесс успел переписать файл просьбы. Если окно всё же успело
+                    // забрать и ответить на нашу до перезаписи — вернём ответ, иначе не висим 3 минуты.
+                    if (Answered(request.Id, replyPath) is { } earlyReply)
+                        return new EngineAsked(true, earlyReply);
+
+                    return new EngineAsked(false, null);
+                }
+
                 if (takeSw.Elapsed >= take)
                 {
                     Withdraw(request.Id, requestPath);

@@ -95,7 +95,7 @@ public sealed class SupervisorOptions
 /// по Ctrl+C. Взаимодействие между запусками программы идёт через файл
 /// состояния.
 /// </remarks>
-public sealed class ProcessSupervisor
+public sealed class ProcessSupervisor : IDisposable
 {
     private readonly IReadOnlyList<SupervisedService> _services;
     private readonly SupervisorOptions _options;
@@ -113,7 +113,14 @@ public sealed class ProcessSupervisor
 
     private SupervisorState? _lastSavedState;
     private readonly RollingLog? _log;
+    private int _logDisposed;
     private PowerResumeWatcher? _activePower;
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _logDisposed, 1) == 0)
+            _log?.Dispose();
+    }
 
     /// <summary>Подаёт событие питания Windows в работающий цикл надзора (для тестов).</summary>
     internal void SimulatePowerEvent(uint eventType) =>
@@ -448,7 +455,7 @@ public sealed class ProcessSupervisor
             }
             finally
             {
-                _log?.Dispose();
+                Dispose();
             }
         }
     }
@@ -669,6 +676,16 @@ public sealed class ProcessSupervisor
 
                 _nextRestartAt.Remove(service.Name);
                 await StartServiceAsync(service, cancellationToken);
+                SaveState();
+
+                // Если отложенный старт сорвался и служба ещё не Faulted, сразу ставим следующий backoff,
+                // а не ждём лишний CheckInterval до следующего тика.
+                if (_health[service.Name] == ServiceHealth.Dead)
+                {
+                    await ScheduleRestartAsync(service, cancellationToken);
+                    SaveState();
+                }
+
                 continue;
             }
 
@@ -692,6 +709,7 @@ public sealed class ProcessSupervisor
                 }
 
                 await ScheduleRestartAsync(service, cancellationToken);
+                SaveState();
                 continue;
             }
 
@@ -741,8 +759,9 @@ public sealed class ProcessSupervisor
                 // Движок ответил по Clash API, значит он жив: одиночные прошлые промахи
                 // (например, короткий фриз ОС) не должны копиться между живыми ответами
                 // и приводить к перезапуску исправного движка (отчёт NZ-CEAFDE, 16.12).
+                // Внешний сбой выходов подписки (UpstreamDown) не сбрасывает окно стабильности самого процесса.
                 _degradedStreak[service.Name] = 0;
-                SetHealth(service, SupervisorRules.HealthFor(check));
+                SetHealth(service, SupervisorRules.HealthFor(check), preserveHealthyWindow: true);
                 continue;
             }
 
@@ -753,7 +772,10 @@ public sealed class ProcessSupervisor
                 $"({_degradedStreak[service.Name]} из {_options.DegradedChecksBeforeRestart})");
 
             if (_degradedStreak[service.Name] >= _options.DegradedChecksBeforeRestart)
+            {
                 await ScheduleRestartAsync(service, cancellationToken);
+                SaveState();
+            }
         }
     }
 
@@ -781,8 +803,11 @@ public sealed class ProcessSupervisor
         var delay = ComputeBackoff(service.RestartCount);
         Log($"{service.Name}: перезапуск #{service.RestartCount} через {delay.TotalSeconds:0} с");
 
-        await service.StopAsync(cancellationToken);
+        // Останавливаем процесс с CancellationToken.None, чтобы отмена самого супервизора
+        // посреди перезапуска не оборвала StopAsync и не оставила осиротевший процесс.
+        await service.StopAsync(CancellationToken.None);
         SetHealth(service, ServiceHealth.Dead);
+        cancellationToken.ThrowIfCancellationRequested();
 
         if (delay <= TimeSpan.Zero)
         {
@@ -801,7 +826,7 @@ public sealed class ProcessSupervisor
     /// Время — только при смене: «выходы не отвечают с 23:30» говорит больше,
     /// чем «не отвечают», и отличает затяжную беду от минутной (26.09).
     /// </remarks>
-    private void SetHealth(SupervisedService service, ServiceHealth health)
+    private void SetHealth(SupervisedService service, ServiceHealth health, bool preserveHealthyWindow = false)
     {
         bool changed = !_health.TryGetValue(service.Name, out var was) || was != health;
         if (changed)
@@ -816,10 +841,10 @@ public sealed class ProcessSupervisor
         {
             service.Recovered();
 
-            if (changed || !_healthySinceUtc.ContainsKey(service.Name))
+            if (!_healthySinceUtc.ContainsKey(service.Name))
                 _healthySinceUtc[service.Name] = _options.UtcNow();
         }
-        else
+        else if (!preserveHealthyWindow)
         {
             _healthySinceUtc.Remove(service.Name);
         }
@@ -916,7 +941,8 @@ public sealed class ProcessSupervisor
     {
         private readonly object _gate = new();
         private TaskCompletionSource _waiter = CreateWaiter();
-        private bool _pending;
+        private long _signalGen;
+        private long _seenGen;
         private bool _disposed;
 
         private static TaskCompletionSource CreateWaiter() =>
@@ -930,7 +956,7 @@ public sealed class ProcessSupervisor
                 if (_disposed)
                     return;
 
-                _pending = true;
+                _signalGen++;
                 toComplete = _waiter;
                 _waiter = CreateWaiter();
             }
@@ -944,14 +970,19 @@ public sealed class ProcessSupervisor
             CancellationToken cancellationToken)
         {
             Task waitTask;
+            long observedGen;
             lock (_gate)
             {
-                if (_disposed || _pending)
+                if (_disposed)
+                    return;
+
+                if (_seenGen != _signalGen)
                 {
-                    _pending = false;
+                    _seenGen = _signalGen;
                     return;
                 }
 
+                observedGen = _seenGen;
                 waitTask = _waiter.Task;
             }
 
@@ -974,7 +1005,12 @@ public sealed class ProcessSupervisor
                 }
 
                 lock (_gate)
-                    _pending = false;
+                {
+                    // Помечаем обработанным только то поколение, которое разбудило это ожидание:
+                    // повторный Signal(), пришедший до захвата _gate, не потеряется.
+                    if (_seenGen < observedGen + 1)
+                        _seenGen = observedGen + 1;
+                }
 
                 cancellationToken.ThrowIfCancellationRequested();
                 return;

@@ -276,7 +276,7 @@ public static class HostsFile
 
         foreach (var (name, addresses) in Read(hostsPath))
         {
-            if (addresses.Count == 0 || ownAddress.Contains(name))
+            if (addresses.Count == 0 || addresses.All(IsBlocking) || ownAddress.Contains(name))
                 continue;
 
             // Чужие строки из Flowseal (.service/hosts) прибивают домены Discord к его

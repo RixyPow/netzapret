@@ -462,10 +462,14 @@ public sealed class ProxyProbe
             return succeeded;
         }
 
+        // Вычищаем возможные секреты (ключи WireGuard/UAPI из debug-лога, UUID, ссылки) на диске
+        // сразу после остановки sing-box, до чтения LogTail и сохранения файла в runtime/probe.
+        ProxyLogScrubber.ScrubFileQuietly(logPath);
+
         // Хвост читаем ДО дописывания нашей итоговой строки, чтобы разбор отказов REALITY
         // (RealityRefusal.LooksLikeMlkemRefusal) видел только подлинный вывод sing-box.
         var logTail = ReadLogTail(logPath, 15);
-        var finalError = failureError ?? "трафик через сервер не пошёл";
+        var finalError = ProxyLogScrubber.Scrub(failureError ?? "трафик через сервер не пошёл");
         AppendFailureSummary(logPath, stopwatch.Elapsed, port, options.Fragment, isReality, realityMlkem, finalError);
 
         return Failure(server, stopwatch.Elapsed, logPath, finalError, logTail);
@@ -586,7 +590,8 @@ public sealed class ProxyProbe
             var mode = isReality
                 ? $"порт {port}, fragment={fragment}, mlkem={(realityMlkem ? "да" : "нет")}"
                 : $"порт {port}, fragment={fragment}";
-            var line = $"[пробник {DateTime.Now:yyyy-MM-dd HH:mm:ss}] отказ за {elapsed.TotalMilliseconds:0} мс ({mode}): {error}{Environment.NewLine}";
+            var safeError = ProxyLogScrubber.Scrub(error);
+            var line = $"[пробник {DateTime.Now:yyyy-MM-dd HH:mm:ss}] отказ за {elapsed.TotalMilliseconds:0} мс ({mode}): {safeError}{Environment.NewLine}";
             File.AppendAllText(logPath, line, Utf8NoBom);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -603,7 +608,8 @@ public sealed class ProxyProbe
     {
         try
         {
-            var line = $"[пробник {DateTime.Now:yyyy-MM-dd HH:mm:ss}] повтор (mlkem={(realityMlkem ? "да" : "нет")}) тоже не прошёл за {elapsed.TotalMilliseconds:0} мс: {error}{Environment.NewLine}";
+            var safeError = ProxyLogScrubber.Scrub(error);
+            var line = $"[пробник {DateTime.Now:yyyy-MM-dd HH:mm:ss}] повтор (mlkem={(realityMlkem ? "да" : "нет")}) тоже не прошёл за {elapsed.TotalMilliseconds:0} мс: {safeError}{Environment.NewLine}";
             File.AppendAllText(logPath, line, Utf8NoBom);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -644,5 +650,70 @@ public sealed class ProxyProbe
         var name = new string(chars).Trim('_');
 
         return name.Length == 0 ? "server" : name[..Math.Min(name.Length, 48)];
+    }
+}
+
+/// <summary>
+/// Лёгкая вычистка секретов в временных журналах <c>probe-*.log</c> и <c>reach-*.log</c>
+/// (в сборке <c>NetZapret.Proxy</c>, которая не ссылается на <c>NetZapret.Supervisor</c>).
+/// </summary>
+internal static class ProxyLogScrubber
+{
+    private static readonly System.Text.RegularExpressions.Regex ProxyLink = new(
+        @"\b(?:vless|vmess|trojan|ss|ssr|shadowsocks|hysteria2?|hy2|tuic|juicity|wireguard|wg|vpn|socks(?:4a?|5h?)?|anytls|naive\+https|naive\+quic|molt|happ|clash|mihomo|sn|snell|shadowtls)://[^\s)\]""'<>]+",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    private static readonly System.Text.RegularExpressions.Regex HttpCredentials = new(
+        @"\b(https?://)[^\s/""'<>]+@",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    private static readonly System.Text.RegularExpressions.Regex KeyField = new(
+        @"((?:\\?[""'])?(?:password|passwd|passphrase|private[_-]?key|public[_-]?key|pre[_-]?shared[_-]?key|header[_-]?protection[_-]?key|secret[_-]?key|access[_-]?key|master[_-]?key|psk|short[_-]?id|shortId|uuid|token|api[_-]?key|auth[_-]?key|secret|auth[_-]?str|obfs[_-]?password|(?:proxy[_-])?authorization)(?:\\?[""'])?\s*[:=]\s*)(?!(?:Bearer|Basic)\b)(\\""[^""]*\\""|""[^""]*""|'[^']*'|[^\s,}\]]+)",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    private static readonly System.Text.RegularExpressions.Regex BearerOrBasic = new(
+        @"\b((?:Bearer|Basic)\s+)[A-Za-z0-9+/=._-]{4,}",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    private static readonly System.Text.RegularExpressions.Regex Uuid = new(
+        @"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b",
+        System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    public static string Scrub(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return text;
+
+        var result = text;
+        if (result.Contains("://", StringComparison.Ordinal))
+        {
+            result = ProxyLink.Replace(result, "<ссылка прокси скрыта>");
+            if (result.Contains('@'))
+                result = HttpCredentials.Replace(result, "$1<учётка скрыта>@");
+        }
+
+        result = BearerOrBasic.Replace(result, "$1<скрыто>");
+        result = KeyField.Replace(result, "$1\"<скрыто>\"");
+        result = Uuid.Replace(result, "<uuid>");
+        return result;
+    }
+
+    public static void ScrubFileQuietly(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+                return;
+
+            var raw = File.ReadAllText(path, Utf8NoBom);
+            var scrubbed = Scrub(raw);
+            if (!string.Equals(raw, scrubbed, StringComparison.Ordinal))
+                File.WriteAllText(path, scrubbed, Utf8NoBom);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 }

@@ -91,7 +91,7 @@ public sealed class DnsCryptService : SupervisedService
     /// замер серверов у медленной сети бывает дольше, а sing-box ждать нечего.
     /// </summary>
     public override Task<ServiceCheck> CheckFunctionalAsync(CancellationToken cancellationToken) =>
-        Task.FromResult(WinwsService.Ready(IsProcessAlive, _ready, StartedAt, DateTimeOffset.Now)
+        Task.FromResult(WinwsService.Ready(IsProcessAlive, _ready, ElapsedSinceStart)
             ? ServiceCheck.Healthy
             : ServiceCheck.Broken);
 }

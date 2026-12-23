@@ -277,8 +277,9 @@ public static class DiscordNodes
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan QuicTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan HttpStallWindow = TimeSpan.FromSeconds(3);
-    private const int HttpEnoughBodyBytes = 16 * 1024;
-    private const int HttpMaxReadBytes = 40 * 1024;
+    // 36 КБ выше потолка 16–32 КБ заморозки ТСПУ после TLS-рукопожатия.
+    private const int HttpEnoughBodyBytes = 36 * 1024;
+    private const int HttpMaxReadBytes = 48 * 1024;
 
     public sealed record TargetSpec(
         DiscordPartKind Kind,
@@ -443,8 +444,6 @@ public static class DiscordNodes
         int maxBytes = HttpMaxReadBytes,
         bool captureBody = false)
     {
-        int total = 0;
-
         try
         {
             using var client = ProbePorts.Client(address.AddressFamily);
@@ -461,6 +460,7 @@ public static class DiscordNodes
                 await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
                 {
                     TargetHost = sni,
+                    ApplicationProtocols = [SslApplicationProtocol.Http11],
                     CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
                 }, tlsLimit.Token).ConfigureAwait(false);
             }
@@ -482,11 +482,41 @@ public static class DiscordNodes
                 await ssl.WriteAsync(reqBytes, writeLimit.Token).ConfigureAwait(false);
             }
 
+            return await ReadHttpResponseAsync(ssl, rangeHeader, maxBytes, captureBody, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return (false, 0, null, "таймаут HTTPS");
+        }
+        catch (AuthenticationException ex)
+        {
+            return (false, 0, null, $"ошибка сертификата/TLS ({ex.Message})");
+        }
+        catch (Exception ex) when (ex is IOException or SocketException)
+        {
+            return (false, 0, null, $"обрыв HTTPS ({ex.GetBaseException().GetType().Name})");
+        }
+    }
+
+    internal static async Task<(bool Ok, int Bytes, string? Body, string Detail)> ReadHttpResponseAsync(
+        Stream stream,
+        string? rangeHeader,
+        int maxBytes,
+        bool captureBody,
+        CancellationToken cancellationToken)
+    {
+        const int HeaderCap = 16 * 1024;
+        int total = 0;
+
+        try
+        {
             var buffer = new byte[8 * 1024];
             var headerAcc = new MemoryStream(2048);
             var bodyAcc = captureBody ? new MemoryStream(Math.Min(maxBytes, 16 * 1024)) : null;
 
             bool headersParsed = false;
+            int interimSkipped = 0;
             int status = 0;
             int headerLen = 0;
             long? contentLength = null;
@@ -507,7 +537,7 @@ public static class DiscordNodes
                 int read;
                 try
                 {
-                    read = await ssl.ReadAsync(buffer, readLimit.Token).ConfigureAwait(false);
+                    read = await stream.ReadAsync(buffer, readLimit.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {
@@ -521,50 +551,87 @@ public static class DiscordNodes
 
                 if (!headersParsed)
                 {
-                    int toHeader = (int)Math.Min(read, 16 * 1024 - headerAcc.Length);
+                    int toHeader = (int)Math.Min(read, HeaderCap - headerAcc.Length);
                     if (toHeader > 0)
+                    {
+                        headerAcc.Position = headerAcc.Length;
                         headerAcc.Write(buffer, 0, toHeader);
-
-                    var raw = headerAcc.GetBuffer();
-                    int rawLen = (int)headerAcc.Length;
-                    int endIdx = FindHeaderEnd(raw.AsSpan(0, rawLen));
-                    if (endIdx < 0)
-                    {
-                        if (rawLen >= 16 * 1024)
-                            return (false, total, null, "некорректные заголовки HTTP после TLS");
-                        continue;
                     }
 
-                    headersParsed = true;
-                    headerLen = endIdx;
-                    ParseHttpHeaders(raw.AsSpan(0, headerLen), out status, out contentLength, out chunked);
-
-                    int bodyInAcc = rawLen - headerLen;
-                    if (bodyInAcc > 0)
+                    while (true)
                     {
-                        bodyBytes += bodyInAcc;
-                        UpdateTail(raw.AsSpan(headerLen, bodyInAcc), tail, ref tailLen);
-                        if (bodyAcc is not null)
+                        var raw = headerAcc.GetBuffer();
+                        int rawLen = (int)headerAcc.Length;
+                        int endIdx = FindHeaderEnd(raw.AsSpan(0, rawLen));
+                        if (endIdx < 0)
                         {
-                            int keep = Math.Min(bodyInAcc, maxBytes - (int)bodyAcc.Length);
-                            if (keep > 0)
-                                bodyAcc.Write(raw, headerLen, keep);
+                            if (rawLen >= HeaderCap)
+                                return (false, total, null, "некорректные заголовки HTTP после TLS");
+                            break;
                         }
-                    }
 
-                    // Если заголовок закончился в текущем буфере, но часть буфера не влезла в 16 КБ headerAcc,
-                    // остаток buffer[toHeader..read] относится к телу и не должен теряться.
-                    int leftover = read - toHeader;
-                    if (leftover > 0)
-                    {
-                        bodyBytes += leftover;
-                        UpdateTail(buffer.AsSpan(toHeader, leftover), tail, ref tailLen);
-                        if (bodyAcc is not null && bodyAcc.Length < maxBytes)
+                        ParseHttpHeaders(raw.AsSpan(0, endIdx), out status, out contentLength, out chunked);
+
+                        // Пропускаем промежуточные ответы 1xx (например 103 Early Hints / 100 Continue от Cloudflare),
+                        // кроме 101 Switching Protocols (после него поток переходит в другой протокол).
+                        if (status is >= 100 and < 200 and not 101 && interimSkipped < 4)
                         {
-                            int keep = Math.Min(leftover, maxBytes - (int)bodyAcc.Length);
-                            if (keep > 0)
-                                bodyAcc.Write(buffer, toHeader, keep);
+                            interimSkipped++;
+                            int rem = rawLen - endIdx;
+                            if (rem > 0)
+                                Buffer.BlockCopy(raw, endIdx, raw, 0, rem);
+                            headerAcc.SetLength(rem);
+                            headerAcc.Position = headerAcc.Length;
+                            status = 0;
+                            contentLength = null;
+                            chunked = false;
+
+                            // Если текущий read переполнил 16 КБ headerAcc, добираем остаток buffer[toHeader..read]
+                            // в освободившееся место, иначе следующий ReadAsync затрёт начало финальных заголовков/тела.
+                            if (toHeader < read)
+                            {
+                                int more = (int)Math.Min(read - toHeader, HeaderCap - headerAcc.Length);
+                                if (more > 0)
+                                {
+                                    headerAcc.Write(buffer, toHeader, more);
+                                    toHeader += more;
+                                }
+                            }
+
+                            continue;
                         }
+
+                        headersParsed = true;
+                        headerLen = endIdx;
+
+                        int bodyInAcc = rawLen - headerLen;
+                        if (bodyInAcc > 0)
+                        {
+                            bodyBytes += bodyInAcc;
+                            UpdateTail(raw.AsSpan(headerLen, bodyInAcc), tail, ref tailLen);
+                            if (bodyAcc is not null)
+                            {
+                                int keep = Math.Min(bodyInAcc, maxBytes - (int)bodyAcc.Length);
+                                if (keep > 0)
+                                    bodyAcc.Write(raw, headerLen, keep);
+                            }
+                        }
+
+                        // Если заголовок закончился в текущем буфере, но часть буфера не влезла в 16 КБ headerAcc,
+                        // остаток buffer[toHeader..read] относится к телу и не должен теряться.
+                        int leftover = read - toHeader;
+                        if (leftover > 0)
+                        {
+                            bodyBytes += leftover;
+                            UpdateTail(buffer.AsSpan(toHeader, leftover), tail, ref tailLen);
+                            if (bodyAcc is not null && bodyAcc.Length < maxBytes)
+                            {
+                                int keep = Math.Min(leftover, maxBytes - (int)bodyAcc.Length);
+                                if (keep > 0)
+                                    bodyAcc.Write(buffer, toHeader, keep);
+                            }
+                        }
+                        break;
                     }
                 }
                 else
@@ -603,10 +670,6 @@ public static class DiscordNodes
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return (false, total, null, total > 0 ? $"поток замер на {total} Б после TLS" : "таймаут HTTPS");
-        }
-        catch (AuthenticationException ex)
-        {
-            return (false, total, null, $"ошибка сертификата/TLS ({ex.Message})");
         }
         catch (Exception ex) when (ex is IOException or SocketException)
         {
@@ -688,6 +751,10 @@ public static class DiscordNodes
                      && value.Contains("chunked", StringComparison.OrdinalIgnoreCase))
                 chunked = true;
         }
+
+        // По RFC 9112 §6.3 при Transfer-Encoding: chunked заголовок Content-Length игнорируется.
+        if (chunked)
+            contentLength = null;
     }
 
     private static void UpdateTail(ReadOnlySpan<byte> chunk, byte[] tail, ref int tailLen)
@@ -1043,12 +1110,13 @@ public static class DiscordNodes
         {
             if (spec.Kind == DiscordPartKind.UpdateDownload)
             {
-                // Ждём до 2 с живой путь к файлу обновлений из манифеста updates.discord.com.
+                // Ждём до 4 с живой путь к файлу обновлений из манифеста updates.discord.com
+                // (2 с часто не хватало, пока Updates выполнял 2×TCP+TLS и читал манифест).
                 string? livePath = null;
                 try
                 {
                     using var waitLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    waitLimit.CancelAfter(TimeSpan.FromSeconds(2));
+                    waitLimit.CancelAfter(TimeSpan.FromSeconds(4));
                     livePath = await manifestPathReady.Task.WaitAsync(waitLimit.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -1066,27 +1134,33 @@ public static class DiscordNodes
             bool httpOk = false;
             string? capturedBody = null;
 
-            for (int attempt = 0; attempt < 2 && !httpOk; attempt++)
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var res = await ProbeHttpsAsync(
-                    primary,
-                    spec.Port,
-                    sni,
-                    usedHttpPath!,
-                    ConnectTimeout,
-                    cancellationToken,
-                    rangeHeader: usedHttpRange,
-                    captureBody: wantManifestBody).ConfigureAwait(false);
+                for (int attempt = 0; attempt < 2 && !httpOk; attempt++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var res = await ProbeHttpsAsync(
+                        primary,
+                        spec.Port,
+                        sni,
+                        usedHttpPath!,
+                        ConnectTimeout,
+                        cancellationToken,
+                        rangeHeader: usedHttpRange,
+                        captureBody: wantManifestBody).ConfigureAwait(false);
 
-                httpOk = res.Ok;
-                httpDetail = res.Detail;
-                if (res.Ok)
-                    capturedBody = res.Body;
+                    httpOk = res.Ok;
+                    httpDetail = res.Detail;
+                    if (res.Ok)
+                        capturedBody = res.Body;
+                }
             }
-
-            if (wantManifestBody)
-                manifestPathReady.TrySetResult(TryExtractManifestDownloadPath(capturedBody));
+            finally
+            {
+                // Гарантируем завершение ожидания UpdateDownload даже при отмене или ошибке.
+                if (wantManifestBody)
+                    manifestPathReady.TrySetResult(TryExtractManifestDownloadPath(capturedBody));
+            }
 
             if (!httpOk)
                 httpStalled = true;

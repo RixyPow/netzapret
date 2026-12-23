@@ -329,25 +329,22 @@ public static class DiscordTuneRun
         var file = path ?? AppSettings.DefaultPath;
         var before = AppSettings.Load(file);
         // appliedServicePins содержит только пины, реально записанные на этом шаге (для журнала и
-        // признака перезапуска); в сохранённой настройке объединяем их с уже стоявшими на tune.
+        // признака перезапуска); в сохранённой настройке объединяем их с уже стоявшими пинами
+        // (из tune и из прошлой настройки, чтобы повторный прогон не забыл старые пины при «выкл»).
         var savedTune = tune;
         if (tune is not null && appliedServicePins is { Count: > 0 })
         {
             var mergedIds = new List<string>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (tune.AppliedServicePins is not null)
+            foreach (var source in new[] { before.Discord?.AppliedServicePins, tune.AppliedServicePins, appliedServicePins })
             {
-                foreach (var id in tune.AppliedServicePins)
+                if (source is null)
+                    continue;
+                foreach (var id in source)
                 {
                     if (!string.IsNullOrWhiteSpace(id) && seen.Add(id))
                         mergedIds.Add(id);
                 }
-            }
-
-            foreach (var id in appliedServicePins)
-            {
-                if (!string.IsNullOrWhiteSpace(id) && seen.Add(id))
-                    mergedIds.Add(id);
             }
 
             savedTune = tune with { AppliedServicePins = mergedIds };
@@ -450,7 +447,7 @@ public static class DiscordTuneRun
                 return new([], $"пин «{solution.Name}» недоступен: {unavailable}");
             }
 
-            var prev = file.Entries.FirstOrDefault(e => e.Match == MatchKind.HostList && e.Matches(pin.RuleList));
+            var prev = file.Entries.FirstOrDefault(e => e.Enabled && e.Match == MatchKind.HostList && e.Matches(pin.RuleList));
             var recipe = prev is { Off: false, Mode: RoutingMode.Desync } ? prev.Recipe : null;
 
             var entry = new UserRuleEntry
@@ -468,7 +465,7 @@ public static class DiscordTuneRun
             bool removedPrevPin = false;
             try
             {
-                if (prev is { Special: RouteSpecial.ServicePin or RouteSpecial.RelayPin }
+                if (prev is { Enabled: true, Off: false, Special: RouteSpecial.ServicePin or RouteSpecial.RelayPin }
                     && (prev.Special != RouteSpecial.ServicePin || !string.Equals(prev.Pin, solution.Id, StringComparison.OrdinalIgnoreCase)))
                 {
                     RoutePins.Remove(prev, hostsPath, solutions);
@@ -479,7 +476,10 @@ public static class DiscordTuneRun
                 if (result?.Reverted is { } reverted)
                 {
                     if (removedPrevPin && prev is { Off: false, Enabled: true })
-                        RoutePins.Apply(prev, haveIpV6, hostsPath, solutions);
+                    {
+                        try { RoutePins.Apply(prev, haveIpV6, hostsPath, solutions); }
+                        catch (Exception restoreEx) when (restoreEx is IOException or UnauthorizedAccessException) { }
+                    }
                     UndoHostsOnly();
                     return new([], "hosts откатили сразу после записи — " + reverted);
                 }
@@ -1127,7 +1127,11 @@ public static class DiscordTuneRun
             }
             catch (IOException ex)
             {
-                return SkippedAll(groups, "не удалось записать временный список пробы: " + ex.Message);
+                // Сохраняем уже найденные рецепты для других групп, помечая ошибкой только оставшиеся.
+                var err = "не удалось записать временный список пробы: " + ex.Message;
+                foreach (var key in remaining)
+                    solved[key] = new DiscordRecipePick(null, null, err, triedCount.GetValueOrDefault(key), err);
+                break;
             }
 
             var profile = new OwnDesyncProfile

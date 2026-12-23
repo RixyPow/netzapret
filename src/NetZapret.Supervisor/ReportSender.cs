@@ -145,8 +145,8 @@ public static partial class ReportSender
                 Message: "Адрес приёмника отчётов ещё не настроен в этой сборке. Архив сохранён в папке reports — отправьте его в чат поддержки вручную.");
         }
 
-        var description = Clamp(submission.Description, MaxDescriptionChars);
-        if (description.Length == 0)
+        var rawDescription = (submission.Description ?? string.Empty).Trim();
+        if (rawDescription.Length == 0)
         {
             return new ReportSendResult(
                 Sent: false,
@@ -186,18 +186,21 @@ public static partial class ReportSender
 
         var extracted = ExtractMeta(submission.ArchivePath);
         var knownSecrets = SupportReport.CollectKnownSecrets();
-        var scrubbedDescription = Clamp(SupportReport.Redact(description, knownSecrets), MaxDescriptionChars);
+        // Вычищаем секреты ДО обрезки по длине, иначе длинное описание разрежет ключ/ссылку на границе 2000 символов.
+        var scrubbedDescription = Clamp(SupportReport.Redact(rawDescription, knownSecrets), MaxDescriptionChars);
         var scrubbedContact = NullIfEmpty(Clamp(
             submission.Contact is null ? null : SupportReport.Redact(submission.Contact, knownSecrets),
             MaxContactChars));
+        string? ScrubMeta(string? value) =>
+            NullIfEmpty(value is null ? null : SupportReport.Redact(value, knownSecrets));
         var prepared = submission with
         {
             Description = string.IsNullOrWhiteSpace(scrubbedDescription) ? "(описание очищено)" : scrubbedDescription,
             Contact = scrubbedContact,
-            Version = NullIfEmpty(submission.Version) ?? extracted.Version,
-            Mode = NullIfEmpty(submission.Mode) ?? extracted.Mode,
-            Isp = NullIfEmpty(submission.Isp) ?? extracted.Isp,
-            ErrorCodes = NullIfEmpty(submission.ErrorCodes) ?? extracted.ErrorCodes,
+            Version = ScrubMeta(NullIfEmpty(submission.Version) ?? extracted.Version),
+            Mode = ScrubMeta(NullIfEmpty(submission.Mode) ?? extracted.Mode),
+            Isp = ScrubMeta(NullIfEmpty(submission.Isp) ?? extracted.Isp),
+            ErrorCodes = ScrubMeta(NullIfEmpty(submission.ErrorCodes) ?? extracted.ErrorCodes),
         };
         var fileName = Path.GetFileName(submission.ArchivePath);
 
@@ -460,7 +463,7 @@ public static partial class ReportSender
 
     private static string ShortError(Exception ex)
     {
-        var text = ex.GetBaseException().Message.Trim();
+        var text = LogSecrets.Scrub(ex.GetBaseException().Message.Trim());
         return text.Length > 160 ? text[..160] + "…" : text;
     }
 
