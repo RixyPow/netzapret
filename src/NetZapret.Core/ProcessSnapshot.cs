@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
@@ -15,6 +16,8 @@ public static class ProcessSnapshot
     private const uint Th32csSnapProcess = 0x00000002;
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private const int ProcessCommandLineInformation = 60;
+    private const int ErrorInsufficientBuffer = 122;
+    private const int MaxExecutablePathChars = 32_768;
     private const int StatusInfoLengthMismatch = unchecked((int)0xC0000004);
     private const int StatusBufferTooSmall = unchecked((int)0xC0000023);
     private const int StatusBufferOverflow = unchecked((int)0x80000005);
@@ -45,28 +48,35 @@ public static class ProcessSnapshot
     }
 
     [DllImport("kernel32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool Process32FirstW(IntPtr hSnapshot, ref ProcessEntry32W lppe);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool Process32NextW(IntPtr hSnapshot, ref ProcessEntry32W lppe);
 
     [DllImport("kernel32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CloseHandle(IntPtr hObject);
 
     [DllImport("kernel32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern IntPtr OpenProcess(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, uint dwProcessId);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, char[] lpExeName, ref uint lpdwSize);
 
     [DllImport("ntdll.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern int NtQueryInformationProcess(
         IntPtr processHandle,
         int processInformationClass,
@@ -89,11 +99,28 @@ public static class ProcessSnapshot
 
         try
         {
-            var buffer = new char[1024];
-            uint size = (uint)buffer.Length;
-            return QueryFullProcessImageNameW(handle, 0, buffer, ref size) && size > 0
-                ? new string(buffer, 0, (int)size)
-                : null;
+            int capacity = 1024;
+            while (capacity <= MaxExecutablePathChars)
+            {
+                var buffer = ArrayPool<char>.Shared.Rent(capacity);
+                try
+                {
+                    uint size = (uint)buffer.Length;
+                    if (QueryFullProcessImageNameW(handle, 0, buffer, ref size))
+                        return size > 0 ? new string(buffer, 0, (int)size) : null;
+
+                    if (Marshal.GetLastWin32Error() != ErrorInsufficientBuffer)
+                        return null;
+                }
+                finally
+                {
+                    ArrayPool<char>.Shared.Return(buffer);
+                }
+
+                capacity *= 2;
+            }
+
+            return null;
         }
         finally
         {
@@ -123,7 +150,7 @@ public static class ProcessSnapshot
             int status = NtQueryInformationProcess(handle, ProcessCommandLineInformation, buffer, size, out uint needed);
 
             if ((status == StatusInfoLengthMismatch || status == StatusBufferTooSmall || status == StatusBufferOverflow)
-                && needed > 0
+                && needed >= (uint)Marshal.SizeOf<UnicodeString>()
                 && needed <= 1024 * 1024)
             {
                 // Обнуляем указатель до повторного выделения: при отказе AllocHGlobal
@@ -135,11 +162,19 @@ public static class ProcessSnapshot
                 status = NtQueryInformationProcess(handle, ProcessCommandLineInformation, buffer, size, out _);
             }
 
-            if (status != 0)
+            if (status != 0 || size < (uint)Marshal.SizeOf<UnicodeString>())
                 return null;
 
             var str = Marshal.PtrToStructure<UnicodeString>(buffer);
-            if (str.Length == 0 || str.Buffer == IntPtr.Zero)
+            if (str.Length == 0 || (str.Length & 1) != 0 || str.Buffer == IntPtr.Zero)
+                return null;
+
+            // Проверяем, что буфер UNICODE_STRING целиком лежит внутри выделенного блока:
+            // защищает от чтения за пределами кучи при повреждённом ответе ядра.
+            nuint start = unchecked((nuint)buffer.ToInt64());
+            nuint end = start + size;
+            nuint strPtr = unchecked((nuint)str.Buffer.ToInt64());
+            if (strPtr < start || strPtr > end || end - strPtr < str.Length)
                 return null;
 
             return Marshal.PtrToStringUni(str.Buffer, str.Length / 2);

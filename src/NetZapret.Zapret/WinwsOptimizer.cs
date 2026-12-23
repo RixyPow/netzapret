@@ -740,6 +740,7 @@ public static class WinwsOptimizer
 
                 if (body.StartsWith("circular", StringComparison.OrdinalIgnoreCase)
                     || body.StartsWith("shadow_probe", StringComparison.OrdinalIgnoreCase)
+                    || body.StartsWith("orchestra", StringComparison.OrdinalIgnoreCase)
                     || body.Contains(":strategy=", StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
@@ -816,13 +817,15 @@ public static class WinwsOptimizer
         {
             var bounds = part.Split('-');
 
-            if (bounds.Length == 1 && int.TryParse(bounds[0], out int one) && one is >= 1 and <= 65535)
+            if (bounds.Length == 1
+                && int.TryParse(bounds[0], NumberStyles.None, CultureInfo.InvariantCulture, out int one)
+                && one is >= 1 and <= 65535)
             {
                 ranges.Add((one, one));
             }
             else if (bounds.Length == 2
-                && int.TryParse(bounds[0], out int low)
-                && int.TryParse(bounds[1], out int high)
+                && int.TryParse(bounds[0], NumberStyles.None, CultureInfo.InvariantCulture, out int low)
+                && int.TryParse(bounds[1], NumberStyles.None, CultureInfo.InvariantCulture, out int high)
                 && low is >= 1 and <= 65535
                 && high is >= 1 and <= 65535
                 && low <= high)
@@ -917,7 +920,8 @@ public static class WinwsOptimizer
         bool hasUdp = profile.Any(a => a.StartsWith("--filter-udp=", StringComparison.OrdinalIgnoreCase));
         bool hasOtherL4 = profile.Any(a =>
             a.StartsWith("--filter-icmp=", StringComparison.OrdinalIgnoreCase)
-            || a.StartsWith("--filter-ipp=", StringComparison.OrdinalIgnoreCase));
+            || a.StartsWith("--filter-ipp=", StringComparison.OrdinalIgnoreCase)
+            || a.StartsWith("--filter-ipproto=", StringComparison.OrdinalIgnoreCase));
 
         if (hasOtherL4 || (hasTcp && hasUdp))
             return TransportKind.Other;
@@ -1131,7 +1135,7 @@ public static class WinwsOptimizer
 
                 foreach (var item in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
-                    if (item.StartsWith('!'))
+                    if (item.Contains('!'))
                         return new CoalesceEntry { Profile = profile, Transport = transport, Mergeable = false };
 
                     domains.Add(item.ToLowerInvariant());
@@ -1224,7 +1228,7 @@ public static class WinwsOptimizer
         return false;
     }
 
-    private static string BareHost(string entry) => entry.TrimStart('^', '!', '.').ToLowerInvariant();
+    private static string BareHost(string entry) => entry.TrimStart('^', '!', '*', '.').ToLowerInvariant();
 
     private static List<string> BuildMergedDomainProfile(
         string baseName,
@@ -1555,7 +1559,7 @@ public static class WinwsOptimizer
             foreach (var token in profile[i][prefix.Length..].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
                 // В --hostlist-domains= порядок исключений с '!' значим (winws2): не склеиваем такие списки.
-                if (checkExemptions && token.StartsWith('!'))
+                if (checkExemptions && token.Contains('!'))
                     return;
 
                 if (seen.Add(token))
@@ -1613,8 +1617,8 @@ public static class WinwsOptimizer
             if (token.Length == 0)
                 continue;
 
-            // Запятая и кавычка поломали бы разделитель --hostlist-domains=.
-            if (token.Contains(',') || token.Contains('"'))
+            // Запятая, кавычка, '#' без пробела и управляющие символы поломали бы --hostlist-domains=.
+            if (token.Contains(',') || token.Contains('"') || token.Contains('#') || token.Any(char.IsControl))
                 return false;
 
             if (!allowExemptions && token.Contains('!'))
@@ -1743,13 +1747,19 @@ public static class WinwsOptimizer
 
     private static bool IsValidIpOrCidr(string token)
     {
+        if (token.Contains('%'))
+            return false;
+
         int slash = token.IndexOf('/');
 
         if (slash < 0)
             return IPAddress.TryParse(token, out _);
 
-        if (!IPAddress.TryParse(token[..slash], out var addr) || !int.TryParse(token[(slash + 1)..], out int bits))
+        if (!IPAddress.TryParse(token[..slash], out var addr)
+            || !int.TryParse(token[(slash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out int bits))
+        {
             return false;
+        }
 
         int max = addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? 128 : 32;
         return bits >= 0 && bits <= max;

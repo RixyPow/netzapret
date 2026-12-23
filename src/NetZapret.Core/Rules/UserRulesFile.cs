@@ -633,7 +633,12 @@ public sealed record UserRuleEntry
         new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
 
     public bool Matches(string value) =>
-        string.Equals(Value, value, StringComparison.OrdinalIgnoreCase);
+        Match is MatchKind.HostList or MatchKind.IpSet
+            ? string.Equals(
+                Value.Trim().Replace('\\', '/'),
+                value.Trim().Replace('\\', '/'),
+                StringComparison.OrdinalIgnoreCase)
+            : string.Equals(Value, value, StringComparison.OrdinalIgnoreCase);
 
     public string DescribeMode() => Off ? "выключено"
         : Special != RouteSpecial.None ? RouteSpecials.Describe(Special, Pin)

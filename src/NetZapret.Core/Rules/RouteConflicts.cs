@@ -58,7 +58,7 @@ public static class RouteConflicts
         // что выше, по замыслу, и спором это не назвать. Владелец: «можно их
         // просто не высчитывать, как было и до этого».
         var byName = ruleSet.Rules
-            .Where(r => r.Enabled && r.Match is MatchKind.Domain or MatchKind.HostList)
+            .Where(r => r.Enabled && !r.Off && r.Match is MatchKind.Domain or MatchKind.HostList)
             .Where(r => r.Source != RuleSource.Fallback && !Services.ServiceCatalog.IsBulk(r.Value))
             .Select(rule => (Rule: rule, Zones: Zones(rule).ToList()))
             .Where(pair => pair.Zones.Count > 0)

@@ -178,11 +178,12 @@ public sealed class RuleEngine
         }
 
         bool sawUnevaluableDomain = false;
+        var evalHost = RoutingRule.NormalizeHost(connection.Hostname);
         string[]? hostSuffixes = null;
 
         foreach (var rule in _ruleSet.Rules)
         {
-            if (connection.Hostname is null
+            if (string.IsNullOrEmpty(evalHost)
                 && (rule.Match == MatchKind.Domain
                     || (rule.Match == MatchKind.HostList && rule.HostListDomains.Count > 0 && rule.HostListCidrs.Count == 0)))
             {
@@ -190,11 +191,11 @@ public sealed class RuleEngine
                 continue;
             }
 
-            if (connection.Hostname is null && rule.Match == MatchKind.HostList && rule.HostListDomains.Count > 0)
+            if (string.IsNullOrEmpty(evalHost) && rule.Match == MatchKind.HostList && rule.HostListDomains.Count > 0)
                 sawUnevaluableDomain = true;
 
-            if (rule.Match == MatchKind.HostList && hostSuffixes is null && connection.Hostname is { } host)
-                hostSuffixes = RoutingRule.BuildHostSuffixes(host);
+            if (rule.Match == MatchKind.HostList && hostSuffixes is null && !string.IsNullOrEmpty(evalHost))
+                hostSuffixes = RoutingRule.BuildHostSuffixes(evalHost);
 
             if (!rule.Matches(connection, hostSuffixes, out var reason))
                 continue;

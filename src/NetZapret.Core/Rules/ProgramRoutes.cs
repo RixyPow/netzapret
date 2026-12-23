@@ -334,10 +334,26 @@ public static class ProgramRoutes
         RuleEngine engine, string settingsPath, string? root = null)
     {
         var removed = new List<(string, string)>();
+        var programs = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var route in AppSettings.Load(settingsPath).ProgramRoutes)
         {
-            var list = DomainsPath(route.Program);
+            if (seen.Add(route.Program))
+                programs.Add(route.Program);
+        }
+
+        // Учитываем и единые правила MatchKind.Process → Proxy (rules.user.yaml):
+        // их вспомогательные списки доменов живут на диске без обязательной записи в settings.ProgramRoutes.
+        foreach (var program in HybridProxyPrograms(engine.RuleSet))
+        {
+            if (seen.Add(program))
+                programs.Add(program);
+        }
+
+        foreach (var program in programs)
+        {
+            var list = DomainsPath(program);
 
             var decided = Entries(list, root)
                 .Where(name => AddressInput.Normalize(name) is null)
@@ -349,7 +365,7 @@ public static class ProgramRoutes
                 continue;
 
             RemoveLines(list, decided, root);
-            removed.AddRange(decided.Select(name => (route.Program, name)));
+            removed.AddRange(decided.Select(name => (program, name)));
         }
 
         return removed;

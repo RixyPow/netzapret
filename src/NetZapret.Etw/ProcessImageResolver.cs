@@ -21,6 +21,9 @@ namespace NetZapret.Etw;
 public sealed class ProcessImageResolver
 {
     private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    private const int ErrorInsufficientBuffer = 122;
+    private const int MaxPathChars = 32_768;
+    private static readonly IntPtr InvalidHandleValue = new(-1);
     private const int Capacity = 4096;
     private static readonly TimeSpan HitLifetime = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan MissLifetime = TimeSpan.FromSeconds(15);
@@ -70,34 +73,52 @@ public sealed class ProcessImageResolver
     private static string? QueryImagePath(int pid)
     {
         var handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-        if (handle == IntPtr.Zero)
+        if (handle == IntPtr.Zero || handle == InvalidHandleValue)
             return null;
-
-        var buffer = ArrayPool<char>.Shared.Rent(1024);
 
         try
         {
-            int size = buffer.Length;
+            int capacity = 1024;
+            while (capacity <= MaxPathChars)
+            {
+                var buffer = ArrayPool<char>.Shared.Rent(capacity);
+                try
+                {
+                    int size = buffer.Length;
 
-            return QueryFullProcessImageNameW(handle, 0, buffer, ref size)
-                ? new string(buffer, 0, size)
-                : null;
+                    if (QueryFullProcessImageNameW(handle, 0, buffer, ref size))
+                        return size > 0 ? new string(buffer, 0, size) : null;
+
+                    if (Marshal.GetLastWin32Error() != ErrorInsufficientBuffer)
+                        return null;
+                }
+                finally
+                {
+                    ArrayPool<char>.Shared.Return(buffer);
+                }
+
+                capacity *= 2;
+            }
+
+            return null;
         }
         finally
         {
-            ArrayPool<char>.Shared.Return(buffer);
             CloseHandle(handle);
         }
     }
 
     [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern IntPtr OpenProcess(uint desiredAccess, [MarshalAs(UnmanagedType.Bool)] bool inheritHandle, int processId);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, [Out] char[] exeName, ref int size);
 
     [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CloseHandle(IntPtr handle);
 }

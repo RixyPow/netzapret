@@ -40,6 +40,7 @@ public static class ActiveTcpConnections
     private const int Ipv4RowSize = 24;
     private const int Ipv6RowSize = 56;
     private const int MaxResizeAttempts = 3;
+    private const int MaxTableBytes = 64 * 1024 * 1024;
 
     private const int V4State = 0;
     private const int V4LocalAddress = 4;
@@ -166,6 +167,9 @@ public static class ActiveTcpConnections
             // Таблица соединений меняется на лету — при росте буфера повторяем ограниченно.
             for (int attempt = 0; attempt < MaxResizeAttempts; attempt++)
             {
+                if (size <= 0 || size > MaxTableBytes - 1024)
+                    return rows;
+
                 int alloc = size + 1024;
                 buffer = Marshal.AllocHGlobal(alloc);
                 int requestSize = alloc;
@@ -196,6 +200,9 @@ public static class ActiveTcpConnections
 
     private static void ParseTable(List<TcpRow> rows, IntPtr buffer, int bufferSize, int addressFamily)
     {
+        if (bufferSize < HeaderSize)
+            return;
+
         int entryCount = Marshal.ReadInt32(buffer);
         int rowSize = addressFamily == AfInet ? Ipv4RowSize : Ipv6RowSize;
 

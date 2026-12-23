@@ -87,9 +87,29 @@ public static class HostListReader
         // лечь в одну отметку времени при той же длине, и вторая читалась бы
         // как первая. Свой список, правленный окном, перечитается и так.
         if (DateTime.UtcNow - info.LastWriteTimeUtc > TimeSpan.FromSeconds(2))
+        {
+            TrimCacheIfNeeded();
             Kept[key] = new KeptList(info.LastWriteTimeUtc, info.Length, new WeakReference<string[]>(names));
+        }
 
         return names;
+    }
+
+    private const int MaxKeptEntries = 256;
+
+    private static void TrimCacheIfNeeded()
+    {
+        if (Kept.Count < MaxKeptEntries)
+            return;
+
+        foreach (var entry in Kept)
+        {
+            if (!entry.Value.Names.TryGetTarget(out _))
+                Kept.TryRemove(entry.Key, out _);
+        }
+
+        if (Kept.Count >= MaxKeptEntries)
+            Kept.Clear();
     }
 
     /// <summary>

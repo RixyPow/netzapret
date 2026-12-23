@@ -643,6 +643,9 @@ public static class RouteShadowing
         for (int i = 0; i < updatedEntries.Count; i++)
         {
             var e = updatedEntries[i];
+            if (!e.Enabled || e.Off)
+                continue;
+
             userRank.TryAdd((e.Match, NormalizeKey(e.Match, e.Value)), i);
         }
 
@@ -830,9 +833,9 @@ public static class RouteShadowing
         int dot = domain.IndexOf('.');
         while (dot >= 0 && dot + 1 < domain.Length)
         {
-            var parent = domain[(dot + 1)..];
-            if (parent.Contains('.'))
-                yield return parent;
+            // Отдаём и одноуровневые TLD-зоны (например *.gg над *.discord.gg):
+            // фоновые RuZones (RuleSource.Fallback) отфильтрованы заранее.
+            yield return domain[(dot + 1)..];
 
             dot = domain.IndexOf('.', dot + 1);
         }
@@ -876,7 +879,9 @@ public static class RouteShadowing
 
         for (int i = 0; i < entries.Count; i++)
         {
-            if (entries[i].Match == match
+            if (entries[i].Enabled
+                && !entries[i].Off
+                && entries[i].Match == match
                 && string.Equals(NormalizeKey(entries[i].Match, entries[i].Value), targetKey, StringComparison.Ordinal))
             {
                 return i;

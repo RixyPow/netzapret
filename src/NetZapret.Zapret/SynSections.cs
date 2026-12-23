@@ -33,14 +33,194 @@ public sealed record SynSection(string Section, string List, string? Service, Se
 /// </remarks>
 public static class SynSections
 {
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IReadOnlyList<string>, AddressOwners> OwnersCache = new();
+    private const int MaxFileCacheEntries = 64;
+    private const int MaxInlineCacheEntries = 128;
 
-    private static AddressOwners OwnersFor(IReadOnlyList<string> ranges) =>
-        OwnersCache.GetValue(ranges, static r => AddressOwners.From(("list", r.ToArray())));
+    private sealed class CachedFileOwners(DateTime writeTimeUtc, long length, AddressOwners owners, long lastUsed)
+    {
+        public DateTime WriteTimeUtc { get; } = writeTimeUtc;
+        public long Length { get; } = length;
+        public AddressOwners Owners { get; } = owners;
+        public long LastUsed = lastUsed;
+    }
+
+    private sealed class CachedInlineOwners(AddressOwners owners, long lastUsed)
+    {
+        public AddressOwners Owners { get; } = owners;
+        public long LastUsed = lastUsed;
+    }
+
+    private static readonly object CacheLock = new();
+    private static readonly Dictionary<string, CachedFileOwners> FileOwnersCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, CachedInlineOwners> InlineOwnersCache = new(StringComparer.OrdinalIgnoreCase);
+    private static long _cacheClock;
+
+    internal static int CachedFileCount
+    {
+        get { lock (CacheLock) return FileOwnersCache.Count; }
+    }
+
+    internal static int CachedInlineCount
+    {
+        get { lock (CacheLock) return InlineOwnersCache.Count; }
+    }
+
+    internal static void ClearCache()
+    {
+        lock (CacheLock)
+        {
+            FileOwnersCache.Clear();
+            InlineOwnersCache.Clear();
+        }
+    }
+
+    private static AddressOwners OwnersForFile(string list, string? zapretRoot)
+    {
+        var path = ResolveListPath(list, zapretRoot);
+        if (path is null)
+            return AddressOwners.None;
+
+        FileInfo info;
+        try
+        {
+            info = new FileInfo(path);
+            info.Refresh();
+            if (!info.Exists)
+                return AddressOwners.None;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return AddressOwners.None;
+        }
+
+        var full = info.FullName;
+        var writeUtc = info.LastWriteTimeUtc;
+        var length = info.Length;
+
+        lock (CacheLock)
+        {
+            if (FileOwnersCache.TryGetValue(full, out var hit)
+                && hit.WriteTimeUtc == writeUtc
+                && hit.Length == length)
+            {
+                hit.LastUsed = ++_cacheClock;
+                return hit.Owners;
+            }
+        }
+
+        var ranges = AddressListReader.Expand([full], null, out _);
+        var built = ranges.Count == 0 ? AddressOwners.None : AddressOwners.From(("list", ranges.ToArray()));
+
+        // Как в HostListReader и AddressListReader: только что записанный файл (< 2 с)
+        // не кэшируем, чтобы быстрая перезапись той же длины в тот же штамп не отдала старые сети.
+        if (DateTime.UtcNow - writeUtc > TimeSpan.FromSeconds(2))
+        {
+            lock (CacheLock)
+            {
+                if (FileOwnersCache.Count >= MaxFileCacheEntries && !FileOwnersCache.ContainsKey(full))
+                {
+                    string? oldest = null;
+                    long oldestTick = long.MaxValue;
+                    foreach (var (key, entry) in FileOwnersCache)
+                    {
+                        if (entry.LastUsed < oldestTick)
+                        {
+                            oldestTick = entry.LastUsed;
+                            oldest = key;
+                        }
+                    }
+
+                    if (oldest is not null)
+                        FileOwnersCache.Remove(oldest);
+                }
+
+                FileOwnersCache[full] = new CachedFileOwners(writeUtc, length, built, ++_cacheClock);
+            }
+        }
+
+        return built;
+    }
+
+    private static AddressOwners OwnersForInline(IReadOnlyList<string> items)
+    {
+        if (items.Count == 0)
+            return AddressOwners.None;
+
+        var key = string.Join(',', items);
+
+        lock (CacheLock)
+        {
+            if (InlineOwnersCache.TryGetValue(key, out var hit))
+            {
+                hit.LastUsed = ++_cacheClock;
+                return hit.Owners;
+            }
+        }
+
+        // Инлайн-списки (--ipset-ip= / --ipset-exclude-ip=) содержат только IP/CIDR
+        // и не зависят от файловой системы или zapretRoot.
+        var built = AddressOwners.From(("list", items.ToArray()));
+
+        lock (CacheLock)
+        {
+            if (InlineOwnersCache.Count >= MaxInlineCacheEntries && !InlineOwnersCache.ContainsKey(key))
+            {
+                string? oldest = null;
+                long oldestTick = long.MaxValue;
+                foreach (var (k, entry) in InlineOwnersCache)
+                {
+                    if (entry.LastUsed < oldestTick)
+                    {
+                        oldestTick = entry.LastUsed;
+                        oldest = k;
+                    }
+                }
+
+                if (oldest is not null)
+                    InlineOwnersCache.Remove(oldest);
+            }
+
+            InlineOwnersCache[key] = new CachedInlineOwners(built, ++_cacheClock);
+        }
+
+        return built;
+    }
+
+    private static string? ResolveListPath(string entry, string? zapretRoot)
+    {
+        var trimmed = entry.Trim().Trim('"');
+        if (trimmed.Length == 0)
+            return null;
+
+        try
+        {
+            if (Path.IsPathRooted(trimmed))
+                return File.Exists(trimmed) ? Path.GetFullPath(trimmed) : null;
+
+            var relative = trimmed.Replace('/', Path.DirectorySeparatorChar);
+
+            if (!string.IsNullOrEmpty(zapretRoot))
+            {
+                var underRoot = Path.Combine(zapretRoot, relative);
+                if (File.Exists(underRoot))
+                    return Path.GetFullPath(underRoot);
+            }
+
+            var underCwd = Path.Combine(Directory.GetCurrentDirectory(), relative);
+            return File.Exists(underCwd) ? Path.GetFullPath(underCwd) : null;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>Первая секция, которая возьмёт SYN к <paramref name="address"/> на <paramref name="port"/>; <c>null</c> — никакая.</summary>
     public static SynSection? Find(ZapretPreset preset, string? zapretRoot, IPAddress address, int port)
     {
+        if (address.IsIPv4MappedToIPv6)
+            address = address.MapToIPv4();
+
         string text = address.ToString();
 
         foreach (var section in preset.Sections)
@@ -68,9 +248,7 @@ public static class SynSections
 
             foreach (var list in section.IpSetPaths)
             {
-                var ranges = AddressListReader.Expand([list], zapretRoot, out _);
-
-                if (OwnersFor(ranges).Of(text) is null)
+                if (OwnersForFile(list, zapretRoot).Of(text) is null)
                     continue;
 
                 if (section.IsPassThrough)
@@ -83,8 +261,7 @@ public static class SynSections
 
             if (inlineIps.Count > 0)
             {
-                var ranges = AddressListReader.Expand(inlineIps, zapretRoot, out _);
-                if (OwnersFor(ranges).Of(text) is not null)
+                if (OwnersForInline(inlineIps).Of(text) is not null)
                 {
                     if (section.IsPassThrough)
                         return null;
@@ -103,12 +280,11 @@ public static class SynSections
         {
             if (arg.StartsWith("--ipset-exclude=", StringComparison.OrdinalIgnoreCase))
             {
-                var path = arg["--ipset-exclude=".Length..].Trim();
+                var path = arg["--ipset-exclude=".Length..].Trim().Trim('"');
                 if (path.Length == 0)
                     continue;
 
-                var ranges = AddressListReader.Expand([path], zapretRoot, out _);
-                if (OwnersFor(ranges).Of(addressText) is not null)
+                if (OwnersForFile(path, zapretRoot).Of(addressText) is not null)
                     return true;
             }
             else if (arg.StartsWith("--ipset-exclude-ip=", StringComparison.OrdinalIgnoreCase))
@@ -118,8 +294,7 @@ public static class SynSections
                 if (items.Length == 0)
                     continue;
 
-                var ranges = AddressListReader.Expand(items, zapretRoot, out _);
-                if (OwnersFor(ranges).Of(addressText) is not null)
+                if (OwnersForInline(items).Of(addressText) is not null)
                     return true;
             }
         }
@@ -147,6 +322,9 @@ public static class SynSections
     /// <summary>Входит ли порт в запись <c>--filter-tcp</c> вида <c>80,443-65535</c> (с учётом <c>*</c> и отрицаний <c>~порт</c>).</summary>
     public static bool PortsInclude(string spec, int port)
     {
+        if (port is < 1 or > 65535)
+            return false;
+
         bool hasPositive = false;
         bool matchedPositive = false;
         bool hasNegative = false;

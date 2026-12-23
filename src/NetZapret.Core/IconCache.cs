@@ -28,6 +28,7 @@ public static class IconCache
     private const uint ByIdList = 0;
 
     [DllImport("shell32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern void SHChangeNotify(int eventId, uint flags, IntPtr item1, IntPtr item2);
 
     /// <summary>

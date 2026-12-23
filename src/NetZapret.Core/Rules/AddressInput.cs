@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 
@@ -34,7 +35,7 @@ public static class AddressInput
         int slash = raw.IndexOf('/');
         var addressPart = slash < 0 ? raw : raw[..slash];
 
-        if (!IPAddress.TryParse(addressPart, out var address))
+        if (addressPart.Contains('%') || !IPAddress.TryParse(addressPart, out var address))
             return null;
 
         bool v4 = address.AddressFamily == AddressFamily.InterNetwork;
@@ -46,12 +47,25 @@ public static class AddressInput
             return null;
 
         if (slash < 0)
-            return address.ToString();
+            return (address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address).ToString();
 
         int bits = v4 ? 32 : 128;
 
-        if (!int.TryParse(raw[(slash + 1)..], out var prefix) || prefix < 1 || prefix > bits)
+        if (!int.TryParse(raw[(slash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var prefix)
+            || prefix < 1 || prefix > bits)
+        {
             return null;
+        }
+
+        if (address.IsIPv4MappedToIPv6 && prefix >= 96)
+        {
+            if (prefix == 96)
+                return null;
+
+            address = address.MapToIPv4();
+            bits = 32;
+            prefix -= 96;
+        }
 
         if (prefix == bits)
             return address.ToString();

@@ -156,7 +156,11 @@ public static class SubscriptionParser
         var fields = ParseUserInfo(userInfo);
 
         long Field(string name) =>
-            fields.TryGetValue(name, out var value) && long.TryParse(value, out var parsed) ? parsed : 0;
+            fields.TryGetValue(name, out var value)
+            && long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+            && parsed > 0
+                ? parsed
+                : 0;
 
         long expire = Field("expire");
 
@@ -175,6 +179,7 @@ public static class SubscriptionParser
             TotalBytes = Field("total"),
             ExpiresAt = expire is > 0 and <= maxUnixSeconds ? DateTimeOffset.FromUnixTimeSeconds(expire) : null,
             UpdateIntervalHours = double.TryParse(updateInterval, NumberStyles.Float, CultureInfo.InvariantCulture, out var hours)
+                && double.IsFinite(hours) && hours > 0
                 ? hours
                 : null,
             SupportUrl = WebLink(extra?.Invoke("support-url")),

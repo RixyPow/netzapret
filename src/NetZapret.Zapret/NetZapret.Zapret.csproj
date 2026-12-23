@@ -11,6 +11,7 @@
   -->
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.10" />
+    <InternalsVisibleTo Include="NetZapret.Core.Tests" />
   </ItemGroup>
 
 </Project>

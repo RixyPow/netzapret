@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using NetZapret.Core.Rules;
@@ -127,24 +128,45 @@ public sealed class AddressOwners
         var v4 = new List<(uint From, uint To)>();
         var v6 = new List<IpCidrRange>();
 
-        foreach (var text in ranges)
+        foreach (var raw in ranges)
         {
-            int slash = text.IndexOf('/');
-
-            if (slash < 0 || !IPAddress.TryParse(text[..slash], out var ip) || !int.TryParse(text[(slash + 1)..], out int bits))
+            var text = raw?.Trim();
+            if (string.IsNullOrEmpty(text))
                 continue;
+
+            int slash = text.IndexOf('/');
+            var addrPart = slash < 0 ? text : text[..slash];
+
+            if (addrPart.Contains('%') || !IPAddress.TryParse(addrPart, out var ip))
+                continue;
+
+            // Отсекаем сокращённую запись вроде «42» (IPAddress.TryParse превратил бы её в 0.0.0.42).
+            if (ip.AddressFamily == AddressFamily.InterNetwork && addrPart.Count(c => c == '.') != 3)
+                continue;
+
+            int maxBits = ip.AddressFamily == AddressFamily.InterNetworkV6 ? 128 : 32;
+            int bits = maxBits;
+
+            if (slash >= 0)
+            {
+                if (!int.TryParse(text[(slash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out bits)
+                    || bits < 0 || bits > maxBits)
+                {
+                    continue;
+                }
+            }
+
+            if (ip.IsIPv4MappedToIPv6 && bits >= 96)
+            {
+                ip = ip.MapToIPv4();
+                bits -= 96;
+            }
 
             if (ip.AddressFamily == AddressFamily.InterNetworkV6)
             {
-                if (bits is < 0 or > 128)
-                    continue;
-
-                v6.Add(IpCidrRange.Parse(text));
+                v6.Add(IpCidrRange.Parse($"{ip}/{bits}"));
                 continue;
             }
-
-            if (bits is < 0 or > 32)
-                continue;
 
             uint mask = bits == 0 ? 0 : uint.MaxValue << (32 - bits);
             uint from = ToUInt(ip) & mask;

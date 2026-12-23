@@ -242,8 +242,17 @@ public static class AmneziaKey
 
     private static void Line(StringBuilder text, string key, string? value)
     {
-        if (!string.IsNullOrWhiteSpace(value))
-            text.Append(key).Append(" = ").AppendLine(value.Trim());
+        if (string.IsNullOrWhiteSpace(value))
+            return;
+
+        // Убираем переводы строк, чтобы значение из JSON не могло внедрить
+        // лишние директивы или секции в собираемый файл WireGuard.
+        var clean = value.Replace("\r", string.Empty, StringComparison.Ordinal)
+            .Replace("\n", string.Empty, StringComparison.Ordinal)
+            .Trim();
+
+        if (clean.Length > 0)
+            text.Append(key).Append(" = ").AppendLine(clean);
     }
 
     private static JsonObject Decode(string key)

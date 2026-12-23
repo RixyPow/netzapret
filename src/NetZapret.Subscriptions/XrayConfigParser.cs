@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 
 namespace NetZapret.Subscriptions;
@@ -30,7 +31,7 @@ public static class XrayConfigParser
     /// <summary>Похоже ли тело на конфиг, а не на список ссылок.</summary>
     public static bool LooksLikeConfig(string body)
     {
-        var text = body.TrimStart();
+        var text = body.TrimStart().TrimStart('\uFEFF').TrimStart();
 
         return text.StartsWith('{') || text.StartsWith('[');
     }
@@ -177,7 +178,7 @@ public static class XrayConfigParser
                 encryption = Empty(Text(user, "encryption"));
                 if (kind == ProxyProtocol.Vmess)
                 {
-                    alterId = Number(user, "alterId");
+                    alterId = Math.Max(0, Number(user, "alterId"));
                     method = Empty(Text(user, "security"));
                 }
             }
@@ -558,7 +559,7 @@ public static class XrayConfigParser
         return value.ValueKind switch
         {
             JsonValueKind.Number when value.TryGetInt32(out var number) => number,
-            JsonValueKind.String when int.TryParse(value.GetString(), out var text) => text,
+            JsonValueKind.String when int.TryParse(value.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var text) => text,
             _ => 0,
         };
     }
@@ -572,7 +573,7 @@ public static class XrayConfigParser
         return value.ValueKind switch
         {
             JsonValueKind.Number when value.TryGetUInt16(out var number) => number,
-            JsonValueKind.String when ushort.TryParse(value.GetString(), out var text) => text,
+            JsonValueKind.String when ushort.TryParse(value.GetString(), NumberStyles.None, CultureInfo.InvariantCulture, out var text) => text,
             _ => 0,
         };
     }

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using NetZapret.Core.Connections;
@@ -224,8 +225,8 @@ public sealed class RoutingRule
 
             case MatchKind.Domain:
             {
-                var host = connection.Hostname;
-                if (host is null)
+                var host = NormalizeHost(connection.Hostname);
+                if (string.IsNullOrEmpty(host))
                     return false;
 
                 if (!_glob!.IsMatch(host))
@@ -250,9 +251,9 @@ public sealed class RoutingRule
 
             case MatchKind.HostList:
             {
-                var host = connection.Hostname;
+                var host = NormalizeHost(connection.Hostname);
 
-                if (host is not null && _hostGlobs is not null)
+                if (!string.IsNullOrEmpty(host) && _hostGlobs is not null)
                 {
                     if (_hostZones is not null && InZones(_hostZones, host, hostSuffixes))
                     {
@@ -400,6 +401,10 @@ public sealed class RoutingRule
 
         return new CompiledList(zones, globs);
     }
+
+    /// <summary>Снимает завершающие точки FQDN («example.com.» → «example.com») без лишних аллокаций в обычном случае.</summary>
+    internal static string? NormalizeHost(string? host) =>
+        host is not null && host.EndsWith('.') ? host.TrimEnd('.') : host;
 
     /// <summary>Хвосты имени для повторного поиска по множеству зон без лишних выделений на каждое правило.</summary>
     internal static string[] BuildHostSuffixes(string host)
@@ -620,7 +625,7 @@ public sealed class IpCidrRange
         var slash = text.IndexOf('/');
 
         string addressPart = slash < 0 ? text : text[..slash];
-        if (!IPAddress.TryParse(addressPart, out var address))
+        if (addressPart.Contains('%') || !IPAddress.TryParse(addressPart, out var address))
             throw new RuleConfigurationException($"'{value}' не разбирается как IP или CIDR.");
 
         int maxBits = address.AddressFamily == AddressFamily.InterNetworkV6 ? 128 : 32;
@@ -628,8 +633,19 @@ public sealed class IpCidrRange
 
         if (slash >= 0)
         {
-            if (!int.TryParse(text[(slash + 1)..], out prefixLength) || prefixLength < 0 || prefixLength > maxBits)
+            if (!int.TryParse(text[(slash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out prefixLength)
+                || prefixLength < 0 || prefixLength > maxBits)
+            {
                 throw new RuleConfigurationException($"'{value}': длина префикса должна быть в диапазоне 0..{maxBits}.");
+            }
+        }
+
+        // Разворачиваем IPv4-mapped IPv6 (::ffff:a.b.c.d и ::ffff:a.b.c.0/120) в IPv4:
+        // иначе Contains разворачивает входной адрес в IPv4 и никогда не совпадает с _family == InterNetworkV6.
+        if (address.IsIPv4MappedToIPv6 && prefixLength >= 96)
+        {
+            address = address.MapToIPv4();
+            prefixLength -= 96;
         }
 
         return new IpCidrRange(address.GetAddressBytes(), prefixLength, address.AddressFamily);

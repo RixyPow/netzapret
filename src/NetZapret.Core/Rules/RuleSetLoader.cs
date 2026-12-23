@@ -376,6 +376,9 @@ public static class RuleSetLoader
         {
             var raw = rawRules[i];
 
+            if (raw is null)
+                throw new RuleConfigurationException($"Правило #{i}: пустая запись правила.");
+
             if (string.IsNullOrWhiteSpace(raw.Value))
                 throw new RuleConfigurationException($"Правило #{i}: не задано поле 'value'.");
 
@@ -423,6 +426,7 @@ public static class RuleSetLoader
         var defaultServer = string.IsNullOrWhiteSpace(dto.Default?.Server) ? null : dto.Default!.Server!.Trim();
 
         var capture = (dto.Capture ?? [])
+            .Where(entry => !string.IsNullOrWhiteSpace(entry))
             .Select(entry => Relocate(entry.Trim()))
             .ToList();
 

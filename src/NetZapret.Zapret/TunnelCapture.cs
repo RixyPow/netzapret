@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 
@@ -269,8 +270,10 @@ public static class TunnelCapture
         // Адреса нашего TUN — тем же сравнением, что серверы: пакет с ними
         // идёт в туннель или из него, а через десинк он пройдёт на выходе
         // из sing-box (TunnelEndpoints.TunAddresses, замер 01.10).
-        foreach (var server in (tun ?? []).Concat(servers))
+        foreach (var raw in (tun ?? []).Concat(servers))
         {
+            var server = raw.IsIPv4MappedToIPv6 ? raw.MapToIPv4() : raw;
+
             // Адрес IPv6 — без зоны (%12): в фильтре ей места нет.
             var (field, text) = server.AddressFamily switch
             {
@@ -298,9 +301,10 @@ public static class TunnelCapture
         var parts = range.Trim().Split('/');
 
         if (parts.Length != 2
+            || parts[0].Contains('%')
             || !IPAddress.TryParse(parts[0], out var address)
             || address.AddressFamily != AddressFamily.InterNetwork
-            || !int.TryParse(parts[1], out int bits)
+            || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int bits)
             || bits is < 8 or > 32)
         {
             return null;
@@ -353,7 +357,7 @@ public static class TunnelCapture
 
         var parts = cidr.Trim().Split('/');
 
-        if (parts.Length > 2 || !IPAddress.TryParse(parts[0], out var address))
+        if (parts.Length > 2 || parts[0].Contains('%') || !IPAddress.TryParse(parts[0], out var address))
             return null;
 
         int width = address.AddressFamily switch
@@ -365,8 +369,20 @@ public static class TunnelCapture
 
         int bits = width;
 
-        if (width == 0 || (parts.Length == 2 && (!int.TryParse(parts[1], out bits) || bits < 0 || bits > width)))
+        if (width == 0
+            || (parts.Length == 2
+                && (!int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out bits)
+                    || bits < 0 || bits > width)))
+        {
             return null;
+        }
+
+        if (address.IsIPv4MappedToIPv6 && bits >= 96)
+        {
+            address = address.MapToIPv4();
+            width = 32;
+            bits -= 96;
+        }
 
         UInt128 value = 0;
 

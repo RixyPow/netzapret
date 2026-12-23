@@ -44,8 +44,15 @@ public static class DomainInput
         if (AddressInput.Normalize(raw) is not null)
             return null;
 
-        if (raw.Length == 0 || !raw.Contains('.') || raw.EndsWith('.') || raw.Any(char.IsWhiteSpace))
+        if (raw.Length == 0
+            || !raw.Contains('.')
+            || raw.EndsWith('.')
+            || raw.Contains("..", StringComparison.Ordinal)
+            || raw.Contains('@')
+            || raw.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
+        {
             return null;
+        }
 
         return ToAsciiHost(raw);
     }
@@ -60,17 +67,17 @@ public static class DomainInput
             return null;
 
         var trimmed = host.Trim().TrimEnd('.');
-        if (trimmed.Length == 0)
+        if (trimmed.Length == 0 || trimmed.StartsWith('.') || trimmed.Contains("..", StringComparison.Ordinal))
             return null;
 
         bool hasNonAscii = false;
         foreach (var ch in trimmed)
         {
+            if (char.IsControl(ch) || char.IsWhiteSpace(ch))
+                return null;
+
             if (ch > 127)
-            {
                 hasNonAscii = true;
-                break;
-            }
         }
 
         if (!hasNonAscii)

@@ -65,7 +65,10 @@ public static class EchRecord
     /// </summary>
     public static string? PublicName(string presentation)
     {
-        foreach (var field in presentation.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        if (string.IsNullOrWhiteSpace(presentation))
+            return null;
+
+        foreach (var field in presentation.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
         {
             if (!field.StartsWith("ech=", StringComparison.OrdinalIgnoreCase))
                 continue;
@@ -95,7 +98,11 @@ public static class EchRecord
         if (list.Length < 2)
             return null;
 
-        int end = Math.Min(list.Length, 2 + ((list[0] << 8) | list[1]));
+        int declared = (list[0] << 8) | list[1];
+        if (declared == 0 || 2 + declared > list.Length)
+            return null;
+
+        int end = 2 + declared;
         int pos = 2;
 
         while (pos + 4 <= end)
@@ -125,9 +132,14 @@ public static class EchRecord
     {
         pos += 1 + 2;
 
-        if (!Skip16(list, ref pos, end) || !Skip16(list, ref pos, end))
+        // public_key не может быть пустым; cipher_suites состоит из 4-байтовых пар (kdf_id, aead_id).
+        if (!Skip16(list, ref pos, end, out int keyLength) || keyLength == 0)
             return null;
 
+        if (!Skip16(list, ref pos, end, out int suitesLength) || suitesLength < 4 || (suitesLength & 3) != 0)
+            return null;
+
+        // maximum_name_length (1).
         pos += 1;
 
         if (pos >= end)
@@ -140,17 +152,59 @@ public static class EchRecord
             return null;
 
         var name = Encoding.ASCII.GetString(list, pos, nameLength);
+        pos += nameLength;
 
-        return name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.') ? name : null;
+        // За именем обязательно идёт вектор extensions (2+n), доходящий ровно до конца ECHConfig.
+        if (!Skip16(list, ref pos, end, out _) || pos != end)
+            return null;
+
+        return IsValidPublicName(name) ? name : null;
+    }
+
+    /// <summary>Проверяет синтаксис DNS-имени public_name (непустые ASCII-метки без ведущих/хвостовых точек и дефисов).</summary>
+    private static bool IsValidPublicName(string name)
+    {
+        if (name.Length is 0 or > 255 || name[0] == '.' || name[^1] == '.')
+            return false;
+
+        int labelLen = 0;
+
+        for (int i = 0; i < name.Length; i++)
+        {
+            char c = name[i];
+            if (c == '.')
+            {
+                if (labelLen == 0 || labelLen > 63 || name[i - 1] == '-')
+                    return false;
+
+                labelLen = 0;
+                continue;
+            }
+
+            if (c == '-')
+            {
+                if (labelLen == 0)
+                    return false;
+            }
+            else if (!char.IsAsciiLetterOrDigit(c))
+            {
+                return false;
+            }
+
+            labelLen++;
+        }
+
+        return labelLen is > 0 and <= 63 && name[^1] != '-';
     }
 
     /// <summary>Пропускает поле с двухбайтовой длиной; <c>false</c> — вышли за край.</summary>
-    private static bool Skip16(byte[] list, ref int pos, int end)
+    private static bool Skip16(byte[] list, ref int pos, int end, out int length)
     {
+        length = 0;
         if (pos + 2 > end)
             return false;
 
-        int length = (list[pos] << 8) | list[pos + 1];
+        length = (list[pos] << 8) | list[pos + 1];
         pos += 2 + length;
 
         return pos <= end;

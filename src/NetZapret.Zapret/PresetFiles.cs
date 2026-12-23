@@ -25,7 +25,7 @@ public static class PresetFiles
     /// <summary>Пресет из поставки: его возвращает обновление.</summary>
     public static bool Shipped(string path) =>
         File.ReadLines(path).TakeWhile(l => l.StartsWith('#') || l.Trim().Length == 0)
-            .Any(l => l.StartsWith("# BuiltinVersion:", StringComparison.Ordinal));
+            .Any(l => IsHeaderKey(l, "BuiltinVersion"));
 
     /// <summary>Что не так с именем; <c>null</c> — годится.</summary>
     /// <param name="except">Файл, которому имя можно оставить (переименование в то же).</param>
@@ -42,6 +42,10 @@ public static class PresetFiles
         if (trimmed.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || trimmed.EndsWith('.'))
             return "В названии нельзя \\ / : * ? \" < > | и точку в конце.";
 
+        var stem = trimmed.Split('.', 2)[0];
+        if (IsReservedDeviceName(stem))
+            return $"Название «{trimmed}» зарезервировано системой Windows.";
+
         var target = Path.Combine(directory, trimmed + ".txt");
 
         if (File.Exists(target)
@@ -56,15 +60,27 @@ public static class PresetFiles
     /// <summary>Имя копии, которого в папке ещё нет: «Копия X», «Копия X (2)»…</summary>
     public static string CopyName(string directory, string name)
     {
-        var first = $"Копия {name}";
+        var first = $"Копия {name.Trim()}";
 
         if (first.Length > MaxName)
-            first = first[..MaxName].TrimEnd();
+            first = first[..MaxName];
+
+        first = first.TrimEnd(' ', '.');
+
+        if (first.Length == 0)
+            first = "Копия";
 
         var candidate = first;
 
         for (int n = 2; File.Exists(Path.Combine(directory, candidate + ".txt")); n++)
-            candidate = $"{first} ({n})";
+        {
+            var suffix = $" ({n})";
+            int maxHead = Math.Max(1, MaxName - suffix.Length);
+            var head = first.Length > maxHead ? first[..maxHead].TrimEnd(' ', '.') : first;
+            if (head.Length == 0)
+                head = "Копия";
+            candidate = head + suffix;
+        }
 
         return candidate;
     }
@@ -107,10 +123,27 @@ public static class PresetFiles
 
         if (sameFile)
         {
-            var temporary = source + ".rename";
-            File.WriteAllLines(temporary, lines);
-            File.Delete(source);
-            File.Move(temporary, targetPath);
+            // При смене только регистра NTFS сохраняет прежнее имя, если писать поверх;
+            // сперва уводим исходный файл в резервное имя, атомарно пишем целевой с новым
+            // регистром, а при сбое возвращаем резервный на место — без потери пресета.
+            var backup = Path.Combine(directory, $".{Guid.NewGuid():N}.rename");
+            File.Move(source, backup);
+
+            try
+            {
+                Core.AtomicFile.WriteAllLines(targetPath, lines);
+            }
+            catch
+            {
+                if (!File.Exists(targetPath) && File.Exists(backup))
+                {
+                    try { File.Move(backup, source); } catch { }
+                }
+
+                throw;
+            }
+
+            try { File.Delete(backup); } catch (IOException) { }
         }
         else
         {
@@ -142,14 +175,14 @@ public static class PresetFiles
             if (header && !line.StartsWith('#') && line.Trim().Length > 0)
                 header = false;
 
-            if (header && line.StartsWith("# Preset:", StringComparison.Ordinal))
+            if (header && IsHeaderKey(line, "Preset"))
             {
                 result.Add($"# Preset: {name}");
                 titled = true;
                 continue;
             }
 
-            if (header && dropBuiltin && line.StartsWith("# BuiltinVersion:", StringComparison.Ordinal))
+            if (header && dropBuiltin && IsHeaderKey(line, "BuiltinVersion"))
                 continue;
 
             result.Add(line);
@@ -160,4 +193,26 @@ public static class PresetFiles
 
         return result;
     }
+
+    private static bool IsHeaderKey(string line, string key)
+    {
+        if (!line.StartsWith('#'))
+            return false;
+
+        var body = line.TrimStart('#').TrimStart();
+        if (!body.StartsWith(key, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return body[key.Length..].TrimStart().StartsWith(':');
+    }
+
+    private static bool IsReservedDeviceName(string stem) =>
+        stem.Equals("CON", StringComparison.OrdinalIgnoreCase)
+        || stem.Equals("PRN", StringComparison.OrdinalIgnoreCase)
+        || stem.Equals("AUX", StringComparison.OrdinalIgnoreCase)
+        || stem.Equals("NUL", StringComparison.OrdinalIgnoreCase)
+        || (stem.Length == 4
+            && (stem.StartsWith("COM", StringComparison.OrdinalIgnoreCase)
+                || stem.StartsWith("LPT", StringComparison.OrdinalIgnoreCase))
+            && stem[3] is >= '1' and <= '9');
 }

@@ -17,17 +17,20 @@ namespace NetZapret.Subscriptions;
 /// </remarks>
 public static class MihomoConfigParser
 {
+    private static readonly Regex DigitsRegex = new(@"\d+", RegexOptions.Compiled);
+
     /// <summary>Похоже ли тело на YAML-конфиг mihomo / Clash (корневой раздел <c>proxies:</c>).</summary>
     public static bool LooksLikeConfig(string body)
     {
         if (string.IsNullOrWhiteSpace(body))
             return false;
 
-        var trimmed = body.TrimStart();
+        var clean = body.TrimStart('\uFEFF');
+        var trimmed = clean.TrimStart();
         if (trimmed.StartsWith('{') || trimmed.StartsWith('['))
             return false;
 
-        foreach (var raw in body.Split('\n'))
+        foreach (var raw in clean.Split('\n'))
         {
             var line = raw.TrimEnd('\r');
             if (line.Length == 0 || line[0] == '#' || char.IsWhiteSpace(line[0]))
@@ -211,7 +214,7 @@ public static class MihomoConfigParser
             Host = host,
             Port = port,
             Credential = uuid,
-            AlterId = Int(map, "alterId") ?? Int(map, "alter-id") ?? 0,
+            AlterId = Math.Max(0, Int(map, "alterId") ?? Int(map, "alter-id") ?? 0),
             Method = Text(map, "cipher"),
             Transport = transport,
             TransportRefusal = StreamTransports.Problem(transport),
@@ -446,9 +449,9 @@ public static class MihomoConfigParser
 
         var local = new List<string>();
         if (Text(map, "ip") is { Length: > 0 } ipv4)
-            local.Add(ipv4.Contains('/') ? ipv4 : ipv4 + "/32");
+            local.AddRange(WireGuardConf.Addresses(ipv4));
         if (Text(map, "ipv6") is { Length: > 0 } ipv6)
-            local.Add(ipv6.Contains('/') ? ipv6 : ipv6 + "/128");
+            local.AddRange(WireGuardConf.Addresses(ipv6));
 
         if (local.Count == 0)
         {
@@ -734,7 +737,7 @@ public static class MihomoConfigParser
         if (string.IsNullOrWhiteSpace(value))
             return 0;
 
-        var match = Regex.Match(value, @"\d+");
+        var match = DigitsRegex.Match(value);
         return match.Success && int.TryParse(match.Value, NumberStyles.None, CultureInfo.InvariantCulture, out int n)
             ? n
             : 0;

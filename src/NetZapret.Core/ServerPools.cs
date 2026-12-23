@@ -51,12 +51,18 @@ public static class ServerPools
     public static string RuleServer(string id) => RulePrefix + id;
 
     /// <summary>Ключ пула из поля сервера правила; <c>null</c> — правило ведёт не в пул.</summary>
-    public static string? IdOf(string? ruleServer) =>
-        ruleServer is not null
-        && ruleServer.StartsWith(RulePrefix, StringComparison.OrdinalIgnoreCase)
-        && ruleServer.Length > RulePrefix.Length
-            ? ruleServer[RulePrefix.Length..].Trim()
-            : null;
+    public static string? IdOf(string? ruleServer)
+    {
+        if (ruleServer is null
+            || !ruleServer.StartsWith(RulePrefix, StringComparison.OrdinalIgnoreCase)
+            || ruleServer.Length <= RulePrefix.Length)
+        {
+            return null;
+        }
+
+        var id = ruleServer[RulePrefix.Length..].Trim();
+        return id.Length > 0 ? id : null;
+    }
 
     /// <summary>Тег группы выбора пула в конфиге движка.</summary>
     /// <remarks>Окно и надзор узнают группы пулов по этой приставке.</remarks>
@@ -93,13 +99,13 @@ public static class ServerPools
 
     /// <summary>Кладёт сервер в пул; уже лежащий не дублируется.</summary>
     public static IReadOnlyList<ServerPool> Put(IReadOnlyList<ServerPool> pools, string id, string server) =>
-        [.. pools.Select(p => p.Id == id && !p.Servers.Contains(server, StringComparer.Ordinal)
+        [.. pools.Select(p => SameId(p.Id, id) && !p.Servers.Contains(server, StringComparer.Ordinal)
             ? p with { Servers = [.. p.Servers, server] }
             : p)];
 
     /// <summary>Вынимает сервер из пула; закреплённый в нём снимается с закрепления.</summary>
     public static IReadOnlyList<ServerPool> Take(IReadOnlyList<ServerPool> pools, string id, string server) =>
-        [.. pools.Select(p => p.Id == id
+        [.. pools.Select(p => SameId(p.Id, id)
             ? p with
             {
                 Servers = [.. p.Servers.Where(s => s != server)],
@@ -110,7 +116,7 @@ public static class ServerPools
 
     /// <summary>Закрепляет сервер в пуле — «Выбрать» в папке пула; автоподбор выключается.</summary>
     public static IReadOnlyList<ServerPool> Pin(IReadOnlyList<ServerPool> pools, string id, string server) =>
-        [.. pools.Select(p => p.Id == id ? p with { Preferred = server, Held = null } : p)];
+        [.. pools.Select(p => SameId(p.Id, id) ? p with { Preferred = server, Held = null } : p)];
 
     /// <summary>
     /// Тумблер автоподбора пула (владелец 20.10: «сделай автовыбор тумблером
@@ -126,7 +132,7 @@ public static class ServerPools
         IReadOnlyList<ServerPool> pools, string id, bool auto, string? fallback = null) =>
         [.. pools.Select(p =>
         {
-            if (p.Id != id)
+            if (!SameId(p.Id, id))
                 return p;
 
             if (auto)
@@ -141,6 +147,9 @@ public static class ServerPools
 
             return back is null ? p : p with { Preferred = back, Held = null };
         })];
+
+    private static bool SameId(string a, string b) =>
+        string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Мёртвые по замерам серверы, которые всё же идут в конфиг ради пулов:

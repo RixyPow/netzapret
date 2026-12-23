@@ -120,6 +120,17 @@ public static class BrowserHello
     /// </param>
     public static byte[] Build(string host, bool compact = false)
     {
+        ArgumentNullException.ThrowIfNull(host);
+
+        if (host.Length == 0 || host.Length > 255)
+            throw new ArgumentException("недопустимая длина имени хоста для SNI", nameof(host));
+
+        foreach (char ch in host)
+        {
+            if (ch <= 0x20 || ch > 0x7E)
+                throw new ArgumentException("имя хоста для SNI должно состоять из печатных ASCII-символов", nameof(host));
+        }
+
         var body = new List<byte>();
 
         // Версия в самом приветствии всегда 1.2, даже когда клиент умеет 1.3:
@@ -351,13 +362,13 @@ public static class BrowserHello
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(connect);
 
-            await client.ConnectAsync(via, 443, limit.Token);
+            await client.ConnectAsync(via, 443, limit.Token).ConfigureAwait(false);
 
             var stream = client.GetStream();
 
-            await stream.WriteAsync(Build(host, compact), limit.Token);
+            await stream.WriteAsync(Build(host, compact), limit.Token).ConfigureAwait(false);
 
-            return await ReadAnswerAsync(stream, stopwatch, limit.Token);
+            return await ReadAnswerAsync(stream, stopwatch, limit.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is SocketException or IOException)
         {
@@ -407,7 +418,7 @@ public static class BrowserHello
         {
             while (got < head.Length)
             {
-                int read = await stream.ReadAsync(head.AsMemory(got), wait.Token);
+                int read = await stream.ReadAsync(head.AsMemory(got), wait.Token).ConfigureAwait(false);
 
                 // Закрыли молча, не сказав ни слова. Отказ это или обрыв
                 // по дороге — отсюда не видно, и выдумывать различие нельзя.
@@ -433,13 +444,43 @@ public static class BrowserHello
             return new HelloResult(HelloAnswer.Silence, "ответа нет", stopwatch.Elapsed);
         }
 
+        if (head[0] is not (0x15 or 0x16))
+        {
+            // Не TLS вовсе. Так отвечает подставленная страница-заглушка:
+            // на месте записи рукопожатия оказывается обычный текст.
+            return new HelloResult(
+                HelloAnswer.Reset,
+                $"ответ не похож на TLS (запись типа 0x{head[0]:X2})",
+                stopwatch.Elapsed);
+        }
+
+        // Заголовок записи TLS обязан нести версию 0x0300..0x0304 и длину 1..18432 Б
+        // (RFC 5246/8446); иначе случайный поток с первым байтом 0x16/0x15 не должен
+        // читаться дальше границы пустой или мусорной записи.
+        int recordLength = (head[3] << 8) | head[4];
+        if (head[1] != 0x03 || head[2] > 0x04 || recordLength == 0 || recordLength > 18432)
+        {
+            return new HelloResult(
+                HelloAnswer.Reset,
+                $"ответ не похож на TLS (версия 0x{head[1]:X2}{head[2]:X2}, длина {recordLength} Б)",
+                stopwatch.Elapsed);
+        }
+
         if (head[0] == 0x15)
         {
+            if (recordLength < 2)
+            {
+                return new HelloResult(
+                    HelloAnswer.Reset,
+                    $"ответ не похож на TLS (короткий alert {recordLength} Б)",
+                    stopwatch.Elapsed);
+            }
+
             var alert = new byte[2];
 
             try
             {
-                await stream.ReadExactlyAsync(alert, wait.Token);
+                await stream.ReadExactlyAsync(alert, wait.Token).ConfigureAwait(false);
             }
             catch (Exception) when (!cancellationToken.IsCancellationRequested)
             {
@@ -450,21 +491,11 @@ public static class BrowserHello
             return new HelloResult(HelloAnswer.Refused, Alert(alert[1]), stopwatch.Elapsed);
         }
 
-        if (head[0] != 0x16)
-        {
-            // Не TLS вовсе. Так отвечает подставленная страница-заглушка:
-            // на месте записи рукопожатия оказывается обычный текст.
-            return new HelloResult(
-                HelloAnswer.Reset,
-                $"ответ не похож на TLS (запись типа 0x{head[0]:X2})",
-                stopwatch.Elapsed);
-        }
-
         var first = new byte[1];
 
         try
         {
-            await stream.ReadExactlyAsync(first, wait.Token);
+            await stream.ReadExactlyAsync(first, wait.Token).ConfigureAwait(false);
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {

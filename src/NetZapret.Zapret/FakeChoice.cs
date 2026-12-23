@@ -203,7 +203,12 @@ public static class FakeChoice
         IReadOnlyList<FakeBlob> result = [.. BuiltIns, .. files];
 
         lock (AvailableCacheLock)
+        {
+            if (AvailableCache.Count >= 32 && !AvailableCache.ContainsKey(fullBin))
+                AvailableCache.Clear();
+
             AvailableCache[fullBin] = (stamp, result);
+        }
 
         return result;
     }
@@ -370,7 +375,8 @@ public static class FakeChoice
     {
         var mine = (swaps ?? [])
             .Where(s => (string.Equals(s.Preset, presetName, StringComparison.OrdinalIgnoreCase)
-                         || (s.Preset == GameFilterKey && s.Section is GameFilter.TcpName or GameFilter.UdpName))
+                         || (string.Equals(s.Preset, GameFilterKey, StringComparison.OrdinalIgnoreCase)
+                             && s.Section is GameFilter.TcpName or GameFilter.UdpName))
                         && !string.IsNullOrWhiteSpace(s.Blob))
             .ToList();
 
@@ -378,7 +384,9 @@ public static class FakeChoice
             return 0;
 
         var declare = new List<string>();
-        var fileByName = new Dictionary<string, string>(StringComparer.Ordinal);
+        // Учитываем уже объявленные в строке --blob=, чтобы не создать коллизию имён
+        // (например, если пресет или надстройка уже объявили nz_fake_<name> для другого файла).
+        var fileByName = new Dictionary<string, string>(Declarations(arguments), StringComparer.OrdinalIgnoreCase);
         var nameByFile = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         int replaced = 0;
         int start = 0;

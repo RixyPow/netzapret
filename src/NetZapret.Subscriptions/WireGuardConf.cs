@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace NetZapret.Subscriptions;
 
 /// <summary>
@@ -81,6 +83,9 @@ public static class WireGuardConf
         var (host, port) = HostPort(endpoint);
         var addresses = Addresses(Need(face, "Address", "своего адреса в туннеле"));
 
+        if (addresses.Count == 0)
+            throw new FormatException("в файле нет корректного адреса в туннеле (Address)");
+
         return new ProxyServer
         {
             Protocol = ProxyProtocol.Wireguard,
@@ -92,11 +97,13 @@ public static class WireGuardConf
             PeerPublicKey = Need(peer, "PublicKey", "открытого ключа сервера"),
             PreSharedKey = peer.TryGetValue("PresharedKey", out var psk) && psk.Length > 0 ? psk : null,
             LocalAddresses = addresses,
-            Mtu = face.TryGetValue("MTU", out var mtuText) && int.TryParse(mtuText, out var mtu) && mtu is >= 576 and <= 9000
+            Mtu = face.TryGetValue("MTU", out var mtuText)
+                && int.TryParse(mtuText, NumberStyles.None, CultureInfo.InvariantCulture, out var mtu)
+                && mtu is >= 576 and <= 9000
                 ? mtu
                 : 1280,
             KeepaliveSeconds = peer.TryGetValue("PersistentKeepalive", out var keepText)
-                && int.TryParse(keepText, out var keep) && keep > 0
+                && int.TryParse(keepText, NumberStyles.None, CultureInfo.InvariantCulture, out var keep) && keep > 0
                     ? keep
                     : 30,
             AmneziaOptions = AmneziaSettings.From(key => face.TryGetValue(key, out var value) ? value : null),
@@ -173,7 +180,7 @@ public static class WireGuardConf
             int slash = raw.IndexOf('/');
             var hostPart = slash >= 0 ? raw[..slash] : raw;
 
-            if (!System.Net.IPAddress.TryParse(hostPart, out var ip))
+            if (hostPart.Contains('%') || !System.Net.IPAddress.TryParse(hostPart, out var ip))
                 continue;
 
             bool isV6 = ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6;
@@ -181,8 +188,11 @@ public static class WireGuardConf
 
             if (slash >= 0)
             {
-                if (!int.TryParse(raw[(slash + 1)..], out int bits) || bits < 0 || bits > maxBits)
+                if (!int.TryParse(raw[(slash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out int bits)
+                    || bits < 0 || bits > maxBits)
+                {
                     continue;
+                }
 
                 result.Add(raw);
             }
@@ -204,10 +214,13 @@ public static class WireGuardConf
         {
             int close = text.IndexOf(']');
 
-            if (close > 0 && text[(close + 1)..].StartsWith(':')
-                && ushort.TryParse(text[(close + 2)..], out var v6Port) && v6Port > 0)
+            if (close > 1 && text[(close + 1)..].StartsWith(':')
+                && ushort.TryParse(text[(close + 2)..], NumberStyles.None, CultureInfo.InvariantCulture, out var v6Port)
+                && v6Port > 0)
             {
-                return (text[1..close], v6Port);
+                var v6Host = text[1..close].Trim();
+                if (v6Host.Length > 0 && !v6Host.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
+                    return (v6Host, v6Port);
             }
 
             throw new FormatException($"адрес сервера «{endpoint}» не разбирается");
@@ -215,9 +228,17 @@ public static class WireGuardConf
 
         int colon = text.LastIndexOf(':');
 
-        if (colon <= 0 || !ushort.TryParse(text[(colon + 1)..], out var port) || port == 0)
+        if (colon <= 0
+            || !ushort.TryParse(text[(colon + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var port)
+            || port == 0)
+        {
             throw new FormatException($"в адресе сервера «{endpoint}» нет порта");
+        }
 
-        return (text[..colon], port);
+        var host = text[..colon].Trim();
+        if (host.Length == 0 || host.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
+            throw new FormatException($"адрес сервера «{endpoint}» не разбирается");
+
+        return (host, port);
     }
 }

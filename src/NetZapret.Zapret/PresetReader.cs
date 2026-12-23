@@ -197,29 +197,29 @@ public sealed class PresetReader
         {
             var (key, value) = SplitArgument(argument);
 
-            switch (key)
+            switch (key.ToLowerInvariant())
             {
                 case "--name":
-                    name = value ?? string.Empty;
+                    name = Unquote(value) ?? string.Empty;
                     break;
 
                 case "--hostlist":
-                    if (value is not null)
-                        hostLists.Add(value);
+                    if (Unquote(value) is { Length: > 0 } hostList)
+                        hostLists.Add(hostList);
                     break;
 
                 case "--hostlist-domains":
-                    if (value is not null)
+                    if (Unquote(value) is { Length: > 0 } domainList)
                     {
-                        inlineDomains.AddRange(value.Split(
+                        inlineDomains.AddRange(domainList.Split(
                             ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
                     }
 
                     break;
 
                 case "--ipset":
-                    if (value is not null)
-                        ipSets.Add(value);
+                    if (Unquote(value) is { Length: > 0 } ipSet)
+                        ipSets.Add(ipSet);
                     break;
 
                 case "--lua-desync":
@@ -251,6 +251,16 @@ public sealed class PresetReader
         return equals < 0
             ? (argument.Trim(), null)
             : (argument[..equals].Trim(), argument[(equals + 1)..].Trim());
+    }
+
+    private static string? Unquote(string? value)
+    {
+        if (value is null)
+            return null;
+
+        return value.Length >= 2 && value[0] == '"' && value[^1] == '"'
+            ? value[1..^1]
+            : value;
     }
 
     /// <summary>

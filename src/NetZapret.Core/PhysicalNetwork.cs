@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -295,14 +296,17 @@ public static class PhysicalNetwork
     /// </remarks>
     public static async Task<bool> WaitAsync(TimeSpan limit, CancellationToken cancellationToken)
     {
-        var deadline = DateTime.UtcNow + limit;
+        // Монотонные часы не ломаются при синхронизации времени NTP или скачке после сна.
+        long started = Stopwatch.GetTimestamp();
 
         while (!Up())
         {
-            if (DateTime.UtcNow >= deadline)
+            var remaining = limit - Stopwatch.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero)
                 return false;
 
-            await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+            var delay = remaining < TimeSpan.FromSeconds(2) ? remaining : TimeSpan.FromSeconds(2);
+            await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
         }
 
         return true;

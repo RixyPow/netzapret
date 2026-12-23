@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
-using System.Text;
 
 namespace NetZapret.Core.Programs;
 
@@ -78,34 +76,6 @@ public static class RunningPrograms
     }
 
     /// <summary>Полный путь исполняемого файла процесса; <c>null</c> — не отдают.</summary>
-    public static string? PathOf(int processId)
-    {
-        const uint QueryLimitedInformation = 0x1000;
-
-        var handle = OpenProcess(QueryLimitedInformation, false, (uint)processId);
-
-        if (handle == IntPtr.Zero)
-            return null;
-
-        try
-        {
-            var buffer = new StringBuilder(1024);
-            int size = buffer.Capacity;
-
-            return QueryFullProcessImageName(handle, 0, buffer, ref size) ? buffer.ToString(0, size) : null;
-        }
-        finally
-        {
-            CloseHandle(handle);
-        }
-    }
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr OpenProcess(uint access, bool inherit, uint processId);
-
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "QueryFullProcessImageNameW")]
-    private static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder name, ref int size);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool CloseHandle(IntPtr handle);
+    public static string? PathOf(int processId) =>
+        ProcessSnapshot.TryGetExecutablePath(processId);
 }

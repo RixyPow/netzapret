@@ -72,7 +72,7 @@ public static class QuicProbe
                         RemoteCertificateValidationCallback = (_, _, _, _) => true,
                     },
                 },
-                limit.Token);
+                limit.Token).ConfigureAwait(false);
 
             return new ProbeOutcome
             {
@@ -111,10 +111,21 @@ public static class QuicProbe
         }
         catch (QuicException ex)
         {
-            // Ответ, а не тишина: браузер получит его так же быстро и уйдёт
-            // на TCP, не подвисая. Замер 27.10: www.google.com и i.ytimg.com
-            // закрывают QUIC с PROTOCOL_VIOLATION (0xA) за 30–75 мс — отчего,
-            // не установлено, но это не «QUIC молчит».
+            // Ответ стороны, а не локальный сбой msquic: браузер получит его так же
+            // быстро и уйдёт на TCP, не подвисая. Замер 27.10: www.google.com и
+            // i.ytimg.com закрывают QUIC с PROTOCOL_VIOLATION (0xA) за 30–75 мс —
+            // отчего, не установлено, но это не «QUIC молчит». Локальные ошибки
+            // вроде InternalError/OperationAborted ответом стороны не считаются.
+            if (!IsPeerRejection(ex.QuicError, ex.TransportErrorCode, ex.ApplicationErrorCode))
+            {
+                return new ProbeOutcome
+                {
+                    Ok = false,
+                    Elapsed = stopwatch.Elapsed,
+                    Detail = $"QUIC не встал ({ex.QuicError}): {ex.GetBaseException().Message}",
+                };
+            }
+
             return new ProbeOutcome
             {
                 Ok = true,
@@ -133,5 +144,25 @@ public static class QuicProbe
                 Detail = $"QUIC не встал: {ex.GetBaseException().Message}",
             };
         }
+    }
+
+    /// <summary>
+    /// Является ли ошибка QUIC ответом удалённой стороны, а не локальным сбоем стека.
+    /// </summary>
+    internal static bool IsPeerRejection(
+        QuicError error,
+        long? transportErrorCode,
+        long? applicationErrorCode)
+    {
+        if (error is QuicError.ConnectionTimeout or QuicError.ConnectionIdle)
+            return false;
+
+        return error is QuicError.TransportError
+                or QuicError.ConnectionAborted
+                or QuicError.ConnectionRefused
+                or QuicError.VersionNegotiationError
+                or QuicError.StreamAborted
+            || transportErrorCode is not null
+            || applicationErrorCode is not null;
     }
 }

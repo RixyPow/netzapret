@@ -95,7 +95,8 @@ public static class AddressSectionsOff
         {
             bool byAddressOnly = section.IpSetPaths.Count > 0
                 && section.HostListPaths.Count == 0
-                && section.InlineDomains.Count == 0;
+                && section.InlineDomains.Count == 0
+                && !section.RawArguments.Any(a => a.StartsWith("--ipset-ip=", StringComparison.OrdinalIgnoreCase));
 
             if (byAddressOnly && section.IpSetPaths.All(p => off.Contains(Bare(p))))
             {

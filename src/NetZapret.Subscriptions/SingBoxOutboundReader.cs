@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 
 namespace NetZapret.Subscriptions;
@@ -153,12 +154,12 @@ internal static class SingBoxOutboundReader
             Method = kind == ProxyProtocol.Shadowsocks
                 ? Empty(Text(outbound, "method"))
                 : kind == ProxyProtocol.Vmess ? Empty(Text(outbound, "security")) : null,
-            AlterId = Number(outbound, "alter_id"),
+            AlterId = Math.Max(0, Number(outbound, "alter_id")),
             ObfsType = Empty(Text(obfs, "type")),
             ObfsPassword = legacyObfs ?? Empty(Text(obfs, "password")),
             HopPorts = hopPorts,
             Password = kind == ProxyProtocol.Tuic || plainProxy ? Empty(Text(outbound, "password")) : null,
-            SocksVersion = kind == ProxyProtocol.Socks ? Empty(Text(outbound, "version")) ?? "5" : null,
+            SocksVersion = kind == ProxyProtocol.Socks ? SocksVersionOf(outbound) : null,
             CongestionControl = kind == ProxyProtocol.Tuic
                 ? Known(Empty(Text(outbound, "congestion_control")), "bbr", "cubic", "new_reno")
                 : null,
@@ -275,9 +276,24 @@ internal static class SingBoxOutboundReader
         return value.ValueKind switch
         {
             JsonValueKind.Number when value.TryGetUInt16(out var number) => number,
-            JsonValueKind.String when ushort.TryParse(value.GetString(), out var text) => text,
+            JsonValueKind.String when ushort.TryParse(value.GetString(), NumberStyles.None, CultureInfo.InvariantCulture, out var text) => text,
             _ => 0,
         };
+    }
+
+    private static string SocksVersionOf(JsonElement outbound)
+    {
+        if (outbound.ValueKind != JsonValueKind.Object || !outbound.TryGetProperty("version", out var value))
+            return "5";
+
+        var raw = value.ValueKind switch
+        {
+            JsonValueKind.String => Empty(value.GetString()),
+            JsonValueKind.Number when value.TryGetInt32(out var num) => num.ToString(CultureInfo.InvariantCulture),
+            _ => null,
+        };
+
+        return raw ?? "5";
     }
 
     private static string? Empty(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;

@@ -323,6 +323,9 @@ public sealed class SubscriptionClient : IDisposable
     /// <summary>Читает тело ответа не больше <see cref="MaxBodyBytes"/> (5 МБ), чтобы мусорный поток не съел память.</summary>
     private static async Task<string> ReadBodyCappedAsync(HttpContent content, CancellationToken cancellationToken)
     {
+        if (content.Headers.ContentLength is > MaxBodyBytes)
+            throw new InvalidDataException($"ответ панели превышает допустимый размер ({MaxBodyBytes / (1024 * 1024)} МБ)");
+
         await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         using var buffer = new MemoryStream();
         var chunk = new byte[16 * 1024];
@@ -367,9 +370,11 @@ public sealed class SubscriptionClient : IDisposable
         if (text.StartsWith("happ://add/", StringComparison.OrdinalIgnoreCase))
         {
             var inner = text["happ://add/".Length..];
-            return Uri.TryCreate(inner, UriKind.Absolute, out var direct)
-                ? direct
-                : Uri.TryCreate(Uri.UnescapeDataString(inner), UriKind.Absolute, out var unescaped)
+            if (Uri.TryCreate(inner, UriKind.Absolute, out var direct) && IsHttpUri(direct))
+                return direct;
+
+            return Uri.TryCreate(Uri.UnescapeDataString(inner), UriKind.Absolute, out var unescaped)
+                && IsHttpUri(unescaped)
                     ? unescaped
                     : url;
         }
@@ -393,12 +398,19 @@ public sealed class SubscriptionClient : IDisposable
                 inner = inner[..amp];
 
             return Uri.TryCreate(Uri.UnescapeDataString(inner), UriKind.Absolute, out var parsed)
-                ? parsed
-                : url;
+                && IsHttpUri(parsed)
+                    ? parsed
+                    : url;
         }
 
         return url;
     }
+
+    private static bool IsHttpUri(Uri uri) =>
+        uri.IsAbsoluteUri
+        && (string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
+        && !string.IsNullOrEmpty(uri.Host);
 
     private static string? Header(HttpResponseMessage response, string name)
     {

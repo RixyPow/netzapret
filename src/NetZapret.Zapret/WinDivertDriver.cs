@@ -736,15 +736,21 @@ public static class WinDivertDriver
         }
 
         [System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
         public static extern IntPtr OpenSCManagerW(string? machineName, string? databaseName, uint desiredAccess);
 
         [System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
         public static extern IntPtr OpenServiceW(IntPtr scManager, string serviceName, uint desiredAccess);
 
         [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+        [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+        [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
         public static extern bool QueryServiceStatus(IntPtr service, out ServiceStatus status);
 
         [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+        [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+        [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
         public static extern bool CloseServiceHandle(IntPtr handle);
     }
 

@@ -46,7 +46,7 @@ public sealed record RuleSet
     /// уходит в direct, мимо VPN.
     /// </remarks>
     public bool RoutesProgramIntoTunnel =>
-        Rules.Any(r => r.Enabled && r.Match == MatchKind.Process && r.Mode == RoutingMode.Proxy);
+        Rules.Any(r => r.Enabled && !r.Off && r.Match == MatchKind.Process && r.Mode == RoutingMode.Proxy);
 
     public static RuleSet Empty { get; } = new()
     {

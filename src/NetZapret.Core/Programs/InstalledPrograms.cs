@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -53,7 +54,7 @@ public static class InstalledPrograms
     private const int MaxGameScanDepth = 4;
 
     private static readonly Regex VdfPair = new(
-        "\"([^\"]+)\"\\s+\"([^\"]*)\"",
+        "\"((?:[^\"\\\\]|\\\\.)+)\"\\s+\"((?:[^\"\\\\]|\\\\.)*)\"",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly HashSet<string> JunkDirs = new(StringComparer.OrdinalIgnoreCase)
@@ -343,8 +344,10 @@ public static class InstalledPrograms
                     if (IsSteamRuntimeOrTool(name))
                         continue;
 
-                    var gameDir = Path.Combine(steamApps, "common", installDir);
-                    if (!Directory.Exists(gameDir))
+                    var commonRoot = Path.GetFullPath(Path.Combine(steamApps, "common"));
+                    var commonPrefix = commonRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                    var gameDir = Path.GetFullPath(Path.Combine(commonRoot, installDir));
+                    if (!gameDir.StartsWith(commonPrefix, StringComparison.OrdinalIgnoreCase) || !Directory.Exists(gameDir))
                         continue;
 
                     foreach (var exePath in FindGameExecutables(gameDir, name, installDir))
@@ -415,9 +418,15 @@ public static class InstalledPrograms
                 var candidates = new List<string>();
                 if (!string.IsNullOrWhiteSpace(launch))
                 {
+                    var locationRoot = Path.GetFullPath(location).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                        + Path.DirectorySeparatorChar;
                     var direct = Path.GetFullPath(Path.Combine(location, launch.Replace('/', '\\')));
-                    if (File.Exists(direct) && direct.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    if (direct.StartsWith(locationRoot, StringComparison.OrdinalIgnoreCase)
+                        && File.Exists(direct)
+                        && direct.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    {
                         candidates.Add(direct);
+                    }
                 }
 
                 // Для Unreal-игр LaunchExecutable часто ведёт на лаунчер-заглушку, а реальный трафик
@@ -544,6 +553,16 @@ public static class InstalledPrograms
                 if (JunkDirs.Contains(dirName) || dirName.StartsWith('.'))
                     continue;
 
+                try
+                {
+                    if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0)
+                        continue;
+                }
+                catch (Exception)
+                {
+                    continue;
+                }
+
                 ScanExeTree(rootDir, sub, depth + 1, found, normName, normDir);
             }
         }
@@ -644,8 +663,46 @@ public static class InstalledPrograms
         return sb.ToString();
     }
 
-    private static string UnescapeVdf(string value) =>
-        value.Replace("\\\\", "\\").Replace("\\\"", "\"");
+    internal static string UnescapeVdf(string value)
+    {
+        if (!value.Contains('\\'))
+            return value;
+
+        var sb = new StringBuilder(value.Length);
+
+        for (int i = 0; i < value.Length; i++)
+        {
+            char c = value[i];
+            if (c == '\\' && i + 1 < value.Length)
+            {
+                char next = value[i + 1];
+                if (next is '\\' or '"')
+                {
+                    sb.Append(next);
+                    i++;
+                    continue;
+                }
+
+                if (next == 't')
+                {
+                    sb.Append('\t');
+                    i++;
+                    continue;
+                }
+
+                if (next == 'n')
+                {
+                    sb.Append('\n');
+                    i++;
+                    continue;
+                }
+            }
+
+            sb.Append(c);
+        }
+
+        return sb.ToString();
+    }
 
     private static string? FindSteamRoot()
     {
@@ -690,7 +747,15 @@ public static class InstalledPrograms
         IEnumerable<string> links;
         try
         {
-            links = Directory.EnumerateFiles(rootDir, "*.lnk", SearchOption.AllDirectories);
+            links = Directory.EnumerateFiles(
+                rootDir,
+                "*.lnk",
+                new EnumerationOptions
+                {
+                    RecurseSubdirectories = true,
+                    IgnoreInaccessible = true,
+                    AttributesToSkip = FileAttributes.ReparsePoint,
+                });
         }
         catch (Exception)
         {
@@ -817,7 +882,7 @@ public static class InstalledPrograms
 
         // Отбрасываем индекс значка после запятой (",0", ",-101").
         int comma = text.LastIndexOf(',');
-        if (comma > 0 && int.TryParse(text[(comma + 1)..].Trim().Trim('"'), out _))
+        if (comma > 0 && int.TryParse(text[(comma + 1)..].Trim().Trim('"'), NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
             text = text[..comma].Trim();
 
         text = text.Trim('"');
@@ -889,7 +954,7 @@ public static class InstalledPrograms
         }
         finally
         {
-            if (com is not null)
+            if (com is not null && Marshal.IsComObject(com))
                 Marshal.FinalReleaseComObject(com);
         }
     }
@@ -899,24 +964,24 @@ public static class InstalledPrograms
     [Guid("000214F9-0000-0000-C000-000000000046")]
     private interface IShellLinkW
     {
-        int GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszFile, int cch, IntPtr pfd, uint fFlags);
-        int GetIDList(out IntPtr ppidl);
-        int SetIDList(IntPtr pidl);
-        int GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszName, int cch);
-        int SetDescription([MarshalAs(UnmanagedType.LPWStr)] string pszName);
-        int GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszDir, int cch);
-        int SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string pszDir);
-        int GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszArgs, int cch);
-        int SetArguments([MarshalAs(UnmanagedType.LPWStr)] string pszArgs);
-        int GetHotkey(out ushort pwHotkey);
-        int SetHotkey(ushort wHotkey);
-        int GetShowCmd(out int piShowCmd);
-        int SetShowCmd(int iShowCmd);
-        int GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszIconPath, int cch, out int piIcon);
-        int SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string pszIconPath, int iIcon);
-        int SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string pszPathRel, uint dwReserved);
-        int Resolve(IntPtr hwnd, uint fFlags);
-        int SetPath([MarshalAs(UnmanagedType.LPWStr)] string pszFile);
+        [PreserveSig] int GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszFile, int cch, IntPtr pfd, uint fFlags);
+        [PreserveSig] int GetIDList(out IntPtr ppidl);
+        [PreserveSig] int SetIDList(IntPtr pidl);
+        [PreserveSig] int GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszName, int cch);
+        [PreserveSig] int SetDescription([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+        [PreserveSig] int GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszDir, int cch);
+        [PreserveSig] int SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string pszDir);
+        [PreserveSig] int GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszArgs, int cch);
+        [PreserveSig] int SetArguments([MarshalAs(UnmanagedType.LPWStr)] string pszArgs);
+        [PreserveSig] int GetHotkey(out ushort pwHotkey);
+        [PreserveSig] int SetHotkey(ushort wHotkey);
+        [PreserveSig] int GetShowCmd(out int piShowCmd);
+        [PreserveSig] int SetShowCmd(int iShowCmd);
+        [PreserveSig] int GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszIconPath, int cch, out int piIcon);
+        [PreserveSig] int SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string pszIconPath, int iIcon);
+        [PreserveSig] int SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string pszPathRel, uint dwReserved);
+        [PreserveSig] int Resolve(IntPtr hwnd, uint fFlags);
+        [PreserveSig] int SetPath([MarshalAs(UnmanagedType.LPWStr)] string pszFile);
     }
 
     [ComImport]
@@ -924,9 +989,8 @@ public static class InstalledPrograms
     [Guid("0000010b-0000-0000-C000-000000000046")]
     private interface IPersistFile
     {
-        int GetClassID(out Guid pClassID);
-        [PreserveSig]
-        int IsDirty();
+        [PreserveSig] int GetClassID(out Guid pClassID);
+        [PreserveSig] int IsDirty();
         void Load([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, uint dwMode);
         void Save([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, [MarshalAs(UnmanagedType.Bool)] bool fRemember);
         void SaveCompleted([MarshalAs(UnmanagedType.LPWStr)] string pszFileName);

@@ -717,25 +717,8 @@ public static class YoutubeAddon
     private static bool MatchesUdp443(string arg)
     {
         const string prefix = "--filter-udp=";
-        if (!arg.StartsWith(prefix, StringComparison.Ordinal))
-            return false;
-
-        foreach (var part in arg[prefix.Length..].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            if (part == "443")
-                return true;
-
-            int dash = part.IndexOf('-');
-            if (dash > 0
-                && int.TryParse(part[..dash], out int lo)
-                && int.TryParse(part[(dash + 1)..], out int hi)
-                && lo <= 443 && 443 <= hi)
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            && SynSections.PortsInclude(arg[prefix.Length..], 443);
     }
 
     private static int FindFirstSection(List<ZapretSection> sections, Func<ZapretSection, bool> predicate) =>

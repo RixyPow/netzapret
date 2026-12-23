@@ -50,7 +50,15 @@ public sealed record SubscriptionInfo
     /// <summary>Строки подписки, которые не удалось разобрать, с причиной.</summary>
     public IReadOnlyList<string> Errors { get; init; } = Array.Empty<string>();
 
-    public long UsedBytes => UploadBytes + DownloadBytes;
+    public long UsedBytes
+    {
+        get
+        {
+            long up = Math.Max(0, UploadBytes);
+            long down = Math.Max(0, DownloadBytes);
+            return up > long.MaxValue - down ? long.MaxValue : up + down;
+        }
+    }
 
     public long? RemainingBytes => TotalBytes > 0 ? Math.Max(0, TotalBytes - UsedBytes) : null;
 

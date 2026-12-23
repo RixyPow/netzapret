@@ -276,11 +276,11 @@ public sealed class EtwConnectionSource : IConnectionEventSource
     {
         try
         {
-            var remote = data.daddr;
+            var remote = NormalizeAddress(data.daddr);
             if (!TryPrepare(ProtocolKind.Tcp, data.ProcessID, remote, (ushort)data.dport, out var loopback))
                 return;
 
-            PublishPrepared(ProtocolKind.Tcp, data.ProcessID, data.saddr, (ushort)data.sport, remote, (ushort)data.dport, loopback);
+            PublishPrepared(ProtocolKind.Tcp, data.ProcessID, NormalizeAddress(data.saddr), (ushort)data.sport, remote, (ushort)data.dport, loopback);
         }
         catch (Exception)
         {
@@ -292,11 +292,11 @@ public sealed class EtwConnectionSource : IConnectionEventSource
     {
         try
         {
-            var remote = data.daddr;
+            var remote = NormalizeAddress(data.daddr);
             if (!TryPrepare(ProtocolKind.Tcp, data.ProcessID, remote, (ushort)data.dport, out var loopback))
                 return;
 
-            PublishPrepared(ProtocolKind.Tcp, data.ProcessID, data.saddr, (ushort)data.sport, remote, (ushort)data.dport, loopback);
+            PublishPrepared(ProtocolKind.Tcp, data.ProcessID, NormalizeAddress(data.saddr), (ushort)data.sport, remote, (ushort)data.dport, loopback);
         }
         catch (Exception)
         {
@@ -309,11 +309,11 @@ public sealed class EtwConnectionSource : IConnectionEventSource
         {
             // Проверяем loopback и подавление UDP до чтения data.saddr:
             // это убирает выделение IPAddress на каждой подавленной датаграмме.
-            var remote = data.daddr;
+            var remote = NormalizeAddress(data.daddr);
             if (!TryPrepare(ProtocolKind.Udp, data.ProcessID, remote, (ushort)data.dport, out var loopback))
                 return;
 
-            PublishPrepared(ProtocolKind.Udp, data.ProcessID, data.saddr, (ushort)data.sport, remote, (ushort)data.dport, loopback);
+            PublishPrepared(ProtocolKind.Udp, data.ProcessID, NormalizeAddress(data.saddr), (ushort)data.sport, remote, (ushort)data.dport, loopback);
         }
         catch (Exception)
         {
@@ -324,24 +324,33 @@ public sealed class EtwConnectionSource : IConnectionEventSource
     {
         try
         {
-            var remote = data.daddr;
+            var remote = NormalizeAddress(data.daddr);
             if (!TryPrepare(ProtocolKind.Udp, data.ProcessID, remote, (ushort)data.dport, out var loopback))
                 return;
 
-            PublishPrepared(ProtocolKind.Udp, data.ProcessID, data.saddr, (ushort)data.sport, remote, (ushort)data.dport, loopback);
+            PublishPrepared(ProtocolKind.Udp, data.ProcessID, NormalizeAddress(data.saddr), (ushort)data.sport, remote, (ushort)data.dport, loopback);
         }
         catch (Exception)
         {
         }
     }
 
-    private bool TryPrepare(
+    /// <summary>
+    /// Разворачивает IPv4-mapped IPv6 (<c>::ffff:127.0.0.1</c>, <c>::ffff:1.2.3.4</c>) в IPv4:
+    /// иначе <see cref="IPAddress.IsLoopback"/> пропускал бы loopback на dual-stack сокетах,
+    /// а UDP-дедупликация держала бы раздельные ключи.
+    /// </summary>
+    internal static IPAddress NormalizeAddress(IPAddress address) =>
+        address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+
+    internal bool TryPrepare(
         ProtocolKind protocol,
         int processId,
         IPAddress remoteAddress,
         ushort remotePort,
         out bool loopback)
     {
+        remoteAddress = NormalizeAddress(remoteAddress);
         loopback = IPAddress.IsLoopback(remoteAddress);
         if (_options.SkipLoopback && loopback)
             return false;

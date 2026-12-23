@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace NetZapret.Zapret;
 
 /// <summary>
@@ -193,33 +195,40 @@ public static class GameFilter
         }
 
         var existing = arguments[index][key.Length..];
-        var missing = wanted.Where(p => !CoversPort(existing, p)).ToList();
-        if (missing.Count > 0)
-            arguments[index] = arguments[index] + "," + string.Join(',', missing);
-    }
+        var updated = existing;
+        bool changed = false;
+        var toAppend = new List<int>();
 
-    private static bool CoversPort(string ports, int port)
-    {
-        foreach (var part in ports.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (var port in wanted)
         {
-            if (part == "*")
-                return true;
+            if (CoversPort(updated, port))
+                continue;
 
-            var bounds = part.Split('-');
-            if (bounds.Length == 1 && int.TryParse(bounds[0], out int single) && single == port)
-                return true;
-
-            if (bounds.Length == 2
-                && int.TryParse(bounds[0], out int low)
-                && int.TryParse(bounds[1], out int high)
-                && low <= port && port <= high)
+            var stripped = UnexcludeRange(updated, port, port);
+            if (!string.Equals(stripped, updated, StringComparison.Ordinal))
             {
-                return true;
+                updated = stripped;
+                changed = true;
             }
+
+            if (!CoversPort(updated, port))
+                toAppend.Add(port);
         }
 
-        return false;
+        if (toAppend.Count > 0)
+        {
+            updated = string.IsNullOrEmpty(updated)
+                ? string.Join(',', toAppend)
+                : updated + "," + string.Join(',', toAppend);
+            changed = true;
+        }
+
+        if (changed)
+            arguments[index] = key + updated;
     }
+
+    private static bool CoversPort(string ports, int port) =>
+        SynSections.PortsInclude(ports, port);
 
     /// <summary>Дописывает game filter к готовой строке запуска.</summary>
     public static void Apply(List<string> arguments)
@@ -274,29 +283,149 @@ public static class GameFilter
         }
 
         // Уже покрыто (у V10 — 443-65535) — строку не трогаем.
-        if (!Covers(arguments[index][key.Length..]))
-            arguments[index] = arguments[index] + "," + Ports;
+        var existing = arguments[index][key.Length..];
+        if (Covers(existing))
+            return;
+
+        // Снимаем/расщепляем конфликтующие отрицания (~порт), иначе в winws2
+        // исключение ~5000 перекрывало бы дописанный 1024-65535.
+        var updated = UnexcludeRange(existing, 1024, 65535);
+        if (!Covers(updated))
+            updated = string.IsNullOrEmpty(updated) ? Ports : updated + "," + Ports;
+
+        arguments[index] = key + updated;
     }
 
     /// <summary>Покрывает ли список портов весь диапазон игр 1024-65535.</summary>
     public static bool Covers(string ports)
     {
-        foreach (var part in ports.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        if (string.IsNullOrWhiteSpace(ports))
+            return false;
+
+        bool hasPositive = false;
+        bool positiveCoversAll = false;
+        bool hasNegative = false;
+
+        foreach (var raw in ports.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            if (part == "*")
-                return true;
+            if (raw.StartsWith('~'))
+            {
+                hasNegative = true;
+                var inner = raw[1..].Trim();
 
-            var bounds = part.Split('-');
+                if (TryParsePortBounds(inner, out int exLow, out int exHigh)
+                    && exLow <= 65535 && exHigh >= 1024)
+                {
+                    return false;
+                }
 
-            if (bounds.Length == 2
-                && int.TryParse(bounds[0], out int low)
-                && int.TryParse(bounds[1], out int high)
+                continue;
+            }
+
+            hasPositive = true;
+
+            if (TryParsePortBounds(raw, out int low, out int high)
                 && low <= 1024 && high >= 65535)
             {
+                positiveCoversAll = true;
+            }
+        }
+
+        return hasPositive ? positiveCoversAll : hasNegative;
+    }
+
+    /// <summary>
+    /// Убирает или расщепляет отрицания (<c>~</c>), пересекающиеся с <c>[rangeLow, rangeHigh]</c>,
+    /// сохраняя остальные исключения.
+    /// </summary>
+    private static string UnexcludeRange(string spec, int rangeLow, int rangeHigh)
+    {
+        var tokens = spec.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        bool hadPositive = false;
+        bool hadNegative = false;
+        var result = new List<string>(tokens.Length + 2);
+
+        foreach (var raw in tokens)
+        {
+            if (!raw.StartsWith('~'))
+            {
+                hadPositive = true;
+                result.Add(raw);
+                continue;
+            }
+
+            hadNegative = true;
+            var inner = raw[1..].Trim();
+
+            if (!TryParsePortBounds(inner, out int exLow, out int exHigh))
+            {
+                result.Add(raw);
+                continue;
+            }
+
+            if (exHigh < rangeLow || exLow > rangeHigh)
+            {
+                result.Add(raw);
+                continue;
+            }
+
+            if (exLow < rangeLow)
+                result.Add("~" + FormatRange(exLow, rangeLow - 1));
+
+            if (exHigh > rangeHigh)
+                result.Add("~" + FormatRange(rangeHigh + 1, exHigh));
+        }
+
+        // Если строка состояла только из отрицаний (~853) и все они сняты,
+        // это означает «все порты» (*), а не пустой фильтр.
+        if (!hadPositive && hadNegative && result.Count == 0)
+            result.Add("*");
+
+        return string.Join(',', result);
+    }
+
+    private static bool TryParsePortBounds(string token, out int low, out int high)
+    {
+        low = 0;
+        high = 0;
+
+        if (token == "*")
+        {
+            low = 1;
+            high = 65535;
+            return true;
+        }
+
+        int dash = token.IndexOf('-');
+        if (dash < 0)
+        {
+            if (int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out int single)
+                && single is >= 1 and <= 65535)
+            {
+                low = single;
+                high = single;
                 return true;
             }
+
+            return false;
+        }
+
+        if (int.TryParse(token[..dash], NumberStyles.None, CultureInfo.InvariantCulture, out int lo)
+            && int.TryParse(token[(dash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out int hi)
+            && lo is >= 1 and <= 65535
+            && hi is >= 1 and <= 65535
+            && lo <= hi)
+        {
+            low = lo;
+            high = hi;
+            return true;
         }
 
         return false;
     }
+
+    private static string FormatRange(int low, int high) =>
+        low == high
+            ? low.ToString(CultureInfo.InvariantCulture)
+            : $"{low.ToString(CultureInfo.InvariantCulture)}-{high.ToString(CultureInfo.InvariantCulture)}";
 }

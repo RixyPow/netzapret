@@ -21,17 +21,32 @@ public static class DnsWire
     /// <summary>Запрос с рекурсией; идентификатор случайный.</summary>
     public static byte[] Query(string name, ushort type)
     {
+        ArgumentNullException.ThrowIfNull(name);
+
         var body = new List<byte>();
         ushort id = (ushort)RandomNumberGenerator.GetInt32(1, ushort.MaxValue + 1);
 
         body.AddRange([(byte)(id >> 8), (byte)id, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0]);
 
+        int wireLength = 0;
+
         foreach (var label in name.TrimEnd('.').Split('.'))
         {
-            var bytes = Encoding.ASCII.GetBytes(label);
-            if (bytes.Length == 0 || bytes.Length > 63)
+            if (label.Length == 0 || label.Length > 63)
                 throw new ArgumentException($"недопустимая длина DNS-метки: «{label}»", nameof(name));
 
+            foreach (char ch in label)
+            {
+                if (ch <= 0x20 || ch > 0x7E)
+                    throw new ArgumentException($"недопустимый символ в DNS-имени: «{label}»", nameof(name));
+            }
+
+            wireLength += 1 + label.Length;
+            // RFC 1035 §2.3.4: полное имя в проводном формате вместе с завершающим нулём ≤ 255 байт.
+            if (wireLength + 1 > 255)
+                throw new ArgumentException("имя DNS длиннее 255 байт", nameof(name));
+
+            var bytes = Encoding.ASCII.GetBytes(label);
             body.Add((byte)bytes.Length);
             body.AddRange(bytes);
         }
@@ -70,7 +85,7 @@ public static class DnsWire
             {
                 at = SkipName(message, at);
                 if (at + 4 > message.Length)
-                    break;
+                    return new Answer(code, addresses, texts);
                 at += 4;
             }
 
@@ -94,19 +109,25 @@ public static class DnsWire
                 else if (type == TypeTxt)
                 {
                     // TXT — одна или несколько строк с длиной впереди.
+                    // Битую запись с обрезанным хвостом отбрасываем целиком, не выдавая обрывок.
                     var text = new StringBuilder();
+                    bool complete = true;
 
                     for (int j = 0; j < data.Length;)
                     {
                         int part = data[j];
                         if (j + 1 + part > data.Length)
+                        {
+                            complete = false;
                             break;
+                        }
 
                         text.Append(Encoding.ASCII.GetString(data.Slice(j + 1, part)));
                         j += part + 1;
                     }
 
-                    texts.Add(text.ToString());
+                    if (complete)
+                        texts.Add(text.ToString());
                 }
 
                 at += 10 + length;
@@ -123,6 +144,9 @@ public static class DnsWire
     /// <summary>Пропускает имя, включая сжатое ссылкой.</summary>
     private static int SkipName(ReadOnlySpan<byte> message, int at)
     {
+        int labels = 0;
+        int wireLength = 0;
+
         while (true)
         {
             if (at < 0 || at >= message.Length)
@@ -134,15 +158,25 @@ public static class DnsWire
                 return at + 1;
 
             // Ссылка — два байта, и имя на ней кончается.
+            // Указатель не может ссылаться на заголовок (< 12), на себя или за конец пакета.
             if ((length & 0xC0) == 0xC0)
             {
                 if (at + 2 > message.Length)
                     throw new ArgumentOutOfRangeException(nameof(at));
+
+                int target = ((length & 0x3F) << 8) | message[at + 1];
+                if (target < 12 || target >= message.Length || target == at)
+                    throw new ArgumentOutOfRangeException(nameof(at));
+
                 return at + 2;
             }
 
             // Биты 01 и 10 зарезервированы RFC 1035 — битая метка.
             if ((length & 0xC0) != 0)
+                throw new ArgumentOutOfRangeException(nameof(at));
+
+            wireLength += length + 1;
+            if (++labels > 127 || wireLength >= 255 || at + 1 + length > message.Length)
                 throw new ArgumentOutOfRangeException(nameof(at));
 
             at += length + 1;

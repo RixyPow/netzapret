@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text;
 
@@ -131,8 +132,8 @@ public static class WinwsCommandLine
             var extraTcpPorts = own
                 .Where(p => !string.IsNullOrWhiteSpace(p.Ports))
                 .SelectMany(p => p.Ports!.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                .Select(tok => int.TryParse(tok, out int port) ? port : 0)
-                .Where(port => port > 0 && port != 80 && port != 443)
+                .Select(tok => int.TryParse(tok, NumberStyles.None, CultureInfo.InvariantCulture, out int port) ? port : 0)
+                .Where(port => port is > 0 and <= 65535 && port != 80 && port != 443)
                 .Distinct()
                 .ToList();
 
@@ -444,7 +445,8 @@ public static class WinwsCommandLine
 
             bool byAddressOnly = section.IpSetPaths.Count > 0
                 && section.HostListPaths.Count == 0
-                && section.InlineDomains.Count == 0;
+                && section.InlineDomains.Count == 0
+                && !section.RawArguments.Any(a => a.StartsWith("--ipset-ip=", StringComparison.OrdinalIgnoreCase));
 
             if (!byAddressOnly)
                 return false;
@@ -629,32 +631,8 @@ public static class WinwsCommandLine
         return arguments;
     }
 
-    private static bool PortsInclude443(string ports)
-    {
-        if (string.IsNullOrWhiteSpace(ports))
-            return false;
-
-        foreach (var raw in ports.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            if (raw == "*")
-                return true;
-
-            var dash = raw.IndexOf('-');
-            if (dash < 0)
-            {
-                if (int.TryParse(raw, out var single) && single == 443)
-                    return true;
-            }
-            else if (int.TryParse(raw[..dash], out var lo)
-                && int.TryParse(raw[(dash + 1)..], out var hi)
-                && lo <= 443 && 443 <= hi)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    private static bool PortsInclude443(string ports) =>
+        !string.IsNullOrWhiteSpace(ports) && SynSections.PortsInclude(ports, 443);
 
     private static bool HasHostFilter(ZapretSection section) =>
         section.HostListPaths.Count > 0 || section.InlineDomains.Count > 0;
@@ -1181,6 +1159,11 @@ public static class WinwsCommandLine
         var udp = string.Join(',', section.RawArguments
             .Where(a => a.StartsWith("--filter-udp=", StringComparison.OrdinalIgnoreCase))
             .Select(a => a["--filter-udp=".Length..]));
+
+        // Отрицание (~порт) охватывает все остальные порты UDP (включая порты вне 443),
+        // поэтому секция выходит за пределы щита и нуждается в собственном --hostlist-exclude.
+        if (udp.Contains('~'))
+            return true;
 
         return PresetCapture.Ranges(udp).Any(r => r.First != 443 || r.Last != 443);
     }
@@ -1784,7 +1767,7 @@ public static class WinwsCommandLine
 
         foreach (var argument in arguments)
         {
-            if (!argument.StartsWith(key, StringComparison.Ordinal))
+            if (!argument.StartsWith(key, StringComparison.OrdinalIgnoreCase))
                 continue;
 
             var dir = argument[key.Length..].Trim().Trim('"');
@@ -1794,30 +1777,47 @@ public static class WinwsCommandLine
 
             try
             {
-                var rootFull = Path.GetFullPath(zapretRoot);
-                var rootPrefix = rootFull.EndsWith(Path.DirectorySeparatorChar)
-                    ? rootFull
-                    : rootFull + Path.DirectorySeparatorChar;
-                var targetFull = Path.GetFullPath(Path.Combine(rootFull, dir));
-
-                // Не даём произвольному пресету создавать каталоги за пределами корня zapret.
-                if (!targetFull.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                var parent = Path.GetDirectoryName(targetFull);
-
-                if (!string.IsNullOrEmpty(parent)
-                    && (string.Equals(parent, rootFull, StringComparison.OrdinalIgnoreCase)
-                        || parent.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)))
-                {
+                if (ResolveWritableParent(dir, zapretRoot) is { } parent)
                     Directory.CreateDirectory(parent);
-                }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
                 // Не вышло — winws2 скажет сам («bad file»), и это будет видно в журнале.
             }
         }
+    }
+
+    /// <summary>
+    /// Возвращает родительский каталог для <c>--writable=dir</c> строго внутри <paramref name="zapretRoot"/>
+    /// (включая случай, когда <paramref name="zapretRoot"/> — корень диска вроде <c>C:\</c>);
+    /// при выходе за пределы корня возвращает <c>null</c>.
+    /// </summary>
+    internal static string? ResolveWritableParent(string dir, string zapretRoot)
+    {
+        var rootFull = Path.GetFullPath(zapretRoot);
+        var rootPrefix = rootFull.EndsWith(Path.DirectorySeparatorChar)
+            ? rootFull
+            : rootFull + Path.DirectorySeparatorChar;
+
+        // Передаём rootPrefix (с завершающим '\'), чтобы корень диска "C:\" не обрезался
+        // в относительный "C:" при Path.Combine.
+        var targetFull = Path.GetFullPath(Path.Combine(rootPrefix, dir))
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        if (!targetFull.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var parent = Path.GetDirectoryName(targetFull);
+        if (string.IsNullOrEmpty(parent))
+            return null;
+
+        var parentPrefix = parent.EndsWith(Path.DirectorySeparatorChar)
+            ? parent
+            : parent + Path.DirectorySeparatorChar;
+
+        return parentPrefix.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)
+            ? parent
+            : null;
     }
 
     /// <summary>

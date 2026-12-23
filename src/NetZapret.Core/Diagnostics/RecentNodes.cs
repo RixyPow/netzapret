@@ -38,10 +38,12 @@ public static class RecentNodes
     private const int FreeFlat = 0;
 
     [DllImport("dnsapi.dll", EntryPoint = "DnsGetCacheDataTable", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetCacheDataTable(out IntPtr first);
 
     [DllImport("dnsapi.dll", EntryPoint = "DnsFree", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern void DnsFree(IntPtr data, int freeType);
 
     /// <summary>Имена в кэше DNS Windows; не прочиталось — пусто.</summary>
@@ -78,8 +80,14 @@ public static class RecentNodes
                     DnsFree(current, FreeFlat);
                 }
             }
-
-            // Если таблица оказалась длиннее страховки — всё равно освобождаем хвост.
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+        }
+        finally
+        {
+            // Если таблица оказалась длиннее страховки или в цикле случилось исключение —
+            // освобождаем оставшийся хвост списка, чтобы не утекла нативная память dnsapi.
             while (entry != IntPtr.Zero)
             {
                 var current = entry;
@@ -89,9 +97,6 @@ public static class RecentNodes
                     DnsFree(cached.Name, FreeFlat);
                 DnsFree(current, FreeFlat);
             }
-        }
-        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or AccessViolationException)
-        {
         }
 
         return names;

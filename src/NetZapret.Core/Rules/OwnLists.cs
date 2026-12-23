@@ -80,13 +80,27 @@ public static class OwnLists
         if (trimmed.EndsWith(".txt", StringComparison.Ordinal))
             trimmed = trimmed[..^4];
 
-        if (trimmed.Length == 0 || trimmed.Length > 64 || trimmed.Trim('.').Length == 0)
+        if (trimmed.Length == 0 || trimmed.Length > 64 || trimmed.Trim('.').Length == 0 || trimmed.EndsWith('.'))
+            return null;
+
+        var stem = trimmed.Split('.', 2)[0];
+        if (IsReservedDeviceName(stem))
             return null;
 
         return trimmed.All(c => char.IsLetterOrDigit(c) || c is '.' or '-' or '_')
             ? trimmed
             : null;
     }
+
+    private static bool IsReservedDeviceName(string stem) =>
+        stem.Equals("con", StringComparison.OrdinalIgnoreCase)
+        || stem.Equals("prn", StringComparison.OrdinalIgnoreCase)
+        || stem.Equals("aux", StringComparison.OrdinalIgnoreCase)
+        || stem.Equals("nul", StringComparison.OrdinalIgnoreCase)
+        || (stem.Length == 4
+            && (stem.StartsWith("com", StringComparison.OrdinalIgnoreCase)
+                || stem.StartsWith("lpt", StringComparison.OrdinalIgnoreCase))
+            && stem[3] is >= '1' and <= '9');
 
     /// <summary>Есть ли уже список с таким названием.</summary>
     public static bool Exists(string name, string? root = null) =>

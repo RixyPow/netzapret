@@ -208,6 +208,7 @@ public static class PinnedIcon
     private const uint ByPath = 0x0005;
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern void SHChangeNotify(int eventId, uint flags, string? item1, IntPtr item2);
 
     [ComImport]

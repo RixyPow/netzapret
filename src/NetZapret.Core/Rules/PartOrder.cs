@@ -29,13 +29,13 @@ public static class PartOrder
     private static readonly Dictionary<string, string> WithinOf = ServiceCatalog.All
         .SelectMany(s => s.Parts)
         .Where(p => p.Within is not null)
-        .GroupBy(p => p.List, StringComparer.OrdinalIgnoreCase)
-        .ToDictionary(g => g.Key, g => g.First().Within!, StringComparer.OrdinalIgnoreCase);
+        .GroupBy(p => Norm(p.List), StringComparer.OrdinalIgnoreCase)
+        .ToDictionary(g => g.Key, g => Norm(g.First().Within!), StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Место части в каталоге — порядок узких частей одной широкой.</summary>
     private static readonly Dictionary<string, int> CatalogPlace = ServiceCatalog.All
         .SelectMany(s => s.Parts)
-        .Select((p, i) => (p.List, i))
+        .Select((p, i) => (List: Norm(p.List), i))
         .GroupBy(x => x.List, StringComparer.OrdinalIgnoreCase)
         .ToDictionary(g => g.Key, g => g.First().i, StringComparer.OrdinalIgnoreCase);
 
@@ -43,32 +43,14 @@ public static class PartOrder
     private static readonly (string List, string Sibling, string Within)[] Nested = ServiceCatalog.All
         .SelectMany(s => s.Parts)
         .Where(p => p.InsideOf is not null && p.Within is not null)
-        .Select(p => (p.List, p.InsideOf!, p.Within!))
+        .Select(p => (Norm(p.List), Norm(p.InsideOf!), Norm(p.Within!)))
         .ToArray();
 
     /// <summary>Тот же список, где каждая узкая часть стоит раньше своей широкой.</summary>
     /// <param name="defaultMode">Умолчание движка — путь наследника, когда у широкой части правила нет.</param>
     public static List<RoutingRule> Apply(List<RoutingRule> rules, RoutingMode defaultMode)
     {
-        var result = new List<RoutingRule>(rules);
-
-        for (int i = 0; i < result.Count; i++)
-        {
-            var narrow = result[i];
-
-            if (narrow.Match != MatchKind.HostList || !WithinOf.TryGetValue(narrow.Value, out var within))
-                continue;
-
-            int wide = result.FindIndex(r => r.Match == MatchKind.HostList
-                && r.Source == narrow.Source
-                && string.Equals(r.Value, within, StringComparison.OrdinalIgnoreCase));
-
-            if (wide < 0 || wide > i)
-                continue;
-
-            result.RemoveAt(i);
-            result.Insert(wide, narrow);
-        }
+        var result = HoistWithin(rules, WithinOf);
 
         // Узкие части одной широкой — в порядке каталога. Они бывают вложены
         // друг в друга: updates.discord.com («Обновления») лежит внутри
@@ -77,18 +59,63 @@ public static class PartOrder
         // Непересекающимся частям их взаимный порядок безразличен.
         foreach (var siblings in result
             .Select((rule, at) => (rule, at))
-            .Where(x => x.rule.Match == MatchKind.HostList && WithinOf.ContainsKey(x.rule.Value))
-            .GroupBy(x => (Within: WithinOf[x.rule.Value].ToLowerInvariant(), x.rule.Source))
+            .Where(x => x.rule.Match == MatchKind.HostList && WithinOf.ContainsKey(Norm(x.rule.Value)))
+            .GroupBy(x => (Within: WithinOf[Norm(x.rule.Value)].ToLowerInvariant(), x.rule.Source))
             .ToList())
         {
             var places = siblings.Select(x => x.at).ToList();
-            var ordered = siblings.Select(x => x.rule).OrderBy(r => CatalogPlace[r.Value]).ToList();
+            var ordered = siblings.Select(x => x.rule).OrderBy(r => CatalogPlace[Norm(r.Value)]).ToList();
 
             for (int k = 0; k < places.Count; k++)
                 result[places[k]] = ordered[k];
         }
 
         Inherit(result, defaultMode);
+
+        return result;
+    }
+
+    /// <summary>
+    /// Поднимает каждую узкую часть выше её широкой до неподвижной точки,
+    /// чтобы многоуровневые цепочки <c>A ⊂ B ⊂ C</c> сходились при любом исходном порядке.
+    /// </summary>
+    internal static List<RoutingRule> HoistWithin(
+        List<RoutingRule> rules,
+        IReadOnlyDictionary<string, string> withinMap)
+    {
+        var result = new List<RoutingRule>(rules);
+        int maxPasses = result.Count;
+
+        for (int pass = 0; pass < maxPasses; pass++)
+        {
+            bool moved = false;
+
+            for (int i = 0; i < result.Count; i++)
+            {
+                var narrow = result[i];
+
+                if (narrow.Match != MatchKind.HostList
+                    || !withinMap.TryGetValue(Norm(narrow.Value), out var within))
+                {
+                    continue;
+                }
+
+                var withinNorm = Norm(within);
+                int wide = result.FindIndex(r => r.Match == MatchKind.HostList
+                    && r.Source == narrow.Source
+                    && Same(r.Value, withinNorm));
+
+                if (wide < 0 || wide > i)
+                    continue;
+
+                result.RemoveAt(i);
+                result.Insert(wide, narrow);
+                moved = true;
+            }
+
+            if (!moved)
+                break;
+        }
 
         return result;
     }
@@ -125,7 +152,7 @@ public static class PartOrder
             if (!result[i].Inherited)
                 continue;
 
-            earlier.TryAdd(result[i].Value, result[i]);
+            earlier.TryAdd(Norm(result[i].Value), result[i]);
             result.RemoveAt(i);
         }
 
@@ -165,5 +192,7 @@ public static class PartOrder
         }
     }
 
-    private static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+    private static string Norm(string path) => path.Replace('\\', '/');
+
+    private static bool Same(string a, string b) => string.Equals(Norm(a), Norm(b), StringComparison.OrdinalIgnoreCase);
 }

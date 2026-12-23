@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
@@ -84,6 +85,10 @@ public static class ProxyUriParser
         if (parts.UserInfo is null)
             throw new FormatException("отсутствует часть до '@' с учётными данными");
 
+        var credential = Uri.UnescapeDataString(parts.UserInfo);
+        if (string.IsNullOrWhiteSpace(credential))
+            throw new FormatException("пустые учётные данные до '@'");
+
         var q = parts.Query;
         var transport = StreamTransports.Normalize(Get(q, "type"));
         var kcp = transport == "mkcp" ? MkcpSettings.FromLink(q) : null;
@@ -95,14 +100,14 @@ public static class ProxyUriParser
             Tag = parts.Fragment ?? $"{parts.Host}:{parts.Port}",
             Host = parts.Host,
             Port = parts.Port,
-            Credential = Uri.UnescapeDataString(parts.UserInfo),
+            Credential = credential,
             Transport = transport,
             KcpOptions = kcp?.Options,
             TransportRefusal = kcp?.Refusal ?? StreamTransports.Problem(
                 transport,
                 Get(q, "headerType"),
                 protocol == ProxyProtocol.Vless ? flow : null),
-            Security = Get(q, "security") ?? "none",
+            Security = (Get(q, "security") ?? "none").ToLowerInvariant(),
             Sni = Get(q, "sni") ?? Get(q, "peer"),
             Fingerprint = Get(q, "fp"),
             Alpn = SplitAlpn(Get(q, "alpn")),
@@ -143,6 +148,10 @@ public static class ProxyUriParser
         if (parts.UserInfo is null)
             throw new FormatException("отсутствует пароль до '@'");
 
+        var credential = Uri.UnescapeDataString(parts.UserInfo);
+        if (string.IsNullOrWhiteSpace(credential))
+            throw new FormatException("пустой пароль до '@'");
+
         var q = parts.Query;
 
         return new ProxyServer
@@ -151,7 +160,7 @@ public static class ProxyUriParser
             Tag = parts.Fragment ?? $"{parts.Host}:{parts.Port}",
             Host = parts.Host,
             Port = parts.Port,
-            Credential = Uri.UnescapeDataString(parts.UserInfo),
+            Credential = credential,
             Transport = "udp",
             Security = "tls",
             Sni = Get(q, "sni") ?? Get(q, "peer"),
@@ -191,7 +200,10 @@ public static class ProxyUriParser
         var uuid = colon >= 0 ? user[..colon] : user;
         var password = colon >= 0 ? user[(colon + 1)..] : Get(q, "password");
 
-        if (string.IsNullOrEmpty(password))
+        if (string.IsNullOrWhiteSpace(uuid))
+            throw new FormatException("у TUIC не указан UUID");
+
+        if (string.IsNullOrWhiteSpace(password))
             throw new FormatException("у TUIC не указан пароль");
 
         return new ProxyServer
@@ -273,6 +285,10 @@ public static class ProxyUriParser
         if (parts.UserInfo is null)
             throw new FormatException("отсутствует пароль до '@'");
 
+        var credential = Uri.UnescapeDataString(parts.UserInfo);
+        if (string.IsNullOrWhiteSpace(credential))
+            throw new FormatException("пустой пароль до '@'");
+
         var q = parts.Query;
 
         return new ProxyServer
@@ -281,7 +297,7 @@ public static class ProxyUriParser
             Tag = parts.Fragment ?? $"{parts.Host}:{parts.Port}",
             Host = parts.Host,
             Port = parts.Port,
-            Credential = Uri.UnescapeDataString(parts.UserInfo),
+            Credential = credential,
             Transport = "tcp",
             Security = "tls",
             Sni = Get(q, "sni") ?? Get(q, "peer"),
@@ -393,7 +409,9 @@ public static class ProxyUriParser
         int close = hostPort.LastIndexOf(']');
         int colon = hostPort.LastIndexOf(':');
 
-        return colon > close && ushort.TryParse(hostPort[(colon + 1)..], out var port) && port > 0;
+        return colon > close
+            && ushort.TryParse(hostPort[(colon + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var port)
+            && port > 0;
     }
 
     /// <summary>
@@ -436,9 +454,10 @@ public static class ProxyUriParser
     {
         // Закрытый ключ — base64, и «/» в нём примерно у каждого второго.
         // Общий разбор отрезает путь по первой «/» раньше, чем отделяет
-        // ключ, и ключ обрывался бы. В base64 нет «@», так что граница
-        // ключа видна точно, и «/» в нём можно экранировать заранее.
-        int at = rest.IndexOf('@');
+        // ключ, и ключ обрывался бы. Ищем «@» строго в части authority (до «?» и «#»),
+        // чтобы «@» в параметрах или теге не ломал адрес.
+        int authorityEnd = rest.IndexOfAny(['?', '#']);
+        int at = authorityEnd >= 0 ? rest.AsSpan(0, authorityEnd).IndexOf('@') : rest.IndexOf('@');
         if (at > 0)
             rest = rest[..at].Replace("/", "%2F", StringComparison.Ordinal) + rest[at..];
 
@@ -446,6 +465,10 @@ public static class ProxyUriParser
 
         if (parts.UserInfo is null)
             throw new FormatException("отсутствует закрытый ключ до '@'");
+
+        var credential = Uri.UnescapeDataString(parts.UserInfo);
+        if (string.IsNullOrWhiteSpace(credential))
+            throw new FormatException("пустой закрытый ключ до '@'");
 
         var q = parts.Query;
 
@@ -463,13 +486,15 @@ public static class ProxyUriParser
             Tag = parts.Fragment ?? $"{parts.Host}:{parts.Port}",
             Host = parts.Host,
             Port = parts.Port,
-            Credential = Uri.UnescapeDataString(parts.UserInfo),
+            Credential = credential,
             Transport = "udp",
             PeerPublicKey = publicKey,
             PreSharedKey = Get(q, "presharedkey") ?? Get(q, "pre_shared_key") ?? Get(q, "psk"),
             LocalAddresses = addresses,
-            Mtu = int.TryParse(Get(q, "mtu"), out var mtu) && mtu is >= 576 and <= 9000 ? mtu : 1280,
-            KeepaliveSeconds = int.TryParse(Get(q, "keepalive") ?? Get(q, "persistent_keepalive"), out var keep)
+            Mtu = int.TryParse(Get(q, "mtu"), NumberStyles.None, CultureInfo.InvariantCulture, out var mtu)
+                && mtu is >= 576 and <= 9000 ? mtu : 1280,
+            KeepaliveSeconds = int.TryParse(Get(q, "keepalive") ?? Get(q, "persistent_keepalive"),
+                NumberStyles.None, CultureInfo.InvariantCulture, out var keep)
                 && keep > 0 ? keep : 30,
             AmneziaOptions = AmneziaSettings.From(key => Get(q, key)),
             Extra = q,
@@ -490,7 +515,7 @@ public static class ProxyUriParser
 
         var digits = new string(value.Trim().TakeWhile(char.IsDigit).ToArray());
 
-        return int.TryParse(digits, out var mbps) && mbps > 0 ? mbps : null;
+        return int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var mbps) && mbps > 0 ? mbps : null;
     }
 
     /// <summary>vmess — base64 от JSON, без query-параметров вовсе.</summary>
@@ -501,6 +526,8 @@ public static class ProxyUriParser
 
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+            throw new FormatException("в vmess ожидается JSON-объект");
 
         string? Field(string name) =>
             root.TryGetProperty(name, out var value)
@@ -515,7 +542,7 @@ public static class ProxyUriParser
         if (string.IsNullOrWhiteSpace(portText))
             throw new FormatException("в vmess нет поля 'port'");
 
-        if (!ushort.TryParse(portText, out var port) || port == 0)
+        if (!ushort.TryParse(portText, NumberStyles.None, CultureInfo.InvariantCulture, out var port) || port == 0)
             throw new FormatException($"порт '{portText}' не разбирается");
 
         var id = Field("id")?.Trim();
@@ -539,7 +566,7 @@ public static class ProxyUriParser
             Transport = transport,
             KcpOptions = kcp?.Options,
             TransportRefusal = kcp?.Refusal ?? StreamTransports.Problem(transport, Field("type")),
-            Security = string.IsNullOrEmpty(tls) ? "none" : tls,
+            Security = string.IsNullOrWhiteSpace(tls) ? "none" : tls.Trim().ToLowerInvariant(),
             Sni = Field("sni"),
             Path = kcp is null ? Field("path") : null,
             HostHeader = Field("host"),
@@ -547,7 +574,7 @@ public static class ProxyUriParser
             Alpn = SplitAlpn(Field("alpn")),
             AllowInsecure = IsTruthy(Field("allowInsecure")) || IsTruthy(Field("allow_insecure"))
                 || IsTruthy(Field("insecure")) || IsTruthy(Field("skip-cert-verify")),
-            AlterId = int.TryParse(Field("aid"), out var aid) ? aid : 0,
+            AlterId = int.TryParse(Field("aid"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var aid) && aid > 0 ? aid : 0,
             Extra = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
         };
     }
@@ -594,6 +621,15 @@ public static class ProxyUriParser
 
             (method, password) = SplitMethodPassword(decoded[..decodedAt]);
             hostPort = decoded[(decodedAt + 1)..];
+
+            // У части старых ссылок query-параметры (?plugin=…) закодированы внутри base64.
+            int innerQuery = hostPort.IndexOf('?');
+            if (innerQuery >= 0)
+            {
+                foreach (var (k, v) in UriParts.ParseQuery(hostPort[(innerQuery + 1)..]))
+                    query.TryAdd(k, v);
+                hostPort = hostPort[..innerQuery];
+            }
         }
 
         // Ключи Outline пишут косую черту перед query: «…@адрес:45907/?outline=1».
@@ -622,10 +658,14 @@ public static class ProxyUriParser
     private static (string Method, string Password) SplitMethodPassword(string userInfo)
     {
         int colon = userInfo.IndexOf(':');
-        if (colon < 0)
+        if (colon <= 0)
             throw new FormatException("ожидается 'метод:пароль'");
 
-        return (userInfo[..colon], userInfo[(colon + 1)..]);
+        var method = userInfo[..colon].Trim();
+        if (method.Length == 0)
+            throw new FormatException("у Shadowsocks не указан метод шифрования");
+
+        return (method, userInfo[(colon + 1)..]);
     }
 
     private static string StripFragment(string text, out string? fragment)
@@ -734,10 +774,17 @@ public static class ProxyUriParser
                 if (address.Length == 0)
                     throw new FormatException("пустой адрес сервера");
 
+                if (address.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
+                    throw new FormatException("некорректный адрес сервера");
+
                 var tail = text[(close + 1)..];
 
-                if (tail.StartsWith(':') && ushort.TryParse(tail[1..], out var v6Port) && v6Port > 0)
+                if (tail.StartsWith(':')
+                    && ushort.TryParse(tail[1..], NumberStyles.None, CultureInfo.InvariantCulture, out var v6Port)
+                    && v6Port > 0)
+                {
                     return (address, v6Port);
+                }
 
                 throw new FormatException("у адреса IPv6 не указан порт");
             }
@@ -746,12 +793,15 @@ public static class ProxyUriParser
             if (colon < 0)
                 throw new FormatException("в адресе сервера не указан порт");
 
-            if (!ushort.TryParse(text[(colon + 1)..], out var port) || port == 0)
+            if (!ushort.TryParse(text[(colon + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var port) || port == 0)
                 throw new FormatException("порт в адресе сервера не разбирается");
 
             var host = text[..colon].Trim();
             if (host.Length == 0)
                 throw new FormatException("пустой адрес сервера");
+
+            if (host.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
+                throw new FormatException("некорректный адрес сервера");
 
             return (host, port);
         }
