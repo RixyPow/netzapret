@@ -176,6 +176,7 @@ public static class SiteFixer
         }
 
         Func<string, bool>? throughTunnel = null;
+        int? healthPort = null;
 
         try
         {
@@ -184,6 +185,15 @@ public static class SiteFixer
             throughTunnel = h =>
                 settings.Engines.Effective(engine.Evaluate(ConnectionEvent.Describe(h)).Mode, settings.TunnelCarriesRoutes)
                 == RoutingMode.Proxy;
+
+            var state = SupervisorState.Load(SupervisorState.DefaultPath);
+            if (settings.TunnelCarriesRoutes
+                && state is not null
+                && state.IsSupervisorAlive()
+                && state.Services.Any(s => s.Name == "sing-box" && s.Health == ServiceHealth.Healthy))
+            {
+                healthPort = EnginePorts.CurrentHealthPort();
+            }
         }
         catch (Exception)
         {
@@ -192,7 +202,8 @@ public static class SiteFixer
         }
 
         var sw = Stopwatch.StartNew();
-        var report = await PageResources.ScanAsync(host, throughTunnel, progress, cancellationToken, limit)
+        var session = new BlockCheck.Session(cancellationToken, healthPort);
+        var report = await PageResources.ScanAsync(host, throughTunnel, progress, cancellationToken, limit, session)
             .ConfigureAwait(false);
         AppendResourceScanLog(host, report, sw.ElapsedMilliseconds);
         return report;
@@ -469,7 +480,8 @@ public static class SiteFixer
             steps.Add(new("пин в hosts", true, $"снят: {PinWho(dead)} не открывал {host}"));
 
             progress?.Report($"Снял пин, проверяю {host} заново…");
-            now = await BlockCheck.CheckAsync(host, null, cancellationToken, throughTunnel: route == RoutingMode.Proxy);
+            checkSession = healthPort is not null ? new BlockCheck.Session(cancellationToken, healthPort) : null;
+            now = await BlockCheck.CheckAsync(host, null, cancellationToken, throughTunnel: route == RoutingMode.Proxy, session: checkSession);
             steps.Add(new($"как есть без пина ({Word(route)})", now.Opens, Said(now), Report: now));
 
             if (now.Opens)
@@ -481,19 +493,27 @@ public static class SiteFixer
         }
 
         // Разовый обрыв/таймаут на первичной пробе может выглядеть как IP-бан и увести подбор
-        // мимо рецептов десинка. Подтверждаем блокировку по адресу одной повторной пробой.
+        // мимо рецептов десинка. Подтверждаем блокировку по адресу одной повторной пробой
+        // (обновляя checkSession, чтобы кэш неудачных чужих имён не отравил PageResources.ScanAsync).
         now = await ConfirmIpBlockAsync(
             now,
-            ct => syntheticIp is not null
-                ? CheckSyntheticAsync(host, syntheticIp, throughTunnel: route == RoutingMode.Proxy, ct)
-                : BlockCheck.CheckAsync(host, null, ct, throughTunnel: route == RoutingMode.Proxy),
+            ct =>
+            {
+                if (syntheticIp is not null)
+                    return CheckSyntheticAsync(host, syntheticIp, throughTunnel: route == RoutingMode.Proxy, ct);
+
+                checkSession = healthPort is not null ? new BlockCheck.Session(ct, healthPort) : null;
+                return BlockCheck.CheckAsync(host, null, ct, throughTunnel: route == RoutingMode.Proxy, session: checkSession);
+            },
             steps.Add,
             progress,
             host,
             Word(route),
             cancellationToken).ConfigureAwait(false);
 
-        if (await OursAsync(host, now, route, state, settings, steps, progress, cancellationToken, syntheticIp, syntheticProbe) is { } ours)
+        var trialCtx = new TrialContext(settings);
+
+        if (await OursAsync(host, now, route, state, settings, steps, progress, cancellationToken, syntheticIp, syntheticProbe, trialCtx) is { } ours)
             return ours;
 
         bool cloudflare = CloudflareNet.Contains(now.Answered ?? now.Addresses.FirstOrDefault());
@@ -549,7 +569,9 @@ public static class SiteFixer
                     h => settings.Engines.Effective(engine.Evaluate(ConnectionEvent.Describe(h)).Mode, settings.TunnelCarriesRoutes)
                         == RoutingMode.Proxy,
                     progress,
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken,
+                    PageResources.DefaultLimit,
+                    checkSession).ConfigureAwait(false);
 
                 if (scanned.PageError is { Length: > 0 } pageError)
                 {
@@ -617,7 +639,7 @@ public static class SiteFixer
                 case RouteTry.Dns:
                 {
                     if (await TryDnsAsync(host, now, route, decision.Rule?.Recipe, decision.Rule?.Dns,
-                        state, settings, write, recipes, steps, debug, progress, cancellationToken) is { } dnsResult)
+                        state, settings, write, recipes, steps, debug, progress, cancellationToken, trialCtx) is { } dnsResult)
                     {
                         bool unapplied = dnsResult.Applied is null && dnsResult.Found is null && dnsResult.Dns is { Length: > 0 };
                         bool hasMoreSteps = stepIndex + 1 < plannedSteps.Count;
@@ -664,7 +686,7 @@ public static class SiteFixer
                 {
                     var skipRecipe = route == RoutingMode.Desync ? decision.Rule?.Recipe : null;
                     if (await TryDesyncAsync(host, step, state, settings, steps, progress, cancellationToken,
-                        skipRecipe: skipRecipe, targetIp: syntheticIp, syntheticProbe: syntheticProbe) is not { } desync)
+                        skipRecipe: skipRecipe, targetIp: syntheticIp, syntheticProbe: syntheticProbe, trialCtx: trialCtx) is not { } desync)
                     {
                         break;
                     }
@@ -687,7 +709,11 @@ public static class SiteFixer
 
                 case RouteTry.CloudflareSpare:
                 {
-                    if (await TrySpareAsync(host, now.Answered, steps, progress, cancellationToken) is not { } spare)
+                    var knownIps = now.Addresses
+                        .Concat(now.Answered is { Length: > 0 } a ? [a] : Array.Empty<string>())
+                        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                    if (await TrySpareAsync(host, knownIps, steps, progress, cancellationToken) is not { } spare)
                         break;
 
                     if (Pin(host, spare) is { } failed)
@@ -705,7 +731,7 @@ public static class SiteFixer
 
                 case RouteTry.ServicePin when solution is not null:
                 {
-                    if (await TryServicePinAsync(host, solution, route, decision.Rule?.Recipe, state, settings, recipes, steps, debug, progress, cancellationToken)
+                    if (await TryServicePinAsync(host, solution, route, decision.Rule?.Recipe, state, settings, recipes, steps, debug, progress, cancellationToken, trialCtx)
                         is not { } at)
                     {
                         break;
@@ -939,6 +965,13 @@ public static class SiteFixer
         // Если сайт сейчас идёт через VPN, обычная проба уйдёт в туннель и ничего не скажет
         // о блокировке провайдера — проверяем напрямую мимо туннеля и без десинка.
         bool aroundTunnel = route == RoutingMode.Proxy;
+        int? healthPort = !aroundTunnel && settings.TunnelCarriesRoutes
+            && state.Services.Any(s => s.Name == "sing-box" && s.Health == ServiceHealth.Healthy)
+            ? EnginePorts.CurrentHealthPort()
+            : null;
+        // Общая сессия на серию проб мимо VPN кэширует DoH, чтобы 1 пресет + 8 рецептов
+        // не ходили в DoH 9 раз и мерили один и тот же адрес CDN.
+        var aroundSession = aroundTunnel ? new BlockCheck.Session(cancellationToken) : null;
         TargetReport now;
 
         if (aroundTunnel)
@@ -946,15 +979,11 @@ public static class SiteFixer
             progress?.Report($"Проверяю {host} мимо VPN и без десинка…");
             now = syntheticIp is not null
                 ? await ProbeSyntheticAroundTunnelWithClassifyAsync(host, syntheticIp, cancellationToken).ConfigureAwait(false)
-                : await ProbeAroundTunnelWithClassifyAsync(host, cancellationToken).ConfigureAwait(false);
+                : await ProbeAroundTunnelWithClassifyAsync(host, cancellationToken, aroundSession).ConfigureAwait(false);
             steps.Add(new("без десинка (мимо VPN)", now.Opens, Said(now), Report: now));
         }
         else
         {
-            int? healthPort = settings.TunnelCarriesRoutes
-                && state.Services.Any(s => s.Name == "sing-box" && s.Health == ServiceHealth.Healthy)
-                ? EnginePorts.CurrentHealthPort()
-                : null;
             var checkSession = healthPort is not null ? new BlockCheck.Session(cancellationToken, healthPort) : null;
 
             progress?.Report($"Проверяю {host} как есть…");
@@ -978,14 +1007,17 @@ public static class SiteFixer
                     : CheckSyntheticAsync(host, syntheticIp, throughTunnel: false, ct))
                 : (aroundTunnel
                     ? ProbeAroundTunnelWithClassifyAsync(host, ct)
-                    : BlockCheck.CheckAsync(host, null, ct, throughTunnel: false)),
+                    : BlockCheck.CheckAsync(host, null, ct, throughTunnel: false,
+                        session: healthPort is not null ? new BlockCheck.Session(ct, healthPort) : null)),
             steps.Add,
             progress,
             host,
             aroundTunnel ? "мимо VPN" : Word(route),
             cancellationToken).ConfigureAwait(false);
 
-        if (!aroundTunnel && await OursAsync(host, now, route, state, settings, steps, progress, cancellationToken, syntheticIp, syntheticProbe).ConfigureAwait(false) is { } ours)
+        var trialCtx = new TrialContext(settings);
+
+        if (!aroundTunnel && await OursAsync(host, now, route, state, settings, steps, progress, cancellationToken, syntheticIp, syntheticProbe, trialCtx).ConfigureAwait(false) is { } ours)
             return ours;
 
         if (now.BehindBotWall)
@@ -1107,7 +1139,7 @@ public static class SiteFixer
         {
             var presetStep = new RoutePlanStep(RouteTry.Preset, [], "десинк пресета");
             if (await TryDesyncAsync(host, presetStep, state, settings, steps, progress, cancellationToken, aroundTunnel,
-                targetIp: syntheticIp, syntheticProbe: syntheticProbe).ConfigureAwait(false) is { } presetOk)
+                targetIp: syntheticIp, syntheticProbe: syntheticProbe, trialCtx: trialCtx, aroundSession: aroundSession).ConfigureAwait(false) is { } presetOk)
             {
                 return new(host, steps, null, true,
                     $"{host} открывается с десинком пресета ({presetOk.Detail}) — отдельный рецепт не нужен.",
@@ -1131,7 +1163,7 @@ public static class SiteFixer
         var skipRecipe = !aroundTunnel && route == RoutingMode.Desync ? decision.Rule?.Recipe : null;
 
         if (await TryDesyncAsync(host, recipesStep, state, settings, steps, progress, cancellationToken, aroundTunnel, skipRecipe,
-            targetIp: syntheticIp, syntheticProbe: syntheticProbe).ConfigureAwait(false) is { } found)
+            targetIp: syntheticIp, syntheticProbe: syntheticProbe, trialCtx: trialCtx, aroundSession: aroundSession).ConfigureAwait(false) is { } found)
         {
             return new(host, steps, null, true,
                 $"{host} открывается с рецептом «{found.Title}» ({found.Detail}).",
@@ -1182,7 +1214,16 @@ public static class SiteFixer
         return second;
     }
 
-    private static readonly HttpClient SyntheticDohHttp = new() { Timeout = TimeSpan.FromSeconds(4) };
+    // Прямой DoH-клиент мимо системного прокси Windows: мёртвый прокси ОС не должен ломать
+    // разрешение родительской зоны для синтетической пробы probe.discord.media (как в NZ-1A360B).
+    private static readonly HttpClient SyntheticDohHttp = new(new SocketsHttpHandler
+    {
+        UseProxy = false,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(4),
+    };
 
     /// <summary>
     /// Разрешает живой IP ближайшей родительской зоны для синтетической пробы каталога
@@ -1403,9 +1444,12 @@ public static class SiteFixer
         };
     }
 
-    private static async Task<TargetReport> ProbeAroundTunnelWithClassifyAsync(string host, CancellationToken cancellationToken)
+    private static async Task<TargetReport> ProbeAroundTunnelWithClassifyAsync(
+        string host,
+        CancellationToken cancellationToken,
+        BlockCheck.Session? session = null)
     {
-        var report = await BlockCheck.ProbeAroundTunnelAsync(host, null, desync: false, cancellationToken).ConfigureAwait(false);
+        var report = await BlockCheck.ProbeAroundTunnelAsync(host, null, desync: false, cancellationToken, session).ConfigureAwait(false);
 
         // ProbeAroundTunnelAsync не запускает NamesAsync, поэтому при TlsDpi дополнительно
         // отличаем блок по адресу / белый список / длинное приветствие, чтобы не гонять 8 рецептов впустую.
@@ -1535,6 +1579,61 @@ public static class SiteFixer
     }
 
     /// <summary>
+    /// Кэш пресета, Lua-модулей, зон пресета и признака неисправного пробного winws2
+    /// на один прогон <see cref="SiteFixer"/>: избавляет от 2–7 повторных чтений пресета
+    /// и 37-тысячных списков с диска и повторных 6-секундных попыток запуска сломанного winws2.
+    /// </summary>
+    private sealed class TrialContext(AppSettings settings)
+    {
+        private bool _loaded;
+        private ZapretPaths? _paths;
+        private ZapretPreset? _preset;
+        private IReadOnlyDictionary<string, string>? _providers;
+        private PresetZones? _zones;
+
+        public string? TrialBrokenReason { get; set; }
+
+        public bool TryLoad(out ZapretPaths paths, out ZapretPreset preset, out IReadOnlyDictionary<string, string>? providers)
+        {
+            if (!_loaded)
+            {
+                _loaded = true;
+                _paths = ZapretPaths.Discover();
+                var presetPath = settings.PresetName is { } name ? ZapretPaths.FindPreset(name) : null;
+
+                if (_paths is not null && presetPath is not null)
+                {
+                    try
+                    {
+                        _providers = LuaModules.Providers(LuaModules.Scan(_paths.LuaDirectory));
+                    }
+                    catch (Exception)
+                    {
+                        // Не прочиталось — годность рецептов не проверить; winws2 скажет сам.
+                    }
+
+                    var loaded = AddressSectionsOff.Strip(new PresetReader().Load(presetPath), AddressSectionsOff.Read(), out _);
+                    loaded = YoutubeAddon.Apply(loaded, settings.Youtube, _paths.Root, _providers);
+                    _preset = DiscordAddon.Apply(loaded, settings.Discord, _paths.Root, _providers);
+                }
+            }
+
+            paths = _paths!;
+            preset = _preset!;
+            providers = _providers;
+            return _paths is not null && _preset is not null;
+        }
+
+        public PresetZones GetZones()
+        {
+            if (_zones is null && TryLoad(out var paths, out var preset, out _))
+                _zones = PresetZones.Build(preset, paths.Root);
+
+            return _zones!;
+        }
+    }
+
+    /// <summary>
     /// Пробует десинк пробным winws2: пресет целиком либо рецепты по очереди; первый открывший — ответ.
     /// </summary>
     private static async Task<(string? Id, string Title, string Detail)?> TryDesyncAsync(
@@ -1550,42 +1649,38 @@ public static class SiteFixer
         System.Net.IPAddress? targetIp = null,
         string? targetLabel = null,
         int budget = RecipeBudget,
-        bool syntheticProbe = false)
+        bool syntheticProbe = false,
+        TrialContext? trialCtx = null,
+        BlockCheck.Session? aroundSession = null)
     {
         string presetLabel = targetLabel is null ? "десинк пресета" : $"{targetLabel} + десинк пресета";
         string label = step.Kind == RouteTry.Preset
             ? presetLabel
             : targetLabel is null ? "рецепты десинка" : $"{targetLabel} + рецепты десинка";
 
+        if (trialCtx?.TrialBrokenReason is { Length: > 0 } priorFailure)
+        {
+            steps.Add(new(label, false, priorFailure, step.Kind));
+            return null;
+        }
+
         if (WhyNoTrial(state, Environment.IsPrivilegedProcess) is { } why)
         {
+            if (trialCtx is not null)
+                trialCtx.TrialBrokenReason = why;
             steps.Add(new(label, false, why, step.Kind));
             return null;
         }
 
-        var paths = ZapretPaths.Discover();
-        var presetPath = settings.PresetName is { } name ? ZapretPaths.FindPreset(name) : null;
-
-        if (paths is null || presetPath is null)
+        var ctx = trialCtx ?? new TrialContext(settings);
+        if (!ctx.TryLoad(out var paths, out var preset, out var providers))
         {
-            steps.Add(new(label, false, "не пробовал: не найден Zapret или выбранный пресет", step.Kind));
+            const string missing = "не пробовал: не найден Zapret или выбранный пресет";
+            ctx.TrialBrokenReason = missing;
+            steps.Add(new(label, false, missing, step.Kind));
             return null;
         }
 
-        IReadOnlyDictionary<string, string>? providers = null;
-
-        try
-        {
-            providers = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory));
-        }
-        catch (Exception)
-        {
-            // Не прочиталось — годность рецептов не проверить; winws2 скажет сам.
-        }
-
-        var preset = AddressSectionsOff.Strip(new PresetReader().Load(presetPath), AddressSectionsOff.Read(), out _);
-        preset = YoutubeAddon.Apply(preset, settings.Youtube, paths.Root, providers);
-        preset = DiscordAddon.Apply(preset, settings.Discord, paths.Root, providers);
         var bare = StripWww(host);
 
         if (step.Kind == RouteTry.Preset)
@@ -1594,8 +1689,11 @@ public static class SiteFixer
                 ? $"Пробую {host} с десинком пресета «{preset.Name}»…"
                 : $"Пробую {host} через {targetLabel} с десинком пресета «{preset.Name}»…");
 
-            var outcome = await TrialAsync(paths, preset, null, host, cancellationToken, aroundTunnel, targetIp, syntheticProbe);
+            var outcome = await TrialAsync(paths, preset, null, host, cancellationToken, aroundTunnel, targetIp, syntheticProbe, aroundSession);
             steps.Add(new(presetLabel, outcome.Works, outcome.Detail, RouteTry.Preset));
+
+            if (outcome.Broken)
+                ctx.TrialBrokenReason = outcome.Detail;
 
             return outcome.Works ? (null, "десинк пресета", outcome.Detail) : null;
         }
@@ -1606,7 +1704,7 @@ public static class SiteFixer
             providers is null ? null : r => RecipeCatalog.Check(r, preset, providers).Runnable,
             budget);
 
-        var presetZones = PresetZones.Build(preset, paths.Root);
+        var presetZones = ctx.GetZones();
         var ports = PresetPorts.ForDomains(presetZones, [bare]);
         var companions = PresetCompanions.ForDomains(presetZones, [bare]);
         int tried = 0;
@@ -1626,7 +1724,7 @@ public static class SiteFixer
                 Ports = ports,
             };
 
-            var outcome = await TrialAsync(paths, preset, profile, host, cancellationToken, aroundTunnel, targetIp, syntheticProbe);
+            var outcome = await TrialAsync(paths, preset, profile, host, cancellationToken, aroundTunnel, targetIp, syntheticProbe, aroundSession);
             var stepPath = targetLabel is null ? $"рецепт «{recipe.Title}»" : $"{targetLabel} + рецепт «{recipe.Title}»";
             steps.Add(new(stepPath, outcome.Works, outcome.Detail, RouteTry.Recipes, recipe.Title));
 
@@ -1635,7 +1733,10 @@ public static class SiteFixer
 
             // Пробный winws2 не поднялся вовсе — дальше будет то же самое.
             if (outcome.Broken)
+            {
+                ctx.TrialBrokenReason = outcome.Detail;
                 break;
+            }
         }
 
         return null;
@@ -1650,7 +1751,8 @@ public static class SiteFixer
         CancellationToken cancellationToken,
         bool aroundTunnel = false,
         System.Net.IPAddress? targetIp = null,
-        bool syntheticProbe = false)
+        bool syntheticProbe = false,
+        BlockCheck.Session? aroundSession = null)
     {
         var bare = StripWww(host);
 
@@ -1670,7 +1772,7 @@ public static class SiteFixer
                 var report = targetIp is not null
                     ? await BlockCheck.TrialAtAsync(host, targetIp, cancellationToken)
                     : aroundTunnel
-                        ? await BlockCheck.ProbeAroundTunnelAsync(host, null, desync: false, cancellationToken)
+                        ? await BlockCheck.ProbeAroundTunnelAsync(host, null, desync: false, cancellationToken, aroundSession)
                         : await BlockCheck.TrialAsync(host, cancellationToken);
 
                 if (syntheticProbe)
@@ -1743,13 +1845,22 @@ public static class SiteFixer
 
             bool works = false;
             TargetReport? report = null;
+            bool excludeChanged = false;
             bool keepChanged = false;
             bool strippedBroaderParentZone = false;
 
             try
             {
-                var patchedExclude = originalExclude.TrimEnd('\r', '\n') + Environment.NewLine + bare + Environment.NewLine;
-                AtomicFile.WriteAllText(excludePath, patchedExclude);
+                bool alreadyExcluded = originalExclude
+                    .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                    .Any(line => line.Trim().Equals(bare, StringComparison.OrdinalIgnoreCase));
+
+                if (!alreadyExcluded)
+                {
+                    var patchedExclude = originalExclude.TrimEnd('\r', '\n') + Environment.NewLine + bare + Environment.NewLine;
+                    AtomicFile.WriteAllText(excludePath, patchedExclude);
+                    excludeChanged = true;
+                }
 
                 // Если домен был в desync-keep.txt (дыры щита, например 37 тыс. доменов реестра РФ),
                 // --hostlist-exclude перебивает --hostlist, и проба «напрямую» всё равно шла бы через десинк.
@@ -1757,14 +1868,20 @@ public static class SiteFixer
                 {
                     var patchedKeep = StripMatchingZones(originalKeep, [bare], out keepChanged, out strippedBroaderParentZone);
                     if (keepChanged)
-                        AtomicFile.WriteAllText(keepPath, patchedKeep);
+                    {
+                        var nonEmpty = string.IsNullOrWhiteSpace(patchedKeep) ? "# empty" + Environment.NewLine : patchedKeep;
+                        AtomicFile.WriteAllText(keepPath, nonEmpty);
+                    }
                 }
 
-                await Task.Delay(ShieldReload, cancellationToken);
+                if (excludeChanged || keepChanged)
+                    await Task.Delay(ShieldReload, cancellationToken);
 
+                // Используем CheckDirectOpensAsync вместо полного CheckAsync: при отказе экономим
+                // 7–15 с на порте 80, ECH, QUIC и чужих именах, сохраняя проверку данных, 36 КБ и LongHello.
                 report = targetIp is not null
                     ? await BlockCheck.CheckAtAsync(host, targetIp, cancellationToken)
-                    : await BlockCheck.CheckAsync(host, null, cancellationToken);
+                    : await BlockCheck.CheckDirectOpensAsync(host, cancellationToken);
                 if (syntheticProbe)
                     report = NormalizeSyntheticProbeReport(report);
                 works = report.Opens;
@@ -1772,7 +1889,7 @@ public static class SiteFixer
             finally
             {
                 bool restoreKeep = keepChanged && originalKeep is not null && (!works || !keep || strippedBroaderParentZone);
-                if (!works || !keep)
+                if (excludeChanged && (!works || !keep))
                 {
                     try
                     {
@@ -2421,7 +2538,8 @@ public static class SiteFixer
         StepLog steps,
         List<string> debug,
         IProgress<string>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TrialContext? trialCtx = null)
     {
         // Если имя прибито в hosts (в т. ч. пином сервиса), смена DNS на него не подействует.
         HostsEntry? pin = null;
@@ -2506,7 +2624,7 @@ public static class SiteFixer
                 && CanApplyRouteDns(settings))
             {
                 return await TryDnsWithDesyncAsync(
-                    host, candidates, route, existingRecipe, state, settings, write, steps, debug, progress, cancellationToken)
+                    host, candidates, route, existingRecipe, state, settings, write, steps, debug, progress, cancellationToken, trialCtx)
                     .ConfigureAwait(false);
             }
 
@@ -2568,10 +2686,19 @@ public static class SiteFixer
         StepLog steps,
         List<string> debug,
         IProgress<string>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TrialContext? trialCtx = null)
     {
+        if (trialCtx?.TrialBrokenReason is { Length: > 0 } priorFailure)
+        {
+            debug.Add($"dns+десинк: {priorFailure}");
+            return null;
+        }
+
         if (WhyNoTrial(state, Environment.IsPrivilegedProcess) is { } why)
         {
+            if (trialCtx is not null)
+                trialCtx.TrialBrokenReason = why;
             debug.Add($"dns+десинк: {why}");
             return null;
         }
@@ -2582,6 +2709,9 @@ public static class SiteFixer
         foreach (var cand in candidates.Take(MaxComboCandidates))
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (trialCtx?.TrialBrokenReason is not null)
+                break;
+
             if (!System.Net.IPAddress.TryParse(cand.Address, out var ip))
                 continue;
 
@@ -2610,7 +2740,9 @@ public static class SiteFixer
             {
                 var presetStep = new RoutePlanStep(RouteTry.Preset, [], "десинк пресета");
                 found = await TryDesyncAsync(host, presetStep, state, settings, steps, progress, cancellationToken,
-                    targetIp: ip, targetLabel: targetLabel).ConfigureAwait(false);
+                    targetIp: ip, targetLabel: targetLabel, trialCtx: trialCtx).ConfigureAwait(false);
+                if (trialCtx?.TrialBrokenReason is not null)
+                    break;
             }
 
             if (found is null)
@@ -2621,7 +2753,7 @@ public static class SiteFixer
                 var recipesStep = new RoutePlanStep(RouteTry.Recipes, order, "рецепты десинка на адресе другого DNS");
                 var skipRecipe = route == RoutingMode.Desync ? existingRecipe : null;
                 found = await TryDesyncAsync(host, recipesStep, state, settings, steps, progress, cancellationToken,
-                    skipRecipe: skipRecipe, targetIp: ip, targetLabel: targetLabel, budget: ComboRecipeBudget).ConfigureAwait(false);
+                    skipRecipe: skipRecipe, targetIp: ip, targetLabel: targetLabel, budget: ComboRecipeBudget, trialCtx: trialCtx).ConfigureAwait(false);
             }
 
             if (found is not { } ok)
@@ -2709,7 +2841,8 @@ public static class SiteFixer
         IProgress<string>? progress,
         CancellationToken cancellationToken,
         System.Net.IPAddress? targetIp = null,
-        bool syntheticProbe = false)
+        bool syntheticProbe = false,
+        TrialContext? trialCtx = null)
     {
         if (route == RoutingMode.Proxy || !settings.NeedsDesync
             || now.Kind is not (BlockKind.Full or BlockKind.HttpsPort or BlockKind.TlsByAddress)
@@ -2743,7 +2876,7 @@ public static class SiteFixer
             return null;
 
         var address = now.Answered ?? now.Addresses.FirstOrDefault();
-        var section = address is null ? null : SectionAt(address, settings);
+        var section = address is null ? null : SectionAt(address, settings, trialCtx);
 
         string who = section is null
             ? "секция пресета по адресам (какая — не нашёл)"
@@ -2765,34 +2898,16 @@ public static class SiteFixer
     }
 
     /// <summary>Секция выбранного пресета, которая берёт SYN к адресу на 443; уже выключенные «Маршрутами» — не в счёт.</summary>
-    private static SynSection? SectionAt(string address, AppSettings settings)
+    private static SynSection? SectionAt(string address, AppSettings settings, TrialContext? trialCtx = null)
     {
         try
         {
-            if (!System.Net.IPAddress.TryParse(address, out var ip)
-                || ZapretPaths.Discover() is not { } paths
-                || settings.PresetName is not { } name
-                || ZapretPaths.FindPreset(name) is not { } presetPath)
-            {
+            if (!System.Net.IPAddress.TryParse(address, out var ip))
                 return null;
-            }
 
-            IReadOnlyDictionary<string, string>? providers = null;
-            try
-            {
-                providers = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory));
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // Без карты Lua-модулей аддоны проверят только наличие блобов.
-            }
-
-            var preset = YoutubeAddon.Apply(
-                AddressSectionsOff.Strip(new PresetReader().Load(presetPath), AddressSectionsOff.Read(), out _),
-                settings.Youtube,
-                paths.Root,
-                providers);
-            preset = DiscordAddon.Apply(preset, settings.Discord, paths.Root, providers);
+            var ctx = trialCtx ?? new TrialContext(settings);
+            if (!ctx.TryLoad(out var paths, out var preset, out _))
+                return null;
 
             return SynSections.Find(preset, paths.Root, ip, 443);
         }
@@ -2825,7 +2940,8 @@ public static class SiteFixer
         StepLog steps,
         List<string> debug,
         IProgress<string>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TrialContext? trialCtx = null)
     {
         var entries = PinSolutions.Entries(solution, haveIpV6: false);
         var bare = StripWww(host);
@@ -2860,11 +2976,11 @@ public static class SiteFixer
                 if (route == RoutingMode.Desync || !settings.NeedsDesync || !recipes)
                     return (name, address, null, null, false);
 
-                if (WhyNoTrial(state, Environment.IsPrivilegedProcess) is null)
+                if (trialCtx?.TrialBrokenReason is null && WhyNoTrial(state, Environment.IsPrivilegedProcess) is null)
                 {
                     var presetStep = new RoutePlanStep(RouteTry.Preset, [], "десинк пресета");
                     if (await TryDesyncAsync(name, presetStep, state, settings, steps, progress, cancellationToken,
-                        targetIp: ip, targetLabel: $"пин сервиса {address}").ConfigureAwait(false) is not null)
+                        targetIp: ip, targetLabel: $"пин сервиса {address}", trialCtx: trialCtx).ConfigureAwait(false) is not null)
                     {
                         return (name, address, null, null, true);
                     }
@@ -2883,8 +2999,16 @@ public static class SiteFixer
         if (desyncCandidates.Count == 0 || !settings.NeedsDesync || !recipes)
             return null;
 
+        if (trialCtx?.TrialBrokenReason is { Length: > 0 } priorFailure)
+        {
+            debug.Add($"пин сервиса + десинк: {priorFailure}");
+            return null;
+        }
+
         if (WhyNoTrial(state, Environment.IsPrivilegedProcess) is { } why)
         {
+            if (trialCtx is not null)
+                trialCtx.TrialBrokenReason = why;
             debug.Add($"пин сервиса + десинк: {why}");
             return null;
         }
@@ -2895,9 +3019,18 @@ public static class SiteFixer
         foreach (var cand in desyncCandidates.OrderBy(c => c.Report.Kind == BlockKind.Stall ? 0 : 1).Take(MaxComboCandidates))
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (trialCtx?.TrialBrokenReason is not null)
+                break;
 
             var effectiveKind = cand.Report.Kind;
-            if (effectiveKind != BlockKind.Stall)
+            if (effectiveKind == BlockKind.None)
+            {
+                // Адрес уже открылся напрямую без десинка, но пресет его сломал — проверять
+                // чужими именами незачем, сразу пробуем рецепты рукопожатия.
+                effectiveKind = BlockKind.TlsDpi;
+                debug.Add($"пин сервиса {cand.Address}: открывается без десинка — подбираю совместимый рецепт");
+            }
+            else if (effectiveKind != BlockKind.Stall)
             {
                 progress?.Report($"Проверяю, режут ли адрес пина {cand.Address} по IP или по имени…");
                 var (tlsKind, tlsDetail) = await BlockCheck.ClassifyTlsAtAsync(cand.Ip, cancellationToken).ConfigureAwait(false);
@@ -2915,14 +3048,18 @@ public static class SiteFixer
 
             var targetLabel = $"пин сервиса {cand.Address}";
 
-            if (route != RoutingMode.Desync || hasNonPassRecipe)
+            // Если cand.Report.Kind == BlockKind.None, пресет на этом IP уже пробовали выше.
+            if (cand.Report.Kind != BlockKind.None && (route != RoutingMode.Desync || hasNonPassRecipe))
             {
                 var presetStep = new RoutePlanStep(RouteTry.Preset, [], "десинк пресета");
                 if (await TryDesyncAsync(name, presetStep, state, settings, steps, progress, cancellationToken,
-                    targetIp: cand.Ip, targetLabel: targetLabel).ConfigureAwait(false) is not null)
+                    targetIp: cand.Ip, targetLabel: targetLabel, trialCtx: trialCtx).ConfigureAwait(false) is not null)
                 {
                     return (name, cand.Address, null, null, true);
                 }
+
+                if (trialCtx?.TrialBrokenReason is not null)
+                    break;
             }
 
             var order = effectiveKind == BlockKind.TlsDpi
@@ -2932,7 +3069,7 @@ public static class SiteFixer
             var skipRecipe = route == RoutingMode.Desync ? existingRecipe : null;
 
             if (await TryDesyncAsync(name, recipesStep, state, settings, steps, progress, cancellationToken,
-                skipRecipe: skipRecipe, targetIp: cand.Ip, targetLabel: targetLabel, budget: ComboRecipeBudget).ConfigureAwait(false)
+                skipRecipe: skipRecipe, targetIp: cand.Ip, targetLabel: targetLabel, budget: ComboRecipeBudget, trialCtx: trialCtx).ConfigureAwait(false)
                 is { } found)
             {
                 return (name, cand.Address, found.Id, found.Id is null ? null : found.Title, false);
@@ -3207,25 +3344,28 @@ public static class SiteFixer
 
     /// <summary>Пробует имя на запасных адресах Cloudflare; первый открывший — ответ.</summary>
     /// <remarks>
-    /// Открывший — рукопожатие и ответ сайта, и браузерное приветствие тоже
+    /// Открывший — рукопожатие и ответ сайта без стены робота, и браузерное приветствие тоже
     /// (<see cref="BlockCheck.CheckAtAsync"/>). 403 без страны засчитан: на своём
     /// адресе связи не было вовсе, а отказ словами — уже ответ сайта
     /// (www.patreon.com 05.11: свой адрес молчит 8 с, запасной — 403 самого сайта).
     /// </remarks>
+    internal static bool SpareOpens(TargetReport report) =>
+        report.Opens || report.Kind == BlockKind.Forbidden;
+
     private static async Task<string?> TrySpareAsync(
         string host,
-        string? own,
+        IReadOnlySet<string> knownAddresses,
         StepLog steps,
         IProgress<string>? progress,
         CancellationToken cancellationToken)
     {
-        foreach (var spare in CloudflareNet.Spares.Where(a => a != own))
+        foreach (var spare in CloudflareNet.Spares.Where(a => !knownAddresses.Contains(a)))
         {
             cancellationToken.ThrowIfCancellationRequested();
             progress?.Report($"Пробую {host} на запасном адресе Cloudflare {spare}…");
 
             var report = await BlockCheck.CheckAtAsync(host, System.Net.IPAddress.Parse(spare), cancellationToken);
-            bool works = report.Kind is BlockKind.None or BlockKind.Forbidden;
+            bool works = SpareOpens(report);
 
             steps.Add(new($"запасной адрес {spare}", works, Said(report), RouteTry.CloudflareSpare));
 

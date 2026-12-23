@@ -38,6 +38,7 @@ public sealed class RecipeTrial : IAsyncDisposable
     private static readonly TimeSpan Leaves = TimeSpan.FromMilliseconds(1500);
 
     private readonly Process _process;
+    private int _disposed;
 
     private RecipeTrial(Process process) => _process = process;
 
@@ -140,6 +141,14 @@ public sealed class RecipeTrial : IAsyncDisposable
             var first = await Task.WhenAny(capturing.Task, exited, Task.Delay(Ready, readyCts.Token)).ConfigureAwait(false);
             readyCts.Cancel();
 
+            // Если WaitForExitAsync завершился с исключением после отмены или гонки,
+            // наблюдаем задачу, чтобы не оставить UnobservedTaskException.
+            _ = exited.ContinueWith(
+                static t => _ = t.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+
             if (first != capturing.Task)
             {
                 // HasExited и ExitCode читаются до DisposeAsync: после него
@@ -181,6 +190,9 @@ public sealed class RecipeTrial : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
         try
         {
             if (!_process.HasExited)

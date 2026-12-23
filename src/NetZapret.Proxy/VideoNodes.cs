@@ -1108,9 +1108,19 @@ public static class VideoNodes
             PingMs = ping,
             TcpMs = tcpMs,
             QuicMs = quicMs,
-            Filter = aside && filter ? await FilterAsync(address, cancellationToken) : NodeFilter.Unknown,
+            // Если PingAsync (мимо обхода с ProbePorts) не установил ни одного TCP-соединения
+            // из 3 попыток и через обход тоже 0 ответов — адрес недостижим по TCP:443,
+            // тратить ещё до 12 с на 4 приветствия FilterAsync к тому же IP бессмысленно.
+            Filter = !aside || !filter
+                ? NodeFilter.Unknown
+                : ShouldSkipFilterProbe(ping, tcp)
+                    ? NodeFilter.Closed
+                    : await FilterAsync(address, cancellationToken),
         };
     }
+
+    /// <summary>Если мимо обхода не прошёл даже голый TCP SYN (0/3) и через обход 0/3 — узел закрыт без доп. пробы SNI.</summary>
+    internal static bool ShouldSkipFilterProbe(int? pingMs, int tcpOk) => pingMs is null && tcpOk == 0;
 
     /// <summary>Спрашивает адрес мимо обхода двумя чужими именами.</summary>
     private static async Task<NodeFilter> FilterAsync(IPAddress address, CancellationToken cancellationToken)

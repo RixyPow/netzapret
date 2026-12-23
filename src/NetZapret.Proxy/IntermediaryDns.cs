@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using NetZapret.Core;
 
@@ -536,8 +537,9 @@ public static class IntermediaryDns
         var wanted = hosts.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var asked = wanted.Concat(Controls).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
-        // Ответы: ключ посредника (уникален) → имя → адреса.
+        // Ответы: ключ посредника (уникален) → имя → адреса и служебный relay.check.
         var raw = live.ToDictionary(l => l.Server.Key, _ => new Dictionary<string, IReadOnlyList<IPAddress>>(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
+        var relayChecks = new Dictionary<string, IReadOnlyList<IPAddress>>(StringComparer.OrdinalIgnoreCase);
 
         // Один HTTP/2-клиент на каждого живого посредника: без него опрос
         // плодил сотни отдельных TLS-рукопожатий (wanted × servers) за секунды.
@@ -555,11 +557,19 @@ public static class IntermediaryDns
                 {
                     await Task.WhenAll(live.Select(async l =>
                     {
-                        var answer = await DnsSurvey.DohQueryAsync(
-                            clients[l.Server.Key], l.Server.DohName, l.Server.Path, host, DnsWire.TypeA, cancellationToken).ConfigureAwait(false);
+                        try
+                        {
+                            var answer = await DnsSurvey.DohQueryAsync(
+                                clients[l.Server.Key], l.Server.DohName, l.Server.Path, host, DnsWire.TypeA, cancellationToken).ConfigureAwait(false);
 
-                        lock (raw)
-                            raw[l.Server.Key][host] = answer is { Code: 0 } ? answer.Addresses : [];
+                            lock (raw)
+                                raw[l.Server.Key][host] = answer is { Code: 0 } ? answer.Addresses : [];
+                        }
+                        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+                        {
+                            lock (raw)
+                                raw[l.Server.Key][host] = [];
+                        }
                     })).ConfigureAwait(false);
                 }
                 finally
@@ -567,6 +577,28 @@ public static class IntermediaryDns
                     slots.Release();
                 }
             })).ConfigureAwait(false);
+
+            // Служебное имя (relay.check.dns.zapret.moe) подтверждает адрес посредника даже
+            // если часть контрольных ИИ временно отдала разные узлы — используем уже открытый HTTP/2-клиент.
+            await Task.WhenAll(live
+                .Where(l => l.Server.RelayName is { Length: > 0 })
+                .Select(async l =>
+                {
+                    try
+                    {
+                        var answer = await DnsSurvey.DohQueryAsync(
+                            clients[l.Server.Key], l.Server.DohName, l.Server.Path, l.Server.RelayName!, DnsWire.TypeA, cancellationToken).ConfigureAwait(false);
+
+                        if (answer is { Code: 0 } && answer.Addresses.Count > 0)
+                        {
+                            lock (relayChecks)
+                                relayChecks[l.Server.Key] = answer.Addresses;
+                        }
+                    }
+                    catch (Exception) when (!cancellationToken.IsCancellationRequested)
+                    {
+                    }
+                })).ConfigureAwait(false);
         }
         finally
         {
@@ -574,7 +606,10 @@ public static class IntermediaryDns
                 client.Dispose();
         }
 
-        var proxies = raw.ToDictionary(p => p.Key, p => Proxies(p.Value), StringComparer.OrdinalIgnoreCase);
+        var proxies = raw.ToDictionary(
+            p => p.Key,
+            p => ReachProxies(p.Value, relayChecks.GetValueOrDefault(p.Key)),
+            StringComparer.OrdinalIgnoreCase);
         var result = new Dictionary<string, IReadOnlyList<PinCandidate>>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var host in wanted)
@@ -624,6 +659,29 @@ public static class IntermediaryDns
             .ToHashSet(StringComparer.Ordinal);
 
     /// <summary>
+    /// Подтверждённые адреса прокси посредника для <see cref="ReachAsync"/>: контрольные ИИ
+    /// (<see cref="Proxies"/>) плюс ответ на служебное имя (<see cref="Intermediary.RelayName"/>).
+    /// </summary>
+    internal static IReadOnlySet<string> ReachProxies(
+        IReadOnlyDictionary<string, IReadOnlyList<IPAddress>> answers,
+        IReadOnlyList<IPAddress>? relayCheck)
+    {
+        var result = new HashSet<string>(Proxies(answers), StringComparer.Ordinal);
+
+        if (relayCheck is not null)
+        {
+            foreach (var address in relayCheck)
+            {
+                var text = address.ToString();
+                if (Usable(text))
+                    result.Add(text);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
     /// Кандидаты по порядку посредников, без повторов и без заглушек.
     /// </summary>
     internal static IReadOnlyList<PinCandidate> Candidates(IEnumerable<(string Name, IReadOnlyList<IPAddress> Addresses)> answers)
@@ -659,14 +717,68 @@ public static class IntermediaryDns
         return result;
     }
 
+    private static readonly TimeSpan RouteProbeTimeout = TimeSpan.FromMilliseconds(2500);
+    private static readonly TimeSpan RouteHonestTimeout = TimeSpan.FromMilliseconds(2500);
+    private static readonly TimeSpan RouteBudget = TimeSpan.FromMilliseconds(6500);
+    private static readonly TimeSpan RouteCacheTtl = TimeSpan.FromMinutes(5);
+
+    private readonly record struct CachedRoute(string Address, DateTime CachedUtc);
+
+    private static readonly ConcurrentDictionary<string, CachedRoute> RouteCache = new(StringComparer.Ordinal);
+
+    internal static void ClearRouteCache() => RouteCache.Clear();
+
+    /// <summary>
+    /// Ключ кэша маршрута DoH-посредника: включает <c>DohName</c>, <c>Path</c> и <c>Fallback</c>,
+    /// чтобы правка своего посредника в <c>dns.user.json</c> (с тем же <c>Key</c>) сразу сбрасывала старый IP.
+    /// </summary>
+    internal static string RouteCacheKey(Intermediary server, int? nic) =>
+        $"{server.Key.ToLowerInvariant()}|{nic?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "none"}|{server.DohName.ToLowerInvariant()}|{server.Path}|{string.Join(",", server.Fallback)}";
+
     /// <summary>Адрес, по которому сервер отвечает на DoH; <c>null</c> — не ответил ни один.</summary>
-    private static async Task<string?> RouteAsync(Intermediary server, int? nic, CancellationToken cancellationToken)
+    /// <remarks>
+    /// Общий бюджет 6,5 с на сервер и таймаут 2,5 с на адрес защищают подбор от
+    /// 24-секундных подвисаний на молчащих посредниках с 5–6 запасными адресами,
+    /// сохраняя последовательный опрос без залпов. Рабочий адрес кэшируется на 5 мин.
+    /// </remarks>
+    private static Task<string?> RouteAsync(Intermediary server, int? nic, CancellationToken cancellationToken) =>
+        RouteCoreAsync(
+            server,
+            nic,
+            async ct => (await DnsSurvey.HonestAsync(server.DohName, DnsWire.TypeA, nic, ct).ConfigureAwait(false))?.Addresses ?? [],
+            async (addr, timeout, ct) => await DnsSurvey.DohQueryAsync(addr, server.DohName, server.Path, Probe, DnsWire.TypeA, nic, timeout, ct).ConfigureAwait(false) is not null,
+            cancellationToken);
+
+    internal static async Task<string?> RouteCoreAsync(
+        Intermediary server,
+        int? nic,
+        Func<CancellationToken, Task<IReadOnlyList<IPAddress>>> resolveNamed,
+        Func<string, TimeSpan, CancellationToken, Task<bool>> probeAddress,
+        CancellationToken cancellationToken)
     {
+        var cacheKey = RouteCacheKey(server, nic);
+        string? failedCached = null;
+
+        if (RouteCache.TryGetValue(cacheKey, out var cached)
+            && DateTime.UtcNow - cached.CachedUtc < RouteCacheTtl)
+        {
+            if (await probeAddress(cached.Address, RouteProbeTimeout, cancellationToken).ConfigureAwait(false))
+                return cached.Address;
+
+            RouteCache.TryRemove(cacheKey, out _);
+            failedCached = cached.Address;
+        }
+
+        using var budgetCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budgetCts.CancelAfter(RouteBudget);
+
         IReadOnlyList<IPAddress> named = [];
 
         try
         {
-            named = (await DnsSurvey.HonestAsync(server.DohName, DnsWire.TypeA, nic, cancellationToken))?.Addresses ?? [];
+            using var honestCts = CancellationTokenSource.CreateLinkedTokenSource(budgetCts.Token);
+            honestCts.CancelAfter(RouteHonestTimeout);
+            named = await resolveNamed(honestCts.Token).ConfigureAwait(false);
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
@@ -678,14 +790,30 @@ public static class IntermediaryDns
             .Select(a => a.ToString())
             .Concat(server.Fallback)
             .Distinct(StringComparer.Ordinal)
+            // Не тратим ещё 2,5 с на только что отвергнутый адрес из кэша.
+            .Where(a => failedCached is null || !string.Equals(a, failedCached, StringComparison.Ordinal))
             .Take(6);
 
         foreach (var address in addresses)
         {
-            if (await DnsSurvey.DohQueryAsync(address, server.DohName, server.Path, Probe, DnsWire.TypeA, nic, cancellationToken) is not null)
-                return address;
+            if (budgetCts.IsCancellationRequested)
+                break;
+
+            try
+            {
+                if (await probeAddress(address, RouteProbeTimeout, budgetCts.Token).ConfigureAwait(false))
+                {
+                    RouteCache[cacheKey] = new CachedRoute(address, DateTime.UtcNow);
+                    return address;
+                }
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         return null;
     }
 }

@@ -618,13 +618,18 @@ public static class VideoNodesRun
                     await RecipeTrial.TrialGate.WaitAsync(cancellationToken).ConfigureAwait(false);
                     try
                     {
+                    var presetBlobs = providers is null ? LuaModules.BlobsOf(basePreset) : null;
                     var candidates = CandidateRecipes
                         .Select(RecipeCatalog.Find)
                         .OfType<CatalogRecipe>()
                         .Where(r => providers is null
-                            ? r.Blobs.All(b => LuaModules.BlobsOf(basePreset).Contains(b))
+                            ? r.Blobs.All(b => presetBlobs!.Contains(b))
                             : RecipeCatalog.Check(r, basePreset, providers).Runnable)
                         .ToList();
+
+                    // Если пробный winws2 не поднялся на раннем шаге, не перезапускаем его
+                    // вхолостую на следующих стадиях (ExtraWindowCidrs и подбор для видео).
+                    string? trialStartFailure = null;
 
                     // 1. Подбор TCP-рецептов для сломанной страницы (www.youtube.com) и превью (i.ytimg.com).
                     if ((needSite || needThumbs) && candidates.Count > 0)
@@ -681,6 +686,7 @@ public static class VideoNodesRun
                             if (trial is null)
                             {
                                 var msg = failure ?? "пробный winws2 не поднялся";
+                                trialStartFailure = msg;
                                 if (needSite && sitePick is null)
                                     sitePick = new YoutubeRecipePick(null, null, msg, triedSite, msg);
                                 if (needThumbs && thumbsPick is null)
@@ -719,7 +725,8 @@ public static class VideoNodesRun
 
                     // 2. Если превью i.ytimg.com всё ещё не открылись и их адрес лежит в сети Google вне nz_first2
                     //    (например 192.178.41.6 на тульском Ростелекоме 10.12) — пробуем добавить /16 в малое окно.
-                    if (needThumbs && thumbsPick is not { Found: true }
+                    if (trialStartFailure is null
+                        && needThumbs && thumbsPick is not { Found: true }
                         && VideoNodes.ExtraWindowCidrFor(thumbs!.Address) is { } extraCidr)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
@@ -731,7 +738,7 @@ public static class VideoNodesRun
                             AlwaysSmallWindow = true,
                         };
                         var extraPreset = YoutubeAddon.Apply(basePreset, extraTune, paths!.Root, providers);
-                        var (extraTrial, _) = await RecipeTrial.StartAsync(paths, extraPreset, null, cancellationToken).ConfigureAwait(false);
+                        var (extraTrial, extraFailure) = await RecipeTrial.StartAsync(paths, extraPreset, null, cancellationToken).ConfigureAwait(false);
                         if (extraTrial is not null)
                         {
                             await using (extraTrial)
@@ -741,10 +748,18 @@ public static class VideoNodesRun
                                     thumbsExtraCidr = extraCidr;
                             }
                         }
+                        else
+                        {
+                            trialStartFailure = extraFailure ?? "пробный winws2 не поднялся";
+                        }
                     }
 
                     // 3. Подбор TCP-рецепта для зарубежных узлов видео поверх nz_first2 (если узлы теряются или HTTP замер).
-                    if (needVideo && candidates.Count > 0)
+                    if (needVideo && trialStartFailure is not null)
+                    {
+                        videoPick = new YoutubeRecipePick(null, null, trialStartFailure, 0, trialStartFailure);
+                    }
+                    else if (needVideo && candidates.Count > 0)
                     {
                         int triedVideo = 0;
                         int step = 0;

@@ -579,6 +579,13 @@ public static class YoutubeTuner
                 YoutubeChoiceTone.Warn);
         }
 
+        bool shieldOrHostsBlockVideo = report.ForeignHosts.Any(h =>
+                h.Contains("googlevideo", StringComparison.OrdinalIgnoreCase)
+                || h.Contains("youtube.com", StringComparison.OrdinalIgnoreCase))
+            || ctx.ShieldBypassedDomains.Any(s =>
+                s.Contains("googlevideo", StringComparison.OrdinalIgnoreCase)
+                || s.Contains("youtube.com", StringComparison.OrdinalIgnoreCase));
+
         // 3. Кэш провайдера (популярное видео и стримы).
         string? dropCacheQuicIp = null;
         if (report.CacheNode is { GoogleSite: false, Measured: true } cache)
@@ -593,9 +600,10 @@ public static class YoutubeTuner
                     YoutubeChoiceTone.Warn);
             }
             else if (cache.Tcp > 0 && cache.QuicTries > 0 && cache.Quic == 0
-                     && (symptoms.HasFlag(YoutubeSymptoms.PopularStall)
-                         || symptoms.HasFlag(YoutubeSymptoms.StreamsFreeze)
-                         || string.Equals(ctx.CurrentTune?.DropCacheQuicIp, cache.Address, StringComparison.Ordinal)))
+                     && (string.Equals(ctx.CurrentTune?.DropCacheQuicIp, cache.Address, StringComparison.Ordinal)
+                         || (!shieldOrHostsBlockVideo
+                             && (symptoms.HasFlag(YoutubeSymptoms.PopularStall)
+                                 || symptoms.HasFlag(YoutubeSymptoms.StreamsFreeze)))))
             {
                 dropCacheQuicIp = cache.Address;
                 Say(
@@ -821,12 +829,6 @@ public static class YoutubeTuner
 
             // QUIC: плеер пробует его первым.
             var quicNodes = (filtered.Count > 0 ? filtered : measured).Where(n => n.QuicTries > 0).ToList();
-            bool shieldOrHostsBlockVideo = report.ForeignHosts.Any(h =>
-                    h.Contains("googlevideo", StringComparison.OrdinalIgnoreCase)
-                    || h.Contains("youtube.com", StringComparison.OrdinalIgnoreCase))
-                || ctx.ShieldBypassedDomains.Any(s =>
-                    s.Contains("googlevideo", StringComparison.OrdinalIgnoreCase)
-                    || s.Contains("youtube.com", StringComparison.OrdinalIgnoreCase));
 
             if (quicNodes.Count == 0)
             {

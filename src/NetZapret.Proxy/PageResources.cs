@@ -318,12 +318,25 @@ public static partial class PageResources
     /// Определяет для каждого хоста, должен ли он по правилам идти через туннель
     /// (для точной маркировки <see cref="TargetReport.ExpectedTunnel"/>).
     /// </param>
-    public static async Task<PageResourcesReport> ScanAsync(
+    public static Task<PageResourcesReport> ScanAsync(
         string host,
         Func<string, bool>? throughTunnelFor = null,
         IProgress<string>? progress = null,
         CancellationToken cancellationToken = default,
-        int limit = DefaultLimit)
+        int limit = DefaultLimit) =>
+        ScanAsync(host, throughTunnelFor, progress, cancellationToken, limit, session: null);
+
+    /// <summary>
+    /// Перегрузка <see cref="ScanAsync(string, Func{string, bool}?, IProgress{string}?, CancellationToken, int)"/>
+    /// с переданной сессией <see cref="BlockCheck.Session"/> для кэширования проб по общим IP и сверки <c>NotHttps</c>.
+    /// </summary>
+    public static async Task<PageResourcesReport> ScanAsync(
+        string host,
+        Func<string, bool>? throughTunnelFor,
+        IProgress<string>? progress,
+        CancellationToken cancellationToken,
+        int limit,
+        BlockCheck.Session? session)
     {
         var clean = host.Trim().ToLowerInvariant().TrimEnd('.');
         progress?.Report($"Загружаю страницу {clean}…");
@@ -349,6 +362,10 @@ public static partial class PageResources
 
         progress?.Report($"Проверяю сторонние ресурсы ({extracted.Resources.Count})…");
 
+        // Общая сессия блокчека на прогон ресурсов: если несколько доменов сидят на одном IP CDN,
+        // пробы чужих имён (example.com / 4pda.to) и короткого приветствия выполняются один раз на IP.
+        var checkSession = session ?? new BlockCheck.Session(cancellationToken);
+
         var results = new PageResourceCheck?[extracted.Resources.Count];
         using var gate = new SemaphoreSlim(Concurrency);
         int done = 0;
@@ -359,7 +376,7 @@ public static partial class PageResources
             try
             {
                 bool tunnel = throughTunnelFor?.Invoke(res.Host) ?? false;
-                var report = await BlockCheck.CheckAsync(res.Host, null, cancellationToken, throughTunnel: tunnel)
+                var report = await BlockCheck.CheckAsync(res.Host, null, cancellationToken, throughTunnel: tunnel, session: checkSession)
                     .ConfigureAwait(false);
 
                 // CDN и S3/CloudFront часто отдают 403 на корне GET /, хотя сам файл из HTML
@@ -446,6 +463,9 @@ public static partial class PageResources
 
             var finalHost = response.RequestMessage?.RequestUri?.IdnHost?.ToLowerInvariant().TrimEnd('.') ?? host;
             int status = (int)response.StatusCode;
+
+            if (status is >= 300 and < 400)
+                return (null, finalHost, $"слишком много переадресаций (код {status}) — список ресурсов не получен");
 
             if (status >= 400)
             {
@@ -539,16 +559,30 @@ public static partial class PageResources
                 linked.Token).ConfigureAwait(false);
 
             int status = (int)response.StatusCode;
-            if (status == 451)
+            Uri? location = null;
+            if (response.Headers.Location is { } rawLoc)
+            {
+                if (rawLoc.IsAbsoluteUri)
+                    location = rawLoc;
+                else if (response.RequestMessage?.RequestUri is { } baseReqUri)
+                    Uri.TryCreate(baseReqUri, rawLoc, out location);
+            }
+
+            string? bodySnippet = status == 403
+                ? await ReadSnippetAsync(response.Content, 16 * 1024, linked.Token).ConfigureAwait(false)
+                : null;
+
+            if (BlockCheck.DetectGeoRefusal(status, location, bodySnippet) is { } geoRefusal)
             {
                 return original with
                 {
                     Kind = BlockKind.GeoBlock,
-                    Data = original.Data with { Ok = false, Refused = true, Forbidden = false, StatusCode = status, Detail = "ответ 451 на ресурс" },
+                    Data = original.Data with { Ok = false, Refused = true, Forbidden = false, StatusCode = status, Detail = geoRefusal },
                 };
             }
 
-            if (status >= 400)
+            // Незавершённая цепочка редиректов (3xx сверх лимита) или 4xx/5xx — не засчитываем ресурс рабочим.
+            if (status >= 300)
                 return original;
 
             await using var stream = await response.Content.ReadAsStreamAsync(linked.Token).ConfigureAwait(false);
@@ -686,8 +720,17 @@ public static partial class PageResources
         return site;
     }
 
-    private static string StripWww(string host) =>
-        host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? host[4..] : host;
+    internal static string StripWww(string host)
+    {
+        if (host.StartsWith("www.", StringComparison.OrdinalIgnoreCase))
+        {
+            var rest = host[4..];
+            if (rest.Contains('.'))
+                return rest;
+        }
+
+        return host;
+    }
 
     /// <summary>Общие площадки, где разные поддомены — это разные сервисы и их нельзя склеивать.</summary>
     private static readonly HashSet<string> SharedHosts = new(StringComparer.OrdinalIgnoreCase)
@@ -770,9 +813,13 @@ public static partial class PageResources
         "analytics.tiktok.com",
     ];
 
-    private static SocketsHttpHandler CreateSafeHandler(TimeSpan connectTimeout) =>
+    internal static SocketsHttpHandler CreateSafeHandler(TimeSpan connectTimeout) =>
         new()
         {
+            // Прямая диагностика не должна идти через системный прокси Windows:
+            // мёртвый локальный прокси (127.0.0.1:xxxx) иначе попадает в ConnectCallback
+            // и обрывает сканирование ресурсов запретом локального адреса (как в NZ-1A360B).
+            UseProxy = false,
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
             AllowAutoRedirect = false,
             ConnectTimeout = connectTimeout,

@@ -946,9 +946,6 @@ public static class DiscordTuneRun
                 : RecipeCatalog.Check(r, basePreset, providers).Runnable)
             .ToList();
 
-        if (groups.Count > 0 && candidates.Count == 0)
-            return SkippedAll(groups, "в текущем пресете нет совместимых рецептов каталога");
-
         var solved = new Dictionary<string, DiscordRecipePick>(StringComparer.Ordinal);
         var triedCount = new Dictionary<string, int>(StringComparer.Ordinal);
         var remaining = new HashSet<string>(groups.Keys, StringComparer.Ordinal);
@@ -960,13 +957,15 @@ public static class DiscordTuneRun
         bool ipFallbackRestoredVoice = false;
         var ipFallbackOpenedGroups = new List<string>();
         var ipFallbackOpenedLabels = new List<string>();
+        string? trialStartFailure = null;
 
         await RecipeTrial.TrialGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
         // 0) Если упал управляющий канал голоса, а «Запасной путь по адресам» (ipset-discord.txt) был выключен
         //    пользователем или снят прошлой автонастройкой — проверим, откроет ли возврат IP fallback голос
-        //    без поломки остальных частей Discord.
+        //    без поломки остальных частей Discord. Выполняется даже если candidates.Count == 0:
+        //    эта проба проверяет сам пресет, а не рецепты каталога.
         bool hasSynBlocked = groups.Values.Any(list => list.Any(t => t.BlockedBySynDesync));
         if (remaining.Contains("voice")
             && !hasSynBlocked
@@ -986,8 +985,12 @@ public static class DiscordTuneRun
             var withSynTune = (settings.Discord ?? new DiscordTune()) with { IpFallback = DiscordIpFallbackMode.Keep };
             var withSynPreset = DiscordAddon.Apply(withSynBase, withSynTune, paths.Root, providers);
 
-            var (withSynTrial, _) = await RecipeTrial.StartAsync(paths, withSynPreset, null, cancellationToken).ConfigureAwait(false);
-            if (withSynTrial is not null)
+            var (withSynTrial, withSynFail) = await RecipeTrial.StartAsync(paths, withSynPreset, null, cancellationToken).ConfigureAwait(false);
+            if (withSynTrial is null)
+            {
+                trialStartFailure = withSynFail;
+            }
+            else
             {
                 await using (withSynTrial)
                 {
@@ -1026,13 +1029,17 @@ public static class DiscordTuneRun
             && !context.IpFallbackUserOff
             && groups.Values.SelectMany(list => list).Any(t => t.TlsBlocked && DiscordNodes.IsDiscordCloudflareIp(t.Address));
 
-        if (!ipFallbackRestoredVoice && (hasSynBlocked || hasCloudflareTlsFail || slowOrFlakyCf.Count > 0))
+        if (trialStartFailure is null && !ipFallbackRestoredVoice && (hasSynBlocked || hasCloudflareTlsFail || slowOrFlakyCf.Count > 0))
         {
             progress?.Report("Проверяю пресет без подделки SYN для 162.159.128.0/17…");
             var noSynTune = (settings.Discord ?? new DiscordTune()) with { IpFallback = DiscordIpFallbackMode.ExcludeDiscordCloudflare };
             var noSynPreset = DiscordAddon.Apply(basePreset, noSynTune, paths.Root, providers);
-            var (presetTrial, _) = await RecipeTrial.StartAsync(paths, noSynPreset, null, cancellationToken).ConfigureAwait(false);
-            if (presetTrial is not null)
+            var (presetTrial, presetFail) = await RecipeTrial.StartAsync(paths, noSynPreset, null, cancellationToken).ConfigureAwait(false);
+            if (presetTrial is null)
+            {
+                trialStartFailure = presetFail;
+            }
+            else
             {
                 await using (presetTrial)
                 {
@@ -1068,14 +1075,21 @@ public static class DiscordTuneRun
             }
         }
 
-        string? CurrentRecipeFor(string key) => key switch
+        if (trialStartFailure is not null)
         {
-            "updates" => settings.Discord?.UpdatesRecipeId,
-            "main" => settings.Discord?.MainRecipeId,
-            "images" => settings.Discord?.ImagesRecipeId,
-            "voice" => settings.Discord?.VoiceControlRecipeId,
-            _ => null,
-        };
+            foreach (var key in remaining)
+                solved[key] = new DiscordRecipePick(null, null, trialStartFailure, 0, trialStartFailure);
+            remaining.Clear();
+        }
+        else if (remaining.Count > 0 && candidates.Count == 0)
+        {
+            const string noCompat = "в текущем пресете нет совместимых рецептов каталога";
+            foreach (var key in remaining)
+                solved[key] = new DiscordRecipePick(null, null, noCompat, 0, noCompat);
+            remaining.Clear();
+        }
+
+        bool hasForeignHosts = report.ForeignHosts.Count > 0;
 
         int step = 0;
         foreach (var recipe in candidates)
@@ -1084,6 +1098,13 @@ public static class DiscordTuneRun
                 break;
 
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Пропускаем холостой запуск winws2, только если IP fallback уже выключен,
+            // шаг 0 не менял состояние, а сторонние помехи (щит, подмены секций, ручной рецепт
+            // голоса, чужие hosts) не могли перекрыть работу текущего рецепта в живом замере.
+            if (ShouldSkipCurrentRecipe(recipe.Id, remaining, settings.Discord, context, ipFallbackRestoredVoice, hasForeignHosts))
+                continue;
+
             step++;
 
             progress?.Report($"Подбираю TCP-рецепт ({step} из {candidates.Count}): «{recipe.Title}»…");
@@ -1141,7 +1162,7 @@ public static class DiscordTuneRun
                     // Если пробный winws2 (без IP fallback) открыл цель тем же рецептом, который уже стоял
                     // в основном winws2 и падал на 162.159.128.0/17 — мешает именно syndata в IP fallback.
                     if (settings.Discord?.IpFallback != DiscordIpFallbackMode.ExcludeDiscordCloudflare
-                        && string.Equals(CurrentRecipeFor(key), recipe.Id, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(CurrentRecipeFor(settings.Discord, key), recipe.Id, StringComparison.OrdinalIgnoreCase)
                         && groups[key].Any(t => t.TlsBlocked && DiscordNodes.IsDiscordCloudflareIp(t.Address)))
                     {
                         ipFallbackBrokeTls = true;
@@ -1507,19 +1528,20 @@ public static class DiscordTuneRun
                     if (!tls.TlsOk)
                         return false;
 
-                    var stalledTarget = candidate.FailedTargets.FirstOrDefault(t =>
-                        t.HttpStalled && (string.Equals(t.Sni, host, StringComparison.OrdinalIgnoreCase)
-                                          || string.Equals(t.DnsHost, host, StringComparison.OrdinalIgnoreCase)));
-                    if (stalledTarget is not null)
+                    // Проверяем реальный HTTPS-поток (36 КБ для CDN/медиа, манифест обновлений, /login),
+                    // даже если прежний IP упал на TCP/TLS (а не на HttpStalled): новый адрес пина
+                    // может проходить TLS и замерзать на 16–24 КБ (как в NZ-185557).
+                    var httpTarget = SelectServicePinHttpTarget(candidate.FailedTargets, host);
+                    if (httpTarget is not null)
                     {
                         var http = await DiscordNodes.ProbeHttpsAsync(
                             ip,
                             candidate.ProbePort,
                             host,
-                            stalledTarget.HttpProbePath ?? "/",
+                            httpTarget.HttpProbePath ?? "/",
                             TrialTimeout,
                             cancellationToken,
-                            rangeHeader: stalledTarget.HttpProbeRange).ConfigureAwait(false);
+                            rangeHeader: httpTarget.HttpProbeRange).ConfigureAwait(false);
                         return http.Ok;
                     }
 
@@ -1548,6 +1570,58 @@ public static class DiscordTuneRun
 
         return picks.Count == 0 ? trials : trials with { ServicePins = picks };
     }
+
+    /// <summary>
+    /// Можно ли пропустить повторный запуск рецепта, который уже стоит на всех оставшихся группах:
+    /// только если IP fallback уже был выключен, шаг 0 не восстанавливал голос и в живом замере
+    /// ничто стороннее (щит, ручной рецепт голоса, ручные подмены секций, чужие hosts) не перекрывало рецепт.
+    /// </summary>
+    internal static bool ShouldSkipCurrentRecipe(
+        string recipeId,
+        IReadOnlyCollection<string> remaining,
+        DiscordTune? currentTune,
+        DiscordTunerContext context,
+        bool ipFallbackRestoredVoice,
+        bool hasForeignHosts = false)
+    {
+        bool ipFallbackAlreadyExcluded = currentTune?.IpFallback == DiscordIpFallbackMode.ExcludeDiscordCloudflare
+            || context.IpFallbackUserOff;
+
+        if (!ipFallbackAlreadyExcluded
+            || ipFallbackRestoredVoice
+            || hasForeignHosts
+            || context.ShieldBypassedDomains.Count > 0
+            || context.PresetFakeSwaps.Count > 0
+            || (remaining.Contains("voice") && context.VoiceControlManualRecipe is not null)
+            || remaining.Count == 0)
+        {
+            return false;
+        }
+
+        return remaining.All(k =>
+            string.Equals(CurrentRecipeFor(currentTune, k), recipeId, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string? CurrentRecipeFor(DiscordTune? tune, string key) => key switch
+    {
+        "updates" => tune?.UpdatesRecipeId,
+        "main" => tune?.MainRecipeId,
+        "images" => tune?.ImagesRecipeId,
+        "voice" => tune?.VoiceControlRecipeId,
+        _ => null,
+    };
+
+    /// <summary>
+    /// Возвращает цель из <paramref name="failedTargets"/>, для которой при проверке пина сервиса
+    /// нужно подтвердить реальный HTTPS-поток (заморозка или заданный <see cref="DiscordTargetResult.HttpProbePath"/>).
+    /// </summary>
+    internal static DiscordTargetResult? SelectServicePinHttpTarget(
+        IReadOnlyList<DiscordTargetResult> failedTargets,
+        string host) =>
+        failedTargets.FirstOrDefault(t =>
+            (t.HttpStalled || !string.IsNullOrEmpty(t.HttpProbePath))
+            && (string.Equals(t.Sni, host, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(t.DnsHost, host, StringComparison.OrdinalIgnoreCase)));
 
     private static bool IsServicePinAlreadyActive(
         PinSolution solution,

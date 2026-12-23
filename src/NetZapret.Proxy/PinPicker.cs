@@ -202,9 +202,7 @@ public static class PinPicker
 
             var found = await Task.WhenAll(round.Select(async host =>
             {
-                var result = new List<PinProbe>();
-
-                foreach (var candidates in await Task.WhenAll(contenders.Select(async c =>
+                var groups = await Task.WhenAll(contenders.Select(async c =>
                 {
                     if (c.Source != PinSource.Honest)
                         return (IReadOnlyList<PinCandidate>)[c];
@@ -218,28 +216,30 @@ public static class PinPicker
                     {
                         dnsSlots.Release();
                     }
-                })))
-                {
-                    result.AddRange(await Task.WhenAll(candidates.Select(async candidate =>
-                    {
-                        await slots.WaitAsync(cancellationToken);
+                })).ConfigureAwait(false);
 
-                        try
-                        {
-                            var probe = await ProbeAsync(candidate, host, cancellationToken);
-                            probes?.Report((host, probe));
-                            return probe;
-                        }
-                        finally
-                        {
-                            slots.Release();
-                        }
-                    })));
-                }
+                // Кандидаты всех претендентов для одного хоста пробуем параллельно в рамках
+                // общего семафора slots, чтобы один молчащий посредник не задерживал остальных на 6 с.
+                var allCandidates = Distinct(groups.SelectMany(g => g));
+                var result = (await Task.WhenAll(allCandidates.Select(async candidate =>
+                {
+                    await slots.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+                    try
+                    {
+                        var probe = await ProbeAsync(candidate, host, cancellationToken).ConfigureAwait(false);
+                        probes?.Report((host, probe));
+                        return probe;
+                    }
+                    finally
+                    {
+                        slots.Release();
+                    }
+                })).ConfigureAwait(false)).ToList();
 
                 progress?.Report(Interlocked.Increment(ref done));
                 return (Host: host, Probes: result);
-            }));
+            })).ConfigureAwait(false);
 
             foreach (var (host, result) in found)
                 tried[host] = result;
@@ -344,7 +344,7 @@ public static class PinPicker
     /// </remarks>
     internal static bool SameSite(string a, string b)
     {
-        static string Tail(string host) => string.Join('.', host.ToLowerInvariant().Split('.').TakeLast(2));
+        static string Tail(string host) => string.Join('.', host.Trim().TrimEnd('.').ToLowerInvariant().Split('.').TakeLast(2));
 
         return Tail(a) == Tail(b);
     }
@@ -552,7 +552,9 @@ public static class PinPicker
                     new SslClientAuthenticationOptions { TargetHost = host },
                     limit.Token);
             }
-            catch (System.Security.Authentication.AuthenticationException)
+            catch (Exception ex) when (ex is System.Security.Authentication.AuthenticationException
+                                          or System.Security.Cryptography.CryptographicException
+                                          or System.ComponentModel.Win32Exception)
             {
                 return new PinProbe(candidate, PinVerdict.Dead, null, null, clock.Elapsed,
                     "сертификат не этого сайта");

@@ -958,6 +958,9 @@ public static class BlockCheck
     {
         private readonly ConcurrentDictionary<IPAddress, Lazy<Task<(BlockKind Kind, string Said)>>> _names = new();
         private readonly ConcurrentDictionary<IPAddress, Lazy<Task<bool>>> _shortHello = new();
+        private readonly ConcurrentDictionary<string, Lazy<Task<IReadOnlySet<string>>>> _doh = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Lazy<IReadOnlyList<NetZapret.Core.Diagnostics.OtherTunnel>> _foreignTunnels = new(
+            () => NetZapret.Core.Diagnostics.OtherVpnScan.Tunnels(new SingBoxOptions().TunInterfaceName));
         private readonly Lazy<Task<bool>>? _tunnelAlive = healthPort is { } p and > 0
             ? new Lazy<Task<bool>>(() => VerifyTunnelHttpsAsync(p, "1.1.1.1", "cloudflare-dns.com", runToken))
             : null;
@@ -983,6 +986,43 @@ public static class BlockCheck
             return lazy.Value.WaitAsync(cancellationToken);
         }
 
+        /// <summary>
+        /// Кэширует ответ честного DoH по имени на время прогона; пустой или упавший ответ
+        /// сразу вытесняется, чтобы разовый сбой сети не отравлял последующие шаги.
+        /// </summary>
+        internal Task<IReadOnlySet<string>> ResolveDohAsync(
+            string host,
+            Func<string, CancellationToken, Task<IReadOnlySet<string>>> resolve,
+            CancellationToken cancellationToken)
+        {
+            var key = host.Trim().TrimEnd('.');
+            Lazy<Task<IReadOnlySet<string>>>? created = null;
+            created = new Lazy<Task<IReadOnlySet<string>>>(() => ResolveAndEvictAsync(key, created!, resolve));
+            var lazy = _doh.GetOrAdd(key, created);
+            return lazy.Value.WaitAsync(cancellationToken);
+        }
+
+        private async Task<IReadOnlySet<string>> ResolveAndEvictAsync(
+            string key,
+            Lazy<Task<IReadOnlySet<string>>> entry,
+            Func<string, CancellationToken, Task<IReadOnlySet<string>>> resolve)
+        {
+            try
+            {
+                var result = await resolve(key, runToken).ConfigureAwait(false);
+                if (result.Count == 0)
+                    _doh.TryRemove(KeyValuePair.Create(key, entry));
+                return result;
+            }
+            catch
+            {
+                _doh.TryRemove(KeyValuePair.Create(key, entry));
+                throw;
+            }
+        }
+
+        internal IReadOnlyList<NetZapret.Core.Diagnostics.OtherTunnel> ForeignTunnels() => _foreignTunnels.Value;
+
         internal Task<bool> IsTunnelAliveAsync(CancellationToken cancellationToken) =>
             _tunnelAlive is null
                 ? Task.FromResult(false)
@@ -997,7 +1037,7 @@ public static class BlockCheck
         Session? session = null,
         bool checkWithoutDesync = false)
     {
-        var report = await ProbeAsync(host, service, cancellationToken, throughTunnel);
+        var report = await ProbeAsync(host, service, cancellationToken, throughTunnel, session: session);
 
         if (report.Kind != BlockKind.None)
             report = await NamesAsync(report, cancellationToken, session);
@@ -1241,6 +1281,21 @@ public static class BlockCheck
     }
 
     /// <summary>
+    /// Быстрая прямая проверка «открывается ли сайт» без диагностических допросов
+    /// (80-й порт, браузерное приветствие при отказе, ECH, QUIC, чужие имена, поиск другого DNS).
+    /// </summary>
+    /// <remarks>
+    /// Используется в <c>SiteFixer</c> для пробы «напрямую без десинка» под временным щитом:
+    /// сохраняет полную проверку данных (36 КБ, подресурсы, переадресация на том же сайте),
+    /// <see cref="BlockKind.LongHello"/>, <see cref="BlockKind.GeoBlock"/> и подмену сертификата,
+    /// экономя 7–15 с при отказе.
+    /// </remarks>
+    public static Task<TargetReport> CheckDirectOpensAsync(
+        string host,
+        CancellationToken cancellationToken) =>
+        ProbeAsync(host, null, cancellationToken, throughTunnel: false, trial: false, fastVerdict: true);
+
+    /// <summary>
     /// Проба мимо туннеля — через физический адаптер и по настоящему адресу.
     /// </summary>
     /// <remarks>
@@ -1263,16 +1318,30 @@ public static class BlockCheck
     /// они открывают соединения мимо общего конструктора и ушли бы в туннель.
     /// </para>
     /// </remarks>
+    public static Task<TargetReport> ProbeAroundTunnelAsync(
+        string host,
+        string? service,
+        bool desync,
+        CancellationToken cancellationToken) =>
+        ProbeAroundTunnelAsync(host, service, desync, cancellationToken, session: null);
+
+    /// <summary>
+    /// Проба мимо туннеля с разделяемым кэшем DoH из <paramref name="session"/>, чтобы
+    /// серия проб пресета и рецептов не повторяла DoH-запрос и мерила один и тот же адрес CDN.
+    /// </summary>
     public static async Task<TargetReport> ProbeAroundTunnelAsync(
         string host,
         string? service,
         bool desync,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Session? session)
     {
         using var adapter = ProbePorts.Through(PhysicalNetwork.Interface());
         using var ports = desync ? null : ProbePorts.Use();
 
-        return await ProbeAsync(host, service, cancellationToken, throughTunnel: false, trial: true, honestDns: true);
+        return await ProbeAsync(
+            host, service, cancellationToken, throughTunnel: false,
+            trial: true, honestDns: true, session: session).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -1637,9 +1706,19 @@ public static class BlockCheck
     public static BlockKind FakeIpSource(IReadOnlyList<NetZapret.Core.Diagnostics.OtherTunnel> foreignTunnels) =>
         foreignTunnels.Count > 0 ? BlockKind.ForeignFakeIp : BlockKind.RouterFakeIp;
 
+    private static Task<IReadOnlySet<string>> ResolveDohCachedAsync(
+        string host,
+        Session? session,
+        CancellationToken cancellationToken) =>
+        session is not null
+            ? session.ResolveDohAsync(host, DohResolveAsync, cancellationToken)
+            : DohResolveAsync(host, cancellationToken);
+
     /// <param name="followed">Это уже имя из переадресации — дальше не идти.</param>
     /// <param name="trial">Проба рецепта (<see cref="TrialAsync"/>): только стадии, без лишних вопросов.</param>
     /// <param name="honestDns">Подставной адрес движка заменить ответом DoH (<see cref="ProbeAroundTunnelAsync"/>).</param>
+    /// <param name="session">Разделяемый кэш одного прогона (DoH, список чужих туннелей).</param>
+    /// <param name="fastVerdict">Быстрый ответ «открывается ли» без диагностических допросов при отказе (<see cref="CheckDirectOpensAsync"/>).</param>
     private static async Task<TargetReport> ProbeAsync(
         string host,
         string? service,
@@ -1647,13 +1726,19 @@ public static class BlockCheck
         bool throughTunnel,
         bool followed = false,
         bool trial = false,
-        bool honestDns = false)
+        bool honestDns = false,
+        Session? session = null,
+        bool fastVerdict = false)
     {
         IPAddress[] addresses;
 
         try
         {
             addresses = await Dns.GetHostAddressesAsync(host, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception)
         {
@@ -1665,7 +1750,7 @@ public static class BlockCheck
         // как в окне рецептов (3064bee).
         if (honestDns && addresses.Any(a => TunnelHealth.IsFakeIp(a)))
         {
-            addresses = (await DohResolveAsync(host, cancellationToken))
+            addresses = (await ResolveDohCachedAsync(host, session, cancellationToken))
                 .Select(IPAddress.Parse)
                 .ToArray();
         }
@@ -1677,7 +1762,7 @@ public static class BlockCheck
             // ни у кого, и лечить там нечего, а вот имя, которое честный
             // резолвер разрешает, а системный нет, — это отказ, и решается
             // он сменой резолвера.
-            var honest = await DohResolveAsync(host, cancellationToken);
+            var honest = await ResolveDohCachedAsync(host, session, cancellationToken);
 
             if (honest.Count > 0)
             {
@@ -1766,7 +1851,7 @@ public static class BlockCheck
 
         // Одно соединение на все стадии: TCP, рукопожатие и передача идут
         // по нему подряд, как у браузера.
-        var walk = await WalkAsync(host, real, cancellationToken);
+        var walk = await WalkAsync(host, real, cancellationToken, maxTargets: trial || fastVerdict ? 3 : 5);
         var tlsFailedAddresses = new List<string>();
 
         // Если на первом ответившем по TCP адресе рукопожатие TLS сорвалось, а DNS
@@ -1830,13 +1915,13 @@ public static class BlockCheck
         // с вердиктом «доступен», и это читалось как противоречие самому
         // себе, хотя было правдой: сайт жив, просто незашифрованный порт
         // у него закрыт — как и положено.
-        var http = tcp.Ok ? Failed(null) : await HttpAsync(host, cancellationToken, real, answered);
+        var http = tcp.Ok || fastVerdict ? Failed(null) : await HttpAsync(host, cancellationToken, real, answered);
 
         // Отвергнутое рукопожатие спрашивается второй раз — приветствием
         // по образцу браузера. Это единственное место, где проба открывает
         // второе соединение, и открывает она его только там, где первое
         // уже провалилось.
-        if (!tls.Ok && tcp.Ok && answered is not null && !trial)
+        if (!tls.Ok && tcp.Ok && answered is not null && !trial && !fastVerdict)
             tls = await AskBrowserHelloAsync(tls, answered, host, cancellationToken);
 
         // Разбор идёт по замеренному пути, а не по обещанному правилами.
@@ -1845,7 +1930,12 @@ public static class BlockCheck
         // Подменный адрес, а нашего TUN нет — его выдал чужой клиент,
         // и судить по такому замеру ни о туннеле, ни о сайте нельзя.
         if (viaTunnel && kind != BlockKind.None && !TunnelHealth.OwnTunnelUp())
-            kind = FakeIpSource(NetZapret.Core.Diagnostics.OtherVpnScan.Tunnels(new SingBoxOptions().TunInterfaceName));
+        {
+            var foreignTunnels = session is not null
+                ? session.ForeignTunnels()
+                : NetZapret.Core.Diagnostics.OtherVpnScan.Tunnels(new SingBoxOptions().TunInterfaceName);
+            kind = FakeIpSource(foreignTunnels);
+        }
 
         // Системное приветствие прошло — а браузерное, длинное, пройдёт ли?
         // Только у Cloudflare: там его и резали (BlockKind.LongHello).
@@ -1880,7 +1970,7 @@ public static class BlockCheck
         // это был бы лишний запрос к DoH, а их два десятка.
         if (viaTunnel && kind == BlockKind.TunnelFailed)
         {
-            var exists = await DohResolveAsync(host, cancellationToken);
+            var exists = await ResolveDohCachedAsync(host, session, cancellationToken);
 
             if (exists.Count == 0)
             {
@@ -1932,7 +2022,7 @@ public static class BlockCheck
         // системный DNS разрешал в 157.240.205.60, куда соединение не встаёт,
         // а 1.1.1.1 давал 57.144.249.32, который отвечает за десятые доли.
         // Первое лечится VPN, второе — сменой резолвера, и путать их дорого.
-        if (kind == BlockKind.Full && !viaTunnel && !trial)
+        if (kind == BlockKind.Full && !viaTunnel && !trial && !fastVerdict)
         {
             // Сравнивается весь набор системного резолвера, а не первые три
             // из него. Обрезанный список давал ложное «резолвер виноват» там,
@@ -1978,7 +2068,9 @@ public static class BlockCheck
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var there = await ProbeAsync(next, service, cancellationToken, throughTunnel, followed: true, trial: trial, honestDns: honestDns);
+            var there = await ProbeAsync(
+                next, service, cancellationToken, throughTunnel,
+                followed: true, trial: trial, honestDns: honestDns, session: session, fastVerdict: fastVerdict);
 
             return there with
             {
@@ -1993,7 +2085,7 @@ public static class BlockCheck
         string? echName = null;
         bool echAccepted = false;
 
-        if (!viaTunnel && !trial && kind is BlockKind.TlsDpi or BlockKind.Stall && answered is not null)
+        if (!viaTunnel && !trial && !fastVerdict && kind is BlockKind.TlsDpi or BlockKind.Stall && answered is not null)
         {
             echName = await EchRecord.PublicNameAsync(host, Timeout, cancellationToken);
 
@@ -2004,7 +2096,7 @@ public static class BlockCheck
         // Открыт по TCP и объявил HTTP/3 — браузер пойдёт к нему и по QUIC,
         // а молчащий QUIC он ждёт: 15.10 YouTube подвисал в Хроме при TCP
         // на 187 Мбит/с. Мимо туннеля: через TUN проба мерила бы трубу.
-        var quic = !viaTunnel && !trial && kind == BlockKind.None && offersHttp3 && answered is not null
+        var quic = !viaTunnel && !trial && !fastVerdict && kind == BlockKind.None && offersHttp3 && answered is not null
             ? await QuicProbe.AskAsync(answered, host, Timeout, cancellationToken)
             : null;
 
@@ -2013,7 +2105,11 @@ public static class BlockCheck
         // а настоящее разрешение происходит на выходе — судить по тому,
         // что мы видим здесь, значило бы объявлять подменой собственную
         // работу туннеля.
-        var spoof = viaTunnel ? DnsSpoofResult.Unknown : trial ? walk.Spoof : await SettleSpoofAsync(host, real, walk.Spoof, cancellationToken);
+        var spoof = viaTunnel
+            ? DnsSpoofResult.Unknown
+            : trial || (fastVerdict && kind != BlockKind.None)
+                ? walk.Spoof
+                : await SettleSpoofAsync(host, real, walk.Spoof, cancellationToken, session);
 
         // Чужой сертификат — сайт не открывается, сколько бы байт ни прошло:
         // браузер на таком рукопожатии остановится. До 27.10 вердикт оставался
@@ -2129,13 +2225,14 @@ public static class BlockCheck
         string host,
         IReadOnlyList<IPAddress> real,
         DnsSpoofResult spoof,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Session? session = null)
     {
         if (spoof.Verdict != DnsVerdict.ForeignCertificate)
             return spoof;
 
         var pinned = PinnedTo(host, real);
-        var honest = await DohResolveAsync(host, cancellationToken);
+        var honest = await ResolveDohCachedAsync(host, session, cancellationToken);
 
         // Тот же адрес дал и честный резолвер — значит, так отвечает
         // сам сайт, и подменять тут нечего. Пин на честный адрес не в счёт
@@ -2245,6 +2342,10 @@ public static class BlockCheck
 
             return DnsSpoof.MatchesHost(certificate, host);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception)
         {
             return null;
@@ -2267,6 +2368,10 @@ public static class BlockCheck
             await client.ConnectAsync(IPAddress.Parse(address), 443, timeout.Token);
 
             return true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception)
         {
@@ -2444,15 +2549,69 @@ public static class BlockCheck
     /// пакетами, что у браузера. Прежде каждая стадия открывала своё, и
     /// четвёртое по счёту площадки отшивали при живых первых трёх.
     /// </remarks>
+    /// <summary>
+    /// Упорядочивает адреса так, чтобы сначала шли представители разных подсетей <c>/24</c>
+    /// (сохраняя первый адрес первым), и ограничивает перебор <paramref name="maxCount"/> кандидатами.
+    /// </summary>
+    /// <remarks>
+    /// На заблокированном домене с 6–8 адресами в одном пуле последовательный перебор
+    /// каждого по 4 с съедал 24–32 с. Разные <c>/24</c> первыми находят живой узел быстрее
+    /// (сохраняя покрытие 5-адресного <c>updates.discord.com</c>), а потолок отсекает лишнее ожидание.
+    /// </remarks>
+    internal static IReadOnlyList<IPAddress> PickDistinctSubnets(IReadOnlyList<IPAddress> addresses, int maxCount)
+    {
+        if (maxCount <= 0 || addresses.Count == 0)
+            return [];
+
+        var unique = addresses.Distinct().ToList();
+        if (unique.Count <= 1 || maxCount == 1)
+            return unique.Take(maxCount).ToList();
+
+        var selected = new List<IPAddress>(Math.Min(maxCount, unique.Count));
+        var deferred = new List<IPAddress>();
+        var seenSubnets = new HashSet<int>();
+
+        foreach (var addr in unique)
+        {
+            if (addr.AddressFamily == AddressFamily.InterNetwork)
+            {
+                var b = addr.GetAddressBytes();
+                int subnet = (b[0] << 16) | (b[1] << 8) | b[2];
+                if (seenSubnets.Add(subnet))
+                    selected.Add(addr);
+                else
+                    deferred.Add(addr);
+            }
+            else
+            {
+                selected.Add(addr);
+            }
+
+            if (selected.Count == maxCount)
+                return selected;
+        }
+
+        foreach (var addr in deferred)
+        {
+            selected.Add(addr);
+            if (selected.Count == maxCount)
+                break;
+        }
+
+        return selected;
+    }
+
     private static async Task<(IPAddress? Answered, TcpClient? Client, ProbeOutcome Outcome)> ConnectAnyAsync(
         string host,
         int port,
         AddressFamily family,
         IReadOnlyList<IPAddress>? dialled,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int maxTargets = 5)
     {
         var stopwatch = Stopwatch.StartNew();
-        var targets = dialled?.Where(a => a.AddressFamily == family).ToList() ?? [];
+        var rawTargets = dialled?.Where(a => a.AddressFamily == family).ToList() ?? [];
+        var targets = PickDistinctSubnets(rawTargets, maxTargets);
 
         // Адресов не дали — спрашиваем именем, как раньше. Так работает
         // измерение сети, где имени соответствует известно что.
@@ -2468,6 +2627,11 @@ public static class BlockCheck
                 await client.ConnectAsync(host, port, timeout.Token);
 
                 return (null, client, new ProbeOutcome { Ok = true, Elapsed = stopwatch.Elapsed });
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                client.Dispose();
+                throw;
             }
             catch (Exception ex)
             {
@@ -2511,6 +2675,11 @@ public static class BlockCheck
                         : $"{address}:{port} ответил; молчали {string.Join(", ", silent)}",
                     Silent = silent.Select(a => a.ToString()).ToList(),
                 });
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                client.Dispose();
+                throw;
             }
             catch (Exception ex)
             {
@@ -2589,7 +2758,8 @@ public static class BlockCheck
         string host,
         IReadOnlyList<IPAddress> real,
         CancellationToken cancellationToken,
-        int? through = null)
+        int? through = null,
+        int maxTargets = 5)
     {
         IPAddress? answered = null;
         TcpClient? client;
@@ -2603,6 +2773,10 @@ public static class BlockCheck
             {
                 client = await TunnelProbe.ConnectAsync(inbound, host, 443, Timeout, cancellationToken);
                 tcp = new ProbeOutcome { Ok = true, Elapsed = reach.Elapsed };
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -2621,7 +2795,7 @@ public static class BlockCheck
         else
         {
             (answered, client, tcp) = await ConnectAnyAsync(
-                host, 443, AddressFamily.InterNetwork, real, cancellationToken);
+                host, 443, AddressFamily.InterNetwork, real, cancellationToken, maxTargets);
         }
 
         if (client is null)
@@ -2669,6 +2843,10 @@ public static class BlockCheck
                     ApplicationProtocols = [SslApplicationProtocol.Http11],
                 },
                 limit.Token);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -2743,6 +2921,10 @@ public static class BlockCheck
             {
                 client = await TunnelProbe.ConnectAsync(inbound, host, 443, Timeout, cancellationToken).ConfigureAwait(false);
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception)
             {
                 return null;
@@ -2772,6 +2954,10 @@ public static class BlockCheck
                     ApplicationProtocols = [SslApplicationProtocol.Http11],
                 },
                 limit.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception)
         {
@@ -3146,17 +3332,18 @@ public static class BlockCheck
                 wireBytes += repeat.Outcome.Received ?? 0;
                 if (wireBytes >= FreezeProbeFloor)
                 {
+                    // Повторный GET той же капчи не доказывает доступность самого сайта —
+                    // BotWall снимается только настоящим подресурсом (шаг 2 / WeighAssetsAsync).
                     data = data with
                     {
                         Received = wireBytes,
-                        Assets = [],
-                        BotWall = false,
+                        Assets = data.BotWall ? data.Assets : [],
                     };
                 }
             }
         }
 
-        if (data.Ok && wireBytes >= FreezeProbeFloor && data.Assets.Count > 0)
+        if (data.Ok && !data.BotWall && wireBytes >= FreezeProbeFloor && data.Assets.Count > 0)
             data = data with { Received = wireBytes, Assets = [] };
 
         return new StreamProbeResult(data, null);
@@ -3648,6 +3835,10 @@ public static class BlockCheck
                 },
                 limit.Token);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             return Refusal(ex, TimeSpan.Zero, talked);
@@ -4024,100 +4215,132 @@ public static class BlockCheck
         IReadOnlyList<IPAddress>? dialled = null,
         IPAddress? via = null)
     {
-        var stopwatch = Stopwatch.StartNew();
+        if (via is not null)
+            return await ProbeHttpSingleAsync(host, via, [via], cancellationToken).ConfigureAwait(false);
+
+        var candidates = dialled is { Count: > 0 }
+            ? PickDistinctSubnets(
+                dialled.Where(a => a.AddressFamily == AddressFamily.InterNetwork).ToList(),
+                maxCount: 3)
+            : [];
+
+        if (candidates.Count == 0)
+            return await ProbeHttpSingleAsync(host, null, dialled, cancellationToken).ConfigureAwait(false);
+
+        if (candidates.Count == 1)
+            return await ProbeHttpSingleAsync(host, candidates[0], candidates, cancellationToken).ConfigureAwait(false);
+
+        // Опрашиваем до 3 представителей разных /24 параллельно: у заблокированного
+        // многоадресного домена последовательный перебор по 4 с съедал 24–32 с,
+        // хотя порт 80 решает ровно один вопрос — HttpsPort против Full.
+        var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var token = linked.Token;
+        var pending = candidates
+            .Select(ip => ProbeHttpSingleAsync(host, ip, candidates, token, cancellationToken))
+            .ToList();
+        ProbeOutcome? lastFailure = null;
 
         try
         {
-            TcpClient? client = null;
-
-            try
+            while (pending.Count > 0)
             {
-                if (via is not null)
+                var finished = await Task.WhenAny(pending).ConfigureAwait(false);
+                pending.Remove(finished);
+
+                ProbeOutcome outcome;
+                try
                 {
-                    client = ProbePorts.Client(AddressFamily.InterNetwork);
-                    using var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    connectTimeout.CancelAfter(Timeout);
-                    await client.ConnectAsync(via, 80, connectTimeout.Token).ConfigureAwait(false);
+                    outcome = await finished.ConfigureAwait(false);
                 }
-                else if (dialled is { Count: > 0 })
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {
-                    Exception? last = null;
-
-                    foreach (var candidate in dialled)
-                    {
-                        if (candidate.AddressFamily != AddressFamily.InterNetwork)
-                            continue;
-
-                        // Новый сокет и таймаут на каждого кандидата: повторный ConnectAsync
-                        // на уже отказавшем TcpClient падает в .NET на Windows.
-                        var attempt = ProbePorts.Client(AddressFamily.InterNetwork);
-                        try
-                        {
-                            using var attemptTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                            attemptTimeout.CancelAfter(Timeout);
-                            await attempt.ConnectAsync(candidate, 80, attemptTimeout.Token).ConfigureAwait(false);
-                            client = attempt;
-                            break;
-                        }
-                        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-                        {
-                            attempt.Dispose();
-                            last = ex;
-                        }
-                        catch
-                        {
-                            attempt.Dispose();
-                            throw;
-                        }
-                    }
-
-                    if (client is null)
-                    {
-                        if (last is not null)
-                            throw last;
-
-                        client = ProbePorts.Client(AddressFamily.InterNetwork);
-                        using var fallbackTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                        fallbackTimeout.CancelAfter(Timeout);
-                        await client.ConnectAsync(host, 80, fallbackTimeout.Token).ConfigureAwait(false);
-                    }
+                    continue;
                 }
+
+                if (outcome.Ok)
+                {
+                    linked.Cancel();
+                    return outcome;
+                }
+
+                lastFailure = outcome;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            return lastFailure ?? Failed(null);
+        }
+        finally
+        {
+            linked.Cancel();
+            if (pending.Count > 0)
+            {
+                _ = Task.WhenAll(pending).ContinueWith(
+                    t =>
+                    {
+                        _ = t.Exception;
+                        linked.Dispose();
+                    },
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
+            else
+            {
+                linked.Dispose();
+            }
+        }
+    }
+
+    private static async Task<ProbeOutcome> ProbeHttpSingleAsync(
+        string host,
+        IPAddress? target,
+        IReadOnlyList<IPAddress>? dialled,
+        CancellationToken cancellationToken,
+        CancellationToken callerToken = default)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var effectiveCaller = callerToken.CanBeCanceled ? callerToken : cancellationToken;
+
+        try
+        {
+            using var client = ProbePorts.Client(AddressFamily.InterNetwork);
+
+            using (var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                connectTimeout.CancelAfter(Timeout);
+                if (target is not null)
+                    await client.ConnectAsync(target, 80, connectTimeout.Token).ConfigureAwait(false);
                 else
-                {
-                    client = ProbePorts.Client(AddressFamily.InterNetwork);
-                    using var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    connectTimeout.CancelAfter(Timeout);
                     await client.ConnectAsync(host, 80, connectTimeout.Token).ConfigureAwait(false);
-                }
-
-                using var ioTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                ioTimeout.CancelAfter(Timeout);
-
-                var request = System.Text.Encoding.ASCII.GetBytes(
-                    $"HEAD / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nUser-Agent: NetZapret\r\n\r\n");
-
-                var stream = client.GetStream();
-                await stream.WriteAsync(request, ioTimeout.Token).ConfigureAwait(false);
-
-                var buffer = new byte[512];
-                int read = await stream.ReadAsync(buffer, ioTimeout.Token).ConfigureAwait(false);
-
-                if (read <= 0)
-                    return new ProbeOutcome { Ok = false, Elapsed = stopwatch.Elapsed, Detail = "пустой ответ" };
-
-                var head = System.Text.Encoding.ASCII.GetString(buffer, 0, read);
-
-                return new ProbeOutcome
-                {
-                    Ok = head.StartsWith("HTTP/", StringComparison.Ordinal),
-                    Elapsed = stopwatch.Elapsed,
-                    Detail = head.Split('\r')[0],
-                };
             }
-            finally
+
+            using var ioTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            ioTimeout.CancelAfter(Timeout);
+
+            var request = System.Text.Encoding.ASCII.GetBytes(
+                $"HEAD / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nUser-Agent: NetZapret\r\n\r\n");
+
+            var stream = client.GetStream();
+            await stream.WriteAsync(request, ioTimeout.Token).ConfigureAwait(false);
+
+            var buffer = new byte[512];
+            int read = await stream.ReadAsync(buffer, ioTimeout.Token).ConfigureAwait(false);
+
+            if (read <= 0)
+                return new ProbeOutcome { Ok = false, Elapsed = stopwatch.Elapsed, Detail = "пустой ответ" };
+
+            var head = System.Text.Encoding.ASCII.GetString(buffer, 0, read);
+
+            return new ProbeOutcome
             {
-                client?.Dispose();
-            }
+                Ok = head.StartsWith("HTTP/", StringComparison.Ordinal),
+                Elapsed = stopwatch.Elapsed,
+                Detail = head.Split('\r')[0],
+            };
+        }
+        catch (OperationCanceledException) when (effectiveCaller.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -4365,6 +4588,10 @@ public static class BlockCheck
 
             return true;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception)
         {
             return false;
@@ -4421,6 +4648,10 @@ public static class BlockCheck
                 }
             }
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception)
         {
         }
@@ -4446,14 +4677,24 @@ public static class BlockCheck
         new("Quad9", "9.9.9.9", "dns.quad9.net", "/dns-query"),
     ];
 
-    private static readonly ConcurrentDictionary<(string Address, int? Nic), HttpClient> SharedHonestDohClients = new();
+    private static readonly object HonestDohClientsGate = new();
+    private static readonly Dictionary<(string Address, int? Nic), HttpClient> SharedHonestDohClients = new();
 
     private static HttpClient HonestDohClient(string address, int? nic)
     {
-        if (SharedHonestDohClients.Count > 16 && !SharedHonestDohClients.ContainsKey((address, nic)))
-            SharedHonestDohClients.Clear();
+        var key = (address, nic);
+        lock (HonestDohClientsGate)
+        {
+            if (SharedHonestDohClients.TryGetValue(key, out var existing))
+                return existing;
 
-        return SharedHonestDohClients.GetOrAdd((address, nic), key => DnsSurvey.DohClient(key.Address, key.Nic, Timeout));
+            if (SharedHonestDohClients.Count >= 16)
+                SharedHonestDohClients.Clear();
+
+            var created = DnsSurvey.DohClient(address, nic, Timeout);
+            SharedHonestDohClients[key] = created;
+            return created;
+        }
     }
 
     private static async Task<IReadOnlyList<string>> QueryHonestDohAsync(
@@ -4617,7 +4858,11 @@ public static class BlockCheck
             if (pending.Count > 0)
             {
                 _ = Task.WhenAll(pending).ContinueWith(
-                    _ => linked.Dispose(),
+                    t =>
+                    {
+                        _ = t.Exception;
+                        linked.Dispose();
+                    },
                     CancellationToken.None,
                     TaskContinuationOptions.ExecuteSynchronously,
                     TaskScheduler.Default);
@@ -4629,7 +4874,7 @@ public static class BlockCheck
         }
     }
 
-    private static async Task<HashSet<string>> DohResolveAsync(string host, CancellationToken cancellationToken)
+    private static async Task<IReadOnlySet<string>> DohResolveAsync(string host, CancellationToken cancellationToken)
     {
         int? nic = DnsSurvey.PhysicalInterface();
         var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -4685,7 +4930,11 @@ public static class BlockCheck
             if (pending.Count > 0)
             {
                 _ = Task.WhenAll(pending).ContinueWith(
-                    _ => linked.Dispose(),
+                    t =>
+                    {
+                        _ = t.Exception;
+                        linked.Dispose();
+                    },
                     CancellationToken.None,
                     TaskContinuationOptions.ExecuteSynchronously,
                     TaskScheduler.Default);
@@ -4727,6 +4976,10 @@ public static class BlockCheck
                     fallback.Add(address.ToString());
                 }
             }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception)
         {
