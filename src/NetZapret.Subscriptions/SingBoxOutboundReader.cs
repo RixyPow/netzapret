@@ -159,8 +159,12 @@ internal static class SingBoxOutboundReader
             HopPorts = hopPorts,
             Password = kind == ProxyProtocol.Tuic || plainProxy ? Empty(Text(outbound, "password")) : null,
             SocksVersion = kind == ProxyProtocol.Socks ? Empty(Text(outbound, "version")) ?? "5" : null,
-            CongestionControl = kind == ProxyProtocol.Tuic ? Empty(Text(outbound, "congestion_control")) : null,
-            UdpRelayMode = kind == ProxyProtocol.Tuic ? Empty(Text(outbound, "udp_relay_mode")) : null,
+            CongestionControl = kind == ProxyProtocol.Tuic
+                ? Known(Empty(Text(outbound, "congestion_control")), "bbr", "cubic", "new_reno")
+                : null,
+            UdpRelayMode = kind == ProxyProtocol.Tuic
+                ? Known(Empty(Text(outbound, "udp_relay_mode")), "native", "quic")
+                : null,
 
             // Запасные — те же, что у разбора ссылок: без скорости движок
             // не соберёт исходящий (см. ProxyUriParser). У Hysteria2 скорость
@@ -184,14 +188,38 @@ internal static class SingBoxOutboundReader
     {
         var headers = Section(transport, "headers");
 
-        if (Empty(Text(headers, "Host")) is { } header)
-            return header;
+        if (headers.ValueKind == JsonValueKind.Object)
+        {
+            // HTTP-заголовки регистронезависимы: в JSON-подписках встречается и "host", и "Host".
+            foreach (var prop in headers.EnumerateObject())
+            {
+                if (!prop.Name.Equals("host", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (prop.Value.ValueKind == JsonValueKind.String && Empty(prop.Value.GetString()) is { } one)
+                    return one;
+
+                if (prop.Value.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in prop.Value.EnumerateArray())
+                    {
+                        if (item.ValueKind == JsonValueKind.String && Empty(item.GetString()) is { } first)
+                            return first;
+                    }
+                }
+            }
+        }
 
         if (Empty(Text(transport, "host")) is { } single)
             return single;
 
         return Strings(transport, "host").FirstOrDefault();
     }
+
+    private static string? Known(string? value, params string[] allowed) =>
+        value is not null && allowed.Contains(value.ToLowerInvariant())
+            ? value.ToLowerInvariant()
+            : null;
 
     private static JsonElement Section(JsonElement parent, string name) =>
         parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(name, out var section)

@@ -85,6 +85,9 @@ public sealed class AddressOwners
         if (address is null || !IPAddress.TryParse(address, out var ip))
             return null;
 
+        if (ip.IsIPv4MappedToIPv6)
+            ip = ip.MapToIPv4();
+
         if (ip.AddressFamily == AddressFamily.InterNetwork)
         {
             uint value = ToUInt(ip);
@@ -155,7 +158,7 @@ public sealed class AddressOwners
 
         foreach (var range in v4.OrderBy(r => r.From))
         {
-            if (merged.Count > 0 && range.From <= merged[^1].To)
+            if (merged.Count > 0 && (range.From <= merged[^1].To || (merged[^1].To < uint.MaxValue && range.From == merged[^1].To + 1)))
             {
                 var last = merged[^1];
                 merged[^1] = (last.From, Math.Max(last.To, range.To));
@@ -190,7 +193,8 @@ public sealed class AddressOwners
 
     private static uint ToUInt(IPAddress ip)
     {
-        var bytes = ip.GetAddressBytes();
+        Span<byte> bytes = stackalloc byte[4];
+        ip.TryWriteBytes(bytes, out _);
         return (uint)(bytes[0] << 24 | bytes[1] << 16 | bytes[2] << 8 | bytes[3]);
     }
 }

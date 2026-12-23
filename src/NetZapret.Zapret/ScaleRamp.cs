@@ -131,7 +131,8 @@ public static class ScaleRamp
         bool AllPorts,
         IReadOnlyList<(int First, int Last)> Ports,
         bool AllAddresses,
-        IReadOnlyList<AddressSpan> Ranges);
+        (UInt128 First, UInt128 Last)[] V4Ranges,
+        (UInt128 First, UInt128 Last)[] V6Ranges);
 
     private readonly record struct AddressSpan(AddressFamily Family, UInt128 First, UInt128 Last);
 
@@ -166,7 +167,17 @@ public static class ScaleRamp
                 ranges.AddRange(sectionRanges);
         }
 
-        return new ScaleScope(allPorts || ports.Count == 0, ports, allAddresses || ranges.Count == 0, ranges);
+        // Сортируем и сливаем интервалы один раз на вызов: дальнейшая проверка пересечения
+        // с крупными ipset-списками идёт двоичным поиском за O(N log M) вместо O(N * M).
+        var v4 = MergeSpans(ranges, AddressFamily.InterNetwork);
+        var v6 = MergeSpans(ranges, AddressFamily.InterNetworkV6);
+
+        return new ScaleScope(
+            allPorts || ports.Count == 0,
+            ports,
+            allAddresses || (v4.Length == 0 && v6.Length == 0),
+            v4,
+            v6);
     }
 
     private static bool NeedsRamp(IReadOnlyList<string> section, ScaleScope scope, string? zapretRoot)
@@ -193,7 +204,7 @@ public static class ScaleRamp
         if (!scope.AllAddresses
             && !section.Any(a => a.StartsWith("--hostlist", StringComparison.OrdinalIgnoreCase))
             && TryReadAddressSpans(section, zapretRoot, out var sectionRanges)
-            && !SpansOverlap(sectionRanges, scope.Ranges))
+            && !SpansOverlap(sectionRanges, scope))
         {
             return false;
         }
@@ -304,15 +315,79 @@ public static class ScaleRamp
         return spans.Count > 0;
     }
 
-    private static bool SpansOverlap(IReadOnlyList<AddressSpan> left, IReadOnlyList<AddressSpan> right)
+    private static (UInt128 First, UInt128 Last)[] MergeSpans(List<AddressSpan> spans, AddressFamily family)
     {
-        foreach (var a in left)
+        var list = new List<(UInt128 First, UInt128 Last)>();
+
+        foreach (var span in spans)
         {
-            foreach (var b in right)
+            if (span.Family == family)
+                list.Add((span.First, span.Last));
+        }
+
+        if (list.Count <= 1)
+            return list.ToArray();
+
+        list.Sort((a, b) =>
+        {
+            int cmp = a.First.CompareTo(b.First);
+            return cmp != 0 ? cmp : b.Last.CompareTo(a.Last);
+        });
+
+        var merged = new List<(UInt128 First, UInt128 Last)>(list.Count);
+
+        foreach (var (first, last) in list)
+        {
+            if (merged.Count == 0)
             {
-                if (a.Family == b.Family && a.First <= b.Last && b.First <= a.Last)
-                    return true;
+                merged.Add((first, last));
+                continue;
             }
+
+            var prev = merged[^1];
+
+            if (prev.Last == UInt128.MaxValue || first <= prev.Last || first <= prev.Last + 1)
+            {
+                if (last > prev.Last)
+                    merged[^1] = (prev.First, last);
+            }
+            else
+            {
+                merged.Add((first, last));
+            }
+        }
+
+        return merged.ToArray();
+    }
+
+    private static bool SpansOverlap(IReadOnlyList<AddressSpan> candidates, ScaleScope scope)
+    {
+        foreach (var candidate in candidates)
+        {
+            var sorted = candidate.Family == AddressFamily.InterNetwork ? scope.V4Ranges : scope.V6Ranges;
+            if (OverlapsSorted(candidate.First, candidate.Last, sorted))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool OverlapsSorted(UInt128 first, UInt128 last, (UInt128 First, UInt128 Last)[] sorted)
+    {
+        int lo = 0;
+        int hi = sorted.Length - 1;
+
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            var (s, e) = sorted[mid];
+
+            if (last < s)
+                hi = mid - 1;
+            else if (first > e)
+                lo = mid + 1;
+            else
+                return true;
         }
 
         return false;

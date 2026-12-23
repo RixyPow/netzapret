@@ -56,15 +56,19 @@ public static class AddressInput
         if (prefix == bits)
             return address.ToString();
 
-        var bytes = address.GetAddressBytes();
+        Span<byte> bytes = stackalloc byte[16];
+        if (!address.TryWriteBytes(bytes, out int written))
+            return null;
 
-        for (int i = 0; i < bytes.Length; i++)
+        var slice = bytes[..written];
+
+        for (int i = 0; i < slice.Length; i++)
         {
             int keep = Math.Clamp(prefix - i * 8, 0, 8);
-            bytes[i] &= (byte)(0xFF << (8 - keep));
+            slice[i] &= (byte)(0xFF << (8 - keep));
         }
 
-        return $"{new IPAddress(bytes)}/{prefix}";
+        return $"{new IPAddress(slice)}/{prefix}";
     }
 
     /// <summary>Строки списка — порознь имена и адреса.</summary>

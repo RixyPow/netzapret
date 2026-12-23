@@ -145,6 +145,9 @@ public static class PartOrder
                 Mode = wide?.Mode ?? defaultMode,
                 Server = wide?.Server,
                 Recipe = wide?.Recipe,
+                // Наследуем и персональный DNS широкой части, иначе вложенные части
+                // (например «Обновления» Discord) молча теряют dns-переопределение родителя.
+                Dns = wide?.Dns,
                 Source = RuleSource.Base,
                 Inherited = true,
                 Ordinal = result[at].Ordinal,

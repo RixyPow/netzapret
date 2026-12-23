@@ -98,13 +98,18 @@ public static class RobloxServerLearn
         if (address.AddressFamily != AddressFamily.InterNetwork)
             return false;
 
-        var b = address.GetAddressBytes();
+        Span<byte> b = stackalloc byte[4];
+        if (!address.TryWriteBytes(b, out _))
+            return false;
 
+        // Исключаем и FakeIP (198.18.0.0/15), иначе подставные адреса движка
+        // попадали бы в roblox-network.txt при включённом туннеле.
         return !(b[0] is 0 or 10 or 127 or >= 224
             || (b[0] == 100 && b[1] is >= 64 and <= 127)
             || (b[0] == 169 && b[1] == 254)
             || (b[0] == 172 && b[1] is >= 16 and <= 31)
-            || (b[0] == 192 && b[1] == 168));
+            || (b[0] == 192 && b[1] == 168)
+            || (b[0] == 198 && b[1] is 18 or 19));
     }
 
     /// <summary>
@@ -167,7 +172,7 @@ public static class LearnedNetworks
         if (!File.Exists(path))
             return false;
 
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
         if (stream.Length == 0)
             return false;

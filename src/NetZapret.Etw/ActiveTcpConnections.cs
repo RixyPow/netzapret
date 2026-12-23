@@ -232,22 +232,16 @@ public static class ActiveTcpConnections
         return (ushort)(((raw & 0xFF) << 8) | ((raw >> 8) & 0xFF));
     }
 
-    private static IPAddress FromNetworkOrderV4(uint value)
-    {
-        byte[] bytes =
-        [
-            (byte)(value & 0xFF),
-            (byte)((value >> 8) & 0xFF),
-            (byte)((value >> 16) & 0xFF),
-            (byte)((value >> 24) & 0xFF),
-        ];
-        return new IPAddress(bytes);
-    }
+    private static IPAddress FromNetworkOrderV4(uint value) =>
+        // Конструктор IPAddress(long) принимает IPv4 в сетевом порядке байтов (как в MIB_TCPROW)
+        // без промежуточного выделения byte[4] на каждую строку таблицы.
+        new((long)value);
 
     private static IPAddress ReadAddress128(IntPtr row, int offset)
     {
-        byte[] bytes = new byte[16];
-        Marshal.Copy(row + offset, bytes, 0, bytes.Length);
+        Span<byte> bytes = stackalloc byte[16];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(bytes, Marshal.ReadInt64(row, offset));
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(bytes[8..], Marshal.ReadInt64(row, offset + 8));
         return new IPAddress(bytes);
     }
 

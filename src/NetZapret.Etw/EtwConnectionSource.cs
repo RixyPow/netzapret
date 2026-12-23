@@ -73,6 +73,7 @@ public sealed class EtwConnectionSource : IConnectionEventSource
     private readonly object _lifecycleSync = new();
     private TraceEventSession? _session;
     private Thread? _pumpThread;
+    private bool _starting;
     private long _droppedCount;
     private DateTime _lastPruneUtc = DateTime.UtcNow;
     private int _disposed;
@@ -109,16 +110,21 @@ public sealed class EtwConnectionSource : IConnectionEventSource
         {
             ObjectDisposedException.ThrowIf(_disposed != 0, this);
 
-            if (_session is not null)
+            if (_session is not null || _starting)
                 throw new InvalidOperationException("Источник уже запущен.");
+
+            // Отмечаем старт под замком до StopStaleSession(), чтобы два параллельных
+            // вызова Start() не сносили только что созданную друг другом ядерную сессию ETW.
+            _starting = true;
         }
 
-        StopStaleSession();
-
-        var session = new TraceEventSession(SessionName) { StopOnDispose = true };
+        TraceEventSession? session = null;
 
         try
         {
+            StopStaleSession();
+
+            session = new TraceEventSession(SessionName) { StopOnDispose = true };
             session.EnableKernelProvider(KernelTraceEventParser.Keywords.NetworkTCPIP);
 
             var kernel = session.Source.Kernel;
@@ -143,20 +149,13 @@ public sealed class EtwConnectionSource : IConnectionEventSource
             lock (_lifecycleSync)
             {
                 if (_disposed != 0)
-                {
-                    try { session.Stop(noThrow: true); } catch (Exception) { }
-                    session.Dispose();
                     throw new ObjectDisposedException(nameof(EtwConnectionSource));
-                }
 
                 if (_session is not null)
-                {
-                    try { session.Stop(noThrow: true); } catch (Exception) { }
-                    session.Dispose();
                     throw new InvalidOperationException("Источник уже запущен.");
-                }
 
                 _session = session;
+                _starting = false;
                 // Process() блокирует до остановки сессии, поэтому живёт на своём потоке.
                 // Стартуем внутри замка: иначе параллельный DisposeAsync успеет позвать Join
                 // на нестартовавшем потоке и упадёт с ThreadStateException.
@@ -171,10 +170,20 @@ public sealed class EtwConnectionSource : IConnectionEventSource
         }
         catch
         {
-            // Ошибка включения провайдера не должна оставлять живую ядерную
-            // сессию ETW: она пережила бы процесс (02.12).
-            if (!ReferenceEquals(Volatile.Read(ref _session), session))
+            lock (_lifecycleSync)
+            {
+                if (!ReferenceEquals(_session, session))
+                    _starting = false;
+            }
+
+            // Ошибка включения провайдера или параллельный Dispose не должны оставлять живую
+            // ядерную сессию ETW (она пережила бы процесс, 02.12), и освобождаем её ровно один раз.
+            if (session is not null && !ReferenceEquals(Volatile.Read(ref _session), session))
+            {
+                try { session.Stop(noThrow: true); } catch (Exception) { }
                 session.Dispose();
+            }
+
             throw;
         }
     }

@@ -130,7 +130,7 @@ public static class LuaModules
         {
             return File.ReadAllText(path);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Модуль занят или недочитан — пусть выпадет из каталога.
             // Сорванная вкладка здесь хуже неполного списка.

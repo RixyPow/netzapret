@@ -129,12 +129,9 @@ public sealed class UserRulesFile
 
             var broken = path + BrokenSuffix;
 
-            // Затираем предыдущий сохранённый: две поломки подряд означают,
+            // Затираем предыдущий сохранённый атомарно: две поломки подряд означают,
             // что чинят прямо сейчас, и интересна последняя.
-            if (File.Exists(broken))
-                File.Delete(broken);
-
-            File.Move(path, broken);
+            File.Move(path, broken, overwrite: true);
         }
         catch (IOException)
         {
@@ -551,14 +548,33 @@ public sealed class UserRulesFile
     /// одно правило по программе стоило бы всех своих маршрутов. Нашлось
     /// 23.09 на тесте, где список лёг путём Windows.
     /// </remarks>
-    private static string Quote(string value) =>
-        "\"" + value
-            .Replace("\\", "\\\\")
-            .Replace("\"", "\\\"")
-            .Replace("\r", "\\r")
-            .Replace("\n", "\\n")
-            .Replace("\t", "\\t")
-        + "\"";
+    private static string Quote(string value)
+    {
+        var sb = new StringBuilder(value.Length + 2).Append('"');
+
+        foreach (var c in value)
+        {
+            switch (c)
+            {
+                case '\\': sb.Append(@"\\"); break;
+                case '"': sb.Append("\\\""); break;
+                case '\r': sb.Append(@"\r"); break;
+                case '\n': sb.Append(@"\n"); break;
+                case '\t': sb.Append(@"\t"); break;
+                case '\0': sb.Append(@"\0"); break;
+                default:
+                    // Прочие управляющие знаки C0 (0x01..0x1F) и 0x7F запрещены в сыром виде в YAML:
+                    // экранируем их, чтобы запись правила не превратила файл в .broken при следующем чтении.
+                    if (c < 0x20 || c == 0x7F)
+                        sb.Append($"\\x{(int)c:x2}");
+                    else
+                        sb.Append(c);
+                    break;
+            }
+        }
+
+        return sb.Append('"').ToString();
+    }
 
     private static string Describe(RoutingMode mode) => mode switch
     {

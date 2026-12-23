@@ -116,7 +116,37 @@ public static class DnsCrypt
         var text = new StringBuilder();
 
         void Line(string line) => text.Append(line).Append('\n');
-        string Quote(string value) => "'" + value.Replace("\\", "/", StringComparison.Ordinal) + "'";
+        static string Quote(string value)
+        {
+            var normalized = value.Replace("\\", "/", StringComparison.Ordinal);
+
+            // В обычных путях сохраняем литеральную TOML-строку в одинарных кавычках;
+            // если путь содержит апостроф или управляющий знак (например профиль O'Connor),
+            // переходим на базовую TOML-строку с экранированием, иначе dnscrypt-proxy не разберёт конфиг.
+            if (!normalized.Contains('\'') && !normalized.Any(char.IsControl))
+                return "'" + normalized + "'";
+
+            var escaped = new StringBuilder(normalized.Length + 8).Append('"');
+            foreach (var c in normalized)
+            {
+                switch (c)
+                {
+                    case '\\': escaped.Append(@"\\"); break;
+                    case '"': escaped.Append("\\\""); break;
+                    case '\r': escaped.Append(@"\r"); break;
+                    case '\n': escaped.Append(@"\n"); break;
+                    case '\t': escaped.Append(@"\t"); break;
+                    default:
+                        if (c < 0x20)
+                            escaped.Append($"\\u{(int)c:x4}");
+                        else
+                            escaped.Append(c);
+                        break;
+                }
+            }
+
+            return escaped.Append('"').ToString();
+        }
 
         Line($"listen_addresses = ['{Address}:{port.ToString(CultureInfo.InvariantCulture)}']");
         Line("ipv6_servers = false");

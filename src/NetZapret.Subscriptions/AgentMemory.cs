@@ -37,8 +37,9 @@ public static class AgentMemory
     {
         lock (Gate)
         {
-            var all = Read(path ?? DefaultPath);
-            return all.TryGetValue(Key(url), out var agent) ? agent : null;
+            return TryRead(path ?? DefaultPath, out var all) && all.TryGetValue(Key(url), out var agent)
+                ? agent
+                : null;
         }
     }
 
@@ -50,7 +51,10 @@ public static class AgentMemory
 
         lock (Gate)
         {
-            var all = Read(file);
+            // Если файл временно занят другим процессом, не перезаписываем его пустым словарём,
+            // чтобы не потерять запомненные User-Agent остальных подписок.
+            if (!TryRead(file, out var all))
+                return;
 
             if (agent is null ? !all.Remove(key) : all.TryGetValue(key, out var was) && was == agent)
                 return;
@@ -70,17 +74,34 @@ public static class AgentMemory
         }
     }
 
-    private static Dictionary<string, string> Read(string path)
+    private static bool TryRead(string path, out Dictionary<string, string> result)
     {
+        if (!File.Exists(path))
+        {
+            result = [];
+            return true;
+        }
+
+        string text;
         try
         {
-            return File.Exists(path)
-                ? JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path)) ?? []
-                : [];
+            text = Core.AtomicFile.ReadAllTextWithRetry(path, attempts: 5, delayMs: 30);
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return [];
+            result = [];
+            return false;
+        }
+
+        try
+        {
+            result = JsonSerializer.Deserialize<Dictionary<string, string>>(text) ?? [];
+            return true;
+        }
+        catch (JsonException)
+        {
+            result = [];
+            return true;
         }
     }
 }

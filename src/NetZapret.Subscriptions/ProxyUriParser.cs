@@ -156,7 +156,8 @@ public static class ProxyUriParser
             Security = "tls",
             Sni = Get(q, "sni") ?? Get(q, "peer"),
             Alpn = SplitAlpn(Get(q, "alpn")),
-            AllowInsecure = IsTruthy(Get(q, "insecure")) || IsTruthy(Get(q, "allowInsecure")),
+            AllowInsecure = IsTruthy(Get(q, "allow_insecure")) || IsTruthy(Get(q, "insecure"))
+                || IsTruthy(Get(q, "allowInsecure")),
 
             // Обфускация читается наравне с паролем, а не складывается в Extra.
             // Сервер, который её ждёт, на обычные пакеты не отвечает ничем —
@@ -254,7 +255,8 @@ public static class ProxyUriParser
             Security = "tls",
             Sni = Get(q, "peer") ?? Get(q, "sni"),
             Alpn = SplitAlpn(Get(q, "alpn")),
-            AllowInsecure = IsTruthy(Get(q, "insecure")) || IsTruthy(Get(q, "allowInsecure")),
+            AllowInsecure = IsTruthy(Get(q, "allow_insecure")) || IsTruthy(Get(q, "insecure"))
+                || IsTruthy(Get(q, "allowInsecure")),
             UpMbps = Mbps(Get(q, "upmbps") ?? Get(q, "up_mbps") ?? Get(q, "up")) ?? 10,
             DownMbps = Mbps(Get(q, "downmbps") ?? Get(q, "down_mbps") ?? Get(q, "down")) ?? 50,
             ObfsType = Get(q, "obfs"),
@@ -285,7 +287,8 @@ public static class ProxyUriParser
             Sni = Get(q, "sni") ?? Get(q, "peer"),
             Fingerprint = Get(q, "fp"),
             Alpn = SplitAlpn(Get(q, "alpn")),
-            AllowInsecure = IsTruthy(Get(q, "insecure")) || IsTruthy(Get(q, "allowInsecure")),
+            AllowInsecure = IsTruthy(Get(q, "allow_insecure")) || IsTruthy(Get(q, "insecure"))
+                || IsTruthy(Get(q, "allowInsecure")),
             Extra = q,
         };
     }
@@ -465,7 +468,7 @@ public static class ProxyUriParser
             PeerPublicKey = publicKey,
             PreSharedKey = Get(q, "presharedkey") ?? Get(q, "pre_shared_key") ?? Get(q, "psk"),
             LocalAddresses = addresses,
-            Mtu = int.TryParse(Get(q, "mtu"), out var mtu) && mtu >= 576 ? mtu : 1280,
+            Mtu = int.TryParse(Get(q, "mtu"), out var mtu) && mtu is >= 576 and <= 9000 ? mtu : 1280,
             KeepaliveSeconds = int.TryParse(Get(q, "keepalive") ?? Get(q, "persistent_keepalive"), out var keep)
                 && keep > 0 ? keep : 30,
             AmneziaOptions = AmneziaSettings.From(key => Get(q, key)),
@@ -542,6 +545,8 @@ public static class ProxyUriParser
             HostHeader = Field("host"),
             Fingerprint = Field("fp"),
             Alpn = SplitAlpn(Field("alpn")),
+            AllowInsecure = IsTruthy(Field("allowInsecure")) || IsTruthy(Field("allow_insecure"))
+                || IsTruthy(Field("insecure")) || IsTruthy(Field("skip-cert-verify")),
             AlterId = int.TryParse(Field("aid"), out var aid) ? aid : 0,
             Extra = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
         };
@@ -725,7 +730,10 @@ public static class ProxyUriParser
                 if (close < 0)
                     throw new FormatException("незакрытая скобка в адресе IPv6");
 
-                var address = text[1..close];
+                var address = text[1..close].Trim();
+                if (address.Length == 0)
+                    throw new FormatException("пустой адрес сервера");
+
                 var tail = text[(close + 1)..];
 
                 if (tail.StartsWith(':') && ushort.TryParse(tail[1..], out var v6Port) && v6Port > 0)
@@ -741,7 +749,11 @@ public static class ProxyUriParser
             if (!ushort.TryParse(text[(colon + 1)..], out var port) || port == 0)
                 throw new FormatException("порт в адресе сервера не разбирается");
 
-            return (text[..colon], port);
+            var host = text[..colon].Trim();
+            if (host.Length == 0)
+                throw new FormatException("пустой адрес сервера");
+
+            return (host, port);
         }
     }
 }

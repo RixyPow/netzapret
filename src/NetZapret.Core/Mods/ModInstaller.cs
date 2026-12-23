@@ -897,8 +897,17 @@ public static class ModInstaller
 
         if (!Directory.Exists(targetDir))
         {
-            CopyDirectory(sourceDir, targetDir);
-            return;
+            try
+            {
+                CopyDirectory(sourceDir, targetDir);
+                return;
+            }
+            catch
+            {
+                // Не оставляем полускопированную папку мода при обрыве первой установки.
+                TryDeleteDirectorySafe(targetDir);
+                throw;
+            }
         }
 
         var parent = Path.GetDirectoryName(Path.GetFullPath(targetDir)) ?? Path.GetTempPath();

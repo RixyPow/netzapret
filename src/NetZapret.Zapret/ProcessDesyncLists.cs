@@ -132,7 +132,7 @@ public static class ProcessDesyncLists
                         merged.Add(text);
                 }
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
             }
         }
@@ -176,7 +176,7 @@ public static class ProcessDesyncLists
             // действовать из вчерашнего файла до ручной очистки runtime/.
             NetZapret.Core.AtomicFile.WriteAllText(target, JsonSerializer.Serialize(config, Options));
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Не записалось — движок поднимется без программных профилей, как до реворка.
         }
@@ -192,7 +192,7 @@ public static class ProcessDesyncLists
                 return new ProcessDesyncConfig();
 
             var config = JsonSerializer.Deserialize<ProcessDesyncConfig>(
-                File.ReadAllText(target), Options);
+                NetZapret.Core.AtomicFile.ReadAllTextWithRetry(target, attempts: 4, delayMs: 30), Options);
 
             if (config is null)
                 return new ProcessDesyncConfig();

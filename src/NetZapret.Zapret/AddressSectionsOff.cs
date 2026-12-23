@@ -125,7 +125,7 @@ public static class AddressSectionsOff
         {
             NetZapret.Core.AtomicFile.WriteAllLines(target, lists);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Не записалось — секции пресета остаются все, как до 03.11.
         }
@@ -137,11 +137,16 @@ public static class AddressSectionsOff
 
         try
         {
-            return File.Exists(target)
-                ? File.ReadAllLines(target).Select(l => l.Trim()).Where(l => l.Length > 0).ToList()
-                : [];
+            if (!File.Exists(target))
+                return [];
+
+            return NetZapret.Core.AtomicFile.ReadAllTextWithRetry(target, attempts: 4, delayMs: 30)
+                .Split('\n')
+                .Select(l => l.Trim())
+                .Where(l => l.Length > 0)
+                .ToList();
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return [];
         }

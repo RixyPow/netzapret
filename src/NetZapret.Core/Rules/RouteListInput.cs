@@ -384,11 +384,14 @@ public static class RouteListInput
         {
             for (int j = i + 1; j < result.Count; j++)
             {
-                if (result[j].EndsWith("." + result[i], StringComparison.OrdinalIgnoreCase))
+                var parent = result[i];
+                var candidate = result[j];
+                if (candidate.Length > parent.Length
+                    && candidate[candidate.Length - parent.Length - 1] == '.'
+                    && candidate.EndsWith(parent, StringComparison.OrdinalIgnoreCase))
                 {
-                    var specific = result[j];
                     result.RemoveAt(j);
-                    result.Insert(i, specific);
+                    result.Insert(i, candidate);
                     j = i;
                 }
             }

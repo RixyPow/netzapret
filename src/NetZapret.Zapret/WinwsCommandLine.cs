@@ -1309,35 +1309,36 @@ public static class WinwsCommandLine
         var profiles = new List<IpSetDesyncProfile>();
         var udpProfiles = new List<IpSetUdpDesyncProfile>();
 
+        var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         try
         {
             Directory.CreateDirectory(root);
 
-            foreach (var stale in Directory.EnumerateFiles(root, "*.txt"))
-                File.Delete(stale);
-
             foreach (var (name, steps, cidrs, sourceLists) in recipeGroups)
             {
-                var path = Path.Combine(root, "recipe-" + Sanitize(name) + ".txt");
+                var path = Path.GetFullPath(Path.Combine(root, "recipe-" + Sanitize(name) + ".txt"));
                 NetZapret.Core.AtomicFile.WriteAllText(
                     path,
                     string.Join(Environment.NewLine, cidrs) + Environment.NewLine);
+                written.Add(path);
 
                 profiles.Add(new IpSetDesyncProfile
                 {
                     Name = name,
                     Steps = steps,
-                    IpSetPath = Path.GetFullPath(path),
+                    IpSetPath = path,
                     SourceLists = sourceLists,
                 });
             }
 
             if (gfTcpCidrs.Count > 0)
             {
-                var path = Path.Combine(root, "gf-tcp.txt");
+                var path = Path.GetFullPath(Path.Combine(root, "gf-tcp.txt"));
                 NetZapret.Core.AtomicFile.WriteAllText(
                     path,
                     string.Join(Environment.NewLine, gfTcpCidrs) + Environment.NewLine);
+                written.Add(path);
 
                 udpProfiles.Add(new IpSetUdpDesyncProfile
                 {
@@ -1345,7 +1346,7 @@ public static class WinwsCommandLine
                     Name = "Game Filter TCP",
                     Ports = GameFilter.Ports,
                     OutRange = "--out-range=-n4",
-                    IpSetPath = Path.GetFullPath(path),
+                    IpSetPath = path,
                     SourceLists = gfTcpSources.ToList(),
                     IsGameFilterTcp = true,
                     NeedsWideTcp = true,
@@ -1362,10 +1363,11 @@ public static class WinwsCommandLine
                 if (cidrs.Count == 0)
                     continue;
 
-                var path = Path.Combine(root, "udp-" + Sanitize(recipe.Id) + ".txt");
+                var path = Path.GetFullPath(Path.Combine(root, "udp-" + Sanitize(recipe.Id) + ".txt"));
                 NetZapret.Core.AtomicFile.WriteAllText(
                     path,
                     string.Join(Environment.NewLine, cidrs) + Environment.NewLine);
+                written.Add(path);
 
                 IReadOnlyList<string> effectiveSteps = recipe.OptionalQuicUpgrade && withQuicUpgrade
                     ? [.. recipe.Steps, UdpRecipeCatalog.QuicUpgradeStep]
@@ -1383,7 +1385,7 @@ public static class WinwsCommandLine
                     OutRange = recipe.OutRange,
                     Payload = recipe.Payload,
                     Steps = effectiveSteps,
-                    IpSetPath = Path.GetFullPath(path),
+                    IpSetPath = path,
                     SourceLists = sources.ToList(),
                     IsPass = recipe.IsPass,
                     NeedsWideTcp = false,
@@ -1391,8 +1393,10 @@ public static class WinwsCommandLine
                     RequiredBlobs = blobs,
                 });
             }
+
+            DeleteStaleLists(root, written);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return new IpSetDesyncConfig();
         }
@@ -1541,43 +1545,45 @@ public static class WinwsCommandLine
         var profiles = new List<ProcessDesyncProfile>();
         var udpProfiles = new List<ProcessUdpDesyncProfile>();
 
+        var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         try
         {
             Directory.CreateDirectory(root);
 
-            foreach (var stale in Directory.EnumerateFiles(root, "*.txt"))
-                File.Delete(stale);
-
             if (directSet.Count > 0)
             {
-                var path = Path.Combine(root, "direct.txt");
+                var path = Path.GetFullPath(Path.Combine(root, "direct.txt"));
                 NetZapret.Core.AtomicFile.WriteAllText(
                     path,
                     string.Join(Environment.NewLine, directSet) + Environment.NewLine);
-                directPath = Path.GetFullPath(path);
+                written.Add(path);
+                directPath = path;
             }
 
             foreach (var (name, steps, programs) in recipeGroups)
             {
-                var path = Path.Combine(root, "recipe-" + Sanitize(name) + ".txt");
+                var path = Path.GetFullPath(Path.Combine(root, "recipe-" + Sanitize(name) + ".txt"));
                 NetZapret.Core.AtomicFile.WriteAllText(
                     path,
                     string.Join(Environment.NewLine, programs) + Environment.NewLine);
+                written.Add(path);
 
                 profiles.Add(new ProcessDesyncProfile
                 {
                     Name = name,
                     Steps = steps,
-                    AppListPath = Path.GetFullPath(path),
+                    AppListPath = path,
                 });
             }
 
             if (gfTcpPrograms.Count > 0)
             {
-                var path = Path.Combine(root, "gf-tcp.txt");
+                var path = Path.GetFullPath(Path.Combine(root, "gf-tcp.txt"));
                 NetZapret.Core.AtomicFile.WriteAllText(
                     path,
                     string.Join(Environment.NewLine, gfTcpPrograms) + Environment.NewLine);
+                written.Add(path);
 
                 udpProfiles.Add(new ProcessUdpDesyncProfile
                 {
@@ -1585,7 +1591,7 @@ public static class WinwsCommandLine
                     Name = "Game Filter TCP",
                     Ports = GameFilter.Ports,
                     OutRange = "--out-range=-n4",
-                    AppListPath = Path.GetFullPath(path),
+                    AppListPath = path,
                     IsGameFilterTcp = true,
                     NeedsWideTcp = true,
                     RequiredBlobs =
@@ -1601,10 +1607,11 @@ public static class WinwsCommandLine
                 if (programs.Count == 0)
                     continue;
 
-                var path = Path.Combine(root, "udp-" + Sanitize(recipe.Id) + ".txt");
+                var path = Path.GetFullPath(Path.Combine(root, "udp-" + Sanitize(recipe.Id) + ".txt"));
                 NetZapret.Core.AtomicFile.WriteAllText(
                     path,
                     string.Join(Environment.NewLine, programs) + Environment.NewLine);
+                written.Add(path);
 
                 IReadOnlyList<string> effectiveSteps = recipe.OptionalQuicUpgrade && withQuicUpgrade
                     ? [.. recipe.Steps, UdpRecipeCatalog.QuicUpgradeStep]
@@ -1624,15 +1631,17 @@ public static class WinwsCommandLine
                     OutRange = recipe.OutRange,
                     Payload = recipe.Payload,
                     Steps = effectiveSteps,
-                    AppListPath = Path.GetFullPath(path),
+                    AppListPath = path,
                     IsPass = recipe.IsPass,
                     NeedsWideTcp = false,
                     NeedsWideUdp = recipe.NeedsWideUdp,
                     RequiredBlobs = blobs,
                 });
             }
+
+            DeleteStaleLists(root, written);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return new ProcessDesyncConfig();
         }
@@ -1685,44 +1694,63 @@ public static class WinwsCommandLine
         var root = directory ?? OwnListsDirectory;
         var profiles = new List<OwnDesyncProfile>();
 
+        var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         try
         {
             Directory.CreateDirectory(root);
-
-            // Прежние списки убираем: рецепт могли переименовать или снять,
-            // и осиротевший файл остался бы лежать. Сам по себе он безвреден —
-            // на него никто не сошлётся, — но разбираться в каталоге, где
-            // половина файлов ничья, придётся уже человеку.
-            foreach (var stale in Directory.EnumerateFiles(root, "*.txt"))
-                File.Delete(stale);
 
             foreach (var (name, steps, domains, ports) in byRecipe)
             {
                 if (steps.Count == 0 || domains.Count == 0)
                     continue;
 
-                var path = Path.Combine(root, Sanitize(name) + ".txt");
+                var path = Path.GetFullPath(Path.Combine(root, Sanitize(name) + ".txt"));
 
                 NetZapret.Core.AtomicFile.WriteAllText(
                     path,
                     string.Join(Environment.NewLine, domains) + Environment.NewLine);
+                written.Add(path);
 
                 profiles.Add(new OwnDesyncProfile
                 {
                     Name = name,
                     Steps = steps,
-                    HostListPath = Path.GetFullPath(path),
+                    HostListPath = path,
                     Ports = ports,
                 });
             }
+
+            // Убираем осиротевшие списки ПОСЛЕ атомарной записи новых:
+            // так работающий winws2 не видит пустую папку, а заблокированный старый файл
+            // не срывает запись остальных профилей.
+            DeleteStaleLists(root, written);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Не записалось — работаем без своих профилей: пресет остаётся
             // как был. Хуже, чем задумано, но не хуже, чем до этой возможности.
         }
 
         return profiles;
+    }
+
+    private static void DeleteStaleLists(string directory, HashSet<string> keep)
+    {
+        foreach (var stale in Directory.EnumerateFiles(directory, "*.txt"))
+        {
+            if (keep.Contains(Path.GetFullPath(stale)))
+                continue;
+
+            try
+            {
+                File.Delete(stale);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Занятый антивирусом или winws2 устаревший файл уйдёт при следующей сборке.
+            }
+        }
     }
 
     /// <summary>

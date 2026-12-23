@@ -1724,10 +1724,10 @@ public sealed record AppSettings
         return read with
         {
             PreferredServer = Clean(read.PreferredServer),
-            AutoPickExcluded = [.. read.AutoPickExcluded.Select(ServerDescription.Strip).Distinct()],
-            Pools = [.. read.Pools.Select(p => p with
+            AutoPickExcluded = [.. read.AutoPickExcluded.Where(s => s is not null).Select(ServerDescription.Strip).Distinct()],
+            Pools = [.. read.Pools.Where(p => p is not null).Select(p => p with
             {
-                Servers = [.. p.Servers.Select(ServerDescription.Strip).Distinct()],
+                Servers = [.. (p.Servers ?? []).Where(s => s is not null).Select(ServerDescription.Strip).Distinct()],
                 Preferred = Clean(p.Preferred),
                 Held = Clean(p.Held),
             })],
@@ -1867,10 +1867,15 @@ public sealed record AppSettings
                 AutoPickExcluded = read.AutoPickExcluded ?? [],
                 Pools = read.Pools ?? [],
                 FakeSwaps = read.FakeSwaps ?? [],
+                ProgramRoutes = read.ProgramRoutes ?? [],
+                RouteFolders = read.RouteFolders ?? new Dictionary<string, string>(),
+                RouteOrder = read.RouteOrder ?? [],
+                MadeFolders = read.MadeFolders ?? [],
+                FolderLabels = read.FolderLabels ?? new Dictionary<string, string>(),
                 TunnelBypassPrograms = read.TunnelBypassPrograms ?? [],
                 DnsProfiles = read.DnsProfiles ?? [],
                 Mode = read.Engines.Mode,
-                DnsServer = string.IsNullOrWhiteSpace(read.DnsServer) || read.DnsServer is "8.8.8.8" or MullvadDns ? GoogleDns : read.DnsServer,
+                DnsServer = string.IsNullOrWhiteSpace(read.DnsServer) || read.DnsServer.Trim() is "8.8.8.8" or MullvadDns ? GoogleDns : read.DnsServer.Trim(),
                 DirectDnsServer = NormalizeOptionalDns(read.DirectDnsServer),
                 TunnelDnsServer = NormalizeOptionalDns(read.TunnelDnsServer),
                 SpareDnsServer = NormalizeOptionalDns(read.SpareDnsServer),

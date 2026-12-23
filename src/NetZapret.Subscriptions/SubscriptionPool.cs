@@ -704,7 +704,8 @@ public static class SubscriptionPool
         try
         {
             var path = ReservePath(folder, url);
-            return File.Exists(path) && DateTimeOffset.Now - new DateTimeOffset(File.GetLastWriteTime(path)) < FreshFor;
+            // Сравниваем возраст файла в UTC, чтобы перевод часов/смена часового пояса не искажали свежесть запаса.
+            return File.Exists(path) && DateTimeOffset.UtcNow - new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero) < FreshFor;
         }
         catch (Exception)
         {
@@ -721,14 +722,18 @@ public static class SubscriptionPool
             if (!File.Exists(path))
                 return null;
 
-            var (servers, errors) = SubscriptionParser.ParseBody(File.ReadAllText(path));
+            var body = Core.AtomicFile.ReadAllTextWithRetry(path, attempts: 4, delayMs: 30);
+            var (servers, errors) = SubscriptionParser.ParseBody(body);
 
             ReserveMeta? meta = null;
 
             try
             {
                 if (File.Exists(path + ".meta"))
-                    meta = System.Text.Json.JsonSerializer.Deserialize<ReserveMeta>(File.ReadAllText(path + ".meta"));
+                {
+                    var metaText = Core.AtomicFile.ReadAllTextWithRetry(path + ".meta", attempts: 4, delayMs: 30);
+                    meta = System.Text.Json.JsonSerializer.Deserialize<ReserveMeta>(metaText);
+                }
             }
             catch (Exception)
             {

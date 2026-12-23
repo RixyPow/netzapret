@@ -98,6 +98,7 @@ public static class RulesShare
         || one.Enabled != other.Enabled
         || one.Off != other.Off
         || one.Special != other.Special
+        || !string.Equals(one.Server ?? string.Empty, other.Server ?? string.Empty, StringComparison.OrdinalIgnoreCase)
         || !string.Equals(one.Pin ?? string.Empty, other.Pin ?? string.Empty, StringComparison.OrdinalIgnoreCase)
         || !string.Equals(one.Recipe ?? string.Empty, other.Recipe ?? string.Empty, StringComparison.OrdinalIgnoreCase)
         || !string.Equals(one.UdpRecipe ?? string.Empty, other.UdpRecipe ?? string.Empty, StringComparison.OrdinalIgnoreCase)
@@ -142,13 +143,14 @@ public static class RulesShare
 
         bool recipeChanged = !string.Equals(before.Recipe ?? string.Empty, after.Recipe ?? string.Empty, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(before.UdpRecipe ?? string.Empty, after.UdpRecipe ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        bool serverChanged = !string.Equals(before.Server ?? string.Empty, after.Server ?? string.Empty, StringComparison.OrdinalIgnoreCase);
         bool dnsChanged = !string.Equals(
             DnsProfiles.NormalizeId(before.Dns) ?? string.Empty,
             DnsProfiles.NormalizeId(after.Dns) ?? string.Empty,
             StringComparison.OrdinalIgnoreCase);
 
-        // Тот же маршрут — показываем смену рецепта/UDP-рецепта и/или DNS.
-        if (was == now && (recipeChanged || !dnsChanged))
+        // Тот же маршрут — показываем смену рецепта/UDP-рецепта, сервера/пула и/или DNS.
+        if (was == now && (recipeChanged || (!serverChanged && !dnsChanged)))
         {
             static string RecipeText(UserRuleEntry entry) =>
                 (entry.Recipe, entry.UdpRecipe) switch
@@ -161,6 +163,12 @@ public static class RulesShare
 
             was += $" ({RecipeText(before)})";
             now += $" ({RecipeText(after)})";
+        }
+
+        if (serverChanged)
+        {
+            was += $" [сервер: {before.Server ?? "по умолчанию"}]";
+            now += $" [сервер: {after.Server ?? "по умолчанию"}]";
         }
 
         if (dnsChanged)

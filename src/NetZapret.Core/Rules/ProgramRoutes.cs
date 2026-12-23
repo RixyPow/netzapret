@@ -363,8 +363,14 @@ public static class ProgramRoutes
         if (!File.Exists(full))
             return;
 
+        // Нормализуем строку так же, как Entries(): иначе дописанные руками
+        // «*.vk.com» или «vk.com # заметка» попадали бы в отчёт Prune, но оставались в файле.
         var kept = File.ReadAllLines(full)
-            .Where(line => !names.Contains(line.Trim()))
+            .Where(line =>
+            {
+                var normalized = line.Split('#')[0].Trim().TrimStart('*', '.');
+                return normalized.Length == 0 || !names.Contains(normalized);
+            })
             .ToList();
 
         AtomicFile.WriteAllText(full, string.Join("\r\n", kept) + "\r\n");
@@ -386,7 +392,7 @@ public static class ProgramRoutes
         if (!File.Exists(path))
             return false;
 
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
         if (stream.Length == 0)
             return false;

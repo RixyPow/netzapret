@@ -47,6 +47,5 @@ public static class GameServerLearn
 
     /// <summary>Стоит ли список адресов «через VPN» — первым совпавшим правилом.</summary>
     public static bool RoutedToVpn(IEnumerable<UserRuleEntry> rules, string list) =>
-        rules.FirstOrDefault(e => e.Enabled && e.Match == MatchKind.IpSet && e.Matches(list))?.Mode
-            == RoutingMode.Proxy;
+        rules.FirstOrDefault(e => e.Enabled && e.Match == MatchKind.IpSet && e.Matches(list)) is { Off: false, Mode: RoutingMode.Proxy };
 }

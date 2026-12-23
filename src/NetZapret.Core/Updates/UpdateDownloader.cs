@@ -918,6 +918,19 @@ internal static class UpdateDownloader
             if (workers.Any(t => t.Exception?.InnerExceptions.Any(e => e is RangeNotSupportedException) == true))
                 throw new RangeNotSupportedException();
 
+            // Если первый по индексу воркер получил TaskCanceledException от workersCts.Cancel(),
+            // а другой воркер упал с реальной сетевой ошибкой (и внешняя фаза не отменялась),
+            // пробрасываем первопричину вместо ложной отмены.
+            if (!phaseToken.IsCancellationRequested)
+            {
+                var rootCause = workers
+                    .SelectMany(t => t.Exception?.InnerExceptions ?? Enumerable.Empty<Exception>())
+                    .FirstOrDefault(e => e is not OperationCanceledException);
+
+                if (rootCause is not null)
+                    ExceptionDispatchInfo.Capture(rootCause).Throw();
+            }
+
             throw;
         }
     }

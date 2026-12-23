@@ -126,7 +126,10 @@ public static class ProcessSnapshot
                 && needed > 0
                 && needed <= 1024 * 1024)
             {
+                // Обнуляем указатель до повторного выделения: при отказе AllocHGlobal
+                // блок finally иначе повторно освободил бы старый буфер (double-free).
                 Marshal.FreeHGlobal(buffer);
+                buffer = IntPtr.Zero;
                 buffer = Marshal.AllocHGlobal((int)needed);
                 size = needed;
                 status = NtQueryInformationProcess(handle, ProcessCommandLineInformation, buffer, size, out _);

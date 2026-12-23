@@ -85,7 +85,11 @@ public static class SubscriptionUsage
         {
             try
             {
-                var all = Load(target);
+                // При временной блокировке существующего файла другим процессом (GUI/надзор)
+                // прерываем запись вместо перезаписи пустым словарём, чтобы не стереть историю других подписок.
+                if (!TryLoad(target, out var all))
+                    return;
+
                 var key = Key(url);
 
                 all[key] = [.. Add(all.TryGetValue(key, out var history) ? history : [], new UsageSample(at, info.UsedBytes, info.TotalBytes))];
@@ -104,7 +108,9 @@ public static class SubscriptionUsage
     {
         lock (Gate)
         {
-            return Load(path ?? DefaultPath).TryGetValue(Key(url), out var history) ? history : [];
+            return TryLoad(path ?? DefaultPath, out var all) && all.TryGetValue(Key(url), out var history)
+                ? history
+                : [];
         }
     }
 
@@ -204,17 +210,35 @@ public static class SubscriptionUsage
         ? $"{Math.Max(1, (int)Math.Ceiling(span.TotalHours))} ч"
         : $"{(int)Math.Ceiling(span.TotalDays)} дн";
 
-    private static Dictionary<string, List<UsageSample>> Load(string path)
+    private static bool TryLoad(string path, out Dictionary<string, List<UsageSample>> result)
     {
+        if (!File.Exists(path))
+        {
+            result = [];
+            return true;
+        }
+
+        string text;
         try
         {
-            return File.Exists(path)
-                ? JsonSerializer.Deserialize<Dictionary<string, List<UsageSample>>>(File.ReadAllText(path), Options) ?? []
-                : [];
+            text = Core.AtomicFile.ReadAllTextWithRetry(path, attempts: 5, delayMs: 30);
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return [];
+            result = [];
+            return false;
+        }
+
+        try
+        {
+            result = JsonSerializer.Deserialize<Dictionary<string, List<UsageSample>>>(text, Options) ?? [];
+            return true;
+        }
+        catch (JsonException)
+        {
+            // Битый JSON можно безопасно переписать заново.
+            result = [];
+            return true;
         }
     }
 

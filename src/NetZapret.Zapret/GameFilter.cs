@@ -184,7 +184,8 @@ public static class GameFilter
             return;
 
         const string key = "--wf-tcp-out=";
-        int index = arguments.FindIndex(a => a.StartsWith(key, StringComparison.OrdinalIgnoreCase));
+        // В winws2 при повторе ключа действует последний — расширяем именно его.
+        int index = arguments.FindLastIndex(a => a.StartsWith(key, StringComparison.OrdinalIgnoreCase));
         if (index < 0)
         {
             arguments.Insert(0, key + string.Join(',', wanted));
@@ -263,7 +264,8 @@ public static class GameFilter
     /// </summary>
     private static void Widen(List<string> arguments, List<string> head, string key)
     {
-        int index = arguments.FindIndex(a => a.StartsWith(key, StringComparison.OrdinalIgnoreCase));
+        // В winws2 при повторе ключа действует последний — расширяем именно его.
+        int index = arguments.FindLastIndex(a => a.StartsWith(key, StringComparison.OrdinalIgnoreCase));
 
         if (index < 0)
         {

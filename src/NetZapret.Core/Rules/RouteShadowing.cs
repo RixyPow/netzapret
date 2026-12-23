@@ -872,10 +872,15 @@ public static class RouteShadowing
 
     private static int FindUserIndex(IReadOnlyList<UserRuleEntry> entries, MatchKind match, string value)
     {
+        var targetKey = NormalizeKey(match, value);
+
         for (int i = 0; i < entries.Count; i++)
         {
-            if (entries[i].Match == match && entries[i].Matches(value))
+            if (entries[i].Match == match
+                && string.Equals(NormalizeKey(entries[i].Match, entries[i].Value), targetKey, StringComparison.Ordinal))
+            {
                 return i;
+            }
         }
 
         return -1;

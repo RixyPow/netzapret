@@ -62,12 +62,23 @@ public static class PresetCapture
 
     private static void Set(List<string> arguments, string key, string value)
     {
-        int index = arguments.FindIndex(a => a.StartsWith(key, StringComparison.OrdinalIgnoreCase));
+        // В winws2 при повторе ключа действует последний (как и в PresetCapture.Value):
+        // обновляем последнее вхождение и убираем ранние дубликаты, чтобы они не перебили выбор.
+        int index = arguments.FindLastIndex(a => a.StartsWith(key, StringComparison.OrdinalIgnoreCase));
 
         if (index < 0)
+        {
             arguments.Insert(0, key + value);
-        else
-            arguments[index] = key + value;
+            return;
+        }
+
+        arguments[index] = key + value;
+
+        for (int i = index - 1; i >= 0; i--)
+        {
+            if (arguments[i].StartsWith(key, StringComparison.OrdinalIgnoreCase))
+                arguments.RemoveAt(i);
+        }
     }
 
     /// <summary>Порты перехвата при этом уровне: TCP и UDP; <c>null</c> — полный фильтр, портов нет.</summary>

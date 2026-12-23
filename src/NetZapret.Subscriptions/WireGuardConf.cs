@@ -92,7 +92,7 @@ public static class WireGuardConf
             PeerPublicKey = Need(peer, "PublicKey", "открытого ключа сервера"),
             PreSharedKey = peer.TryGetValue("PresharedKey", out var psk) && psk.Length > 0 ? psk : null,
             LocalAddresses = addresses,
-            Mtu = face.TryGetValue("MTU", out var mtuText) && int.TryParse(mtuText, out var mtu) && mtu >= 576
+            Mtu = face.TryGetValue("MTU", out var mtuText) && int.TryParse(mtuText, out var mtu) && mtu is >= 576 and <= 9000
                 ? mtu
                 : 1280,
             KeepaliveSeconds = peer.TryGetValue("PersistentKeepalive", out var keepText)

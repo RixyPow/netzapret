@@ -31,6 +31,7 @@ public sealed class DnsNameCache : IHostnameSource
     private readonly int _capacity;
 
     private long _recordedCount;
+    private int _pruning;
 
     public DnsNameCache(TimeSpan? lifetime = null, int capacity = 20_000)
     {
@@ -76,22 +77,42 @@ public sealed class DnsNameCache : IHostnameSource
 
     private void Prune()
     {
-        var now = DateTime.UtcNow;
+        // Очистку ведёт один поток за раз: на всплеске DNS параллельная сортировка
+        // 20 000 записей с нескольких потоков сжигала бы CPU без пользы.
+        if (Interlocked.CompareExchange(ref _pruning, 1, 0) != 0)
+            return;
 
-        foreach (var (address, entry) in _map)
+        try
         {
-            if (now - entry.RecordedAtUtc > _lifetime)
-                _map.TryRemove(new KeyValuePair<IPAddress, Entry>(address, entry));
+            var now = DateTime.UtcNow;
+
+            foreach (var (address, entry) in _map)
+            {
+                if (now - entry.RecordedAtUtc > _lifetime)
+                    _map.TryRemove(new KeyValuePair<IPAddress, Entry>(address, entry));
+            }
+
+            // Если за окно жизни набралось больше _capacity активных адресов,
+            // сбрасываем самые старые ~25 %, чтобы не скатиться в O(N²) и рост памяти (02.12).
+            // Берём снимок через ConcurrentDictionary.ToArray(), а не LINQ OrderBy поверх _map:
+            // LINQ вызывает ICollection.CopyTo по размеру Count, что бросает ArgumentException,
+            // если параллельный поток успел добавить запись между Count и CopyTo.
+            if (_map.Count > _capacity)
+            {
+                var snapshot = _map.ToArray();
+                if (snapshot.Length > _capacity)
+                {
+                    Array.Sort(snapshot, static (a, b) => a.Value.RecordedAtUtc.CompareTo(b.Value.RecordedAtUtc));
+                    int drop = Math.Min(snapshot.Length, Math.Max(1, snapshot.Length - _capacity + _capacity / 4));
+
+                    for (int i = 0; i < drop; i++)
+                        _map.TryRemove(snapshot[i]);
+                }
+            }
         }
-
-        // Если за окно жизни набралось больше _capacity активных адресов,
-        // сбрасываем самые старые ~25 %, чтобы не скатиться в O(N²) и рост памяти (02.12).
-        if (_map.Count > _capacity)
+        finally
         {
-            int drop = Math.Max(1, _map.Count - _capacity + _capacity / 4);
-
-            foreach (var pair in _map.OrderBy(p => p.Value.RecordedAtUtc).Take(drop))
-                _map.TryRemove(pair);
+            Volatile.Write(ref _pruning, 0);
         }
     }
 

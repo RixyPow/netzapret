@@ -42,7 +42,7 @@ public static class OwnDesyncLists
             // бы применяться из вчерашнего файла, и снять его было бы нечем.
             NetZapret.Core.AtomicFile.WriteAllText(target, JsonSerializer.Serialize(profiles, Options));
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Не записалось — движок поднимется на одном пресете. Это хуже
             // задуманного, но не хуже, чем было до выбора рецептов.
@@ -111,7 +111,7 @@ public static class OwnDesyncLists
                 return [];
 
             var profiles = JsonSerializer.Deserialize<List<OwnDesyncProfile>>(
-                File.ReadAllText(target), Options) ?? [];
+                NetZapret.Core.AtomicFile.ReadAllTextWithRetry(target, attempts: 4, delayMs: 30), Options) ?? [];
 
             // Список мог не пережить смену пресета или чистку каталога.
             // Ссылка на несуществующий файл заставила бы winws2 ругаться

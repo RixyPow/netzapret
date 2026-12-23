@@ -50,14 +50,15 @@ public sealed class WatchContext
         "dnscrypt-proxy.exe",
     };
 
-    private readonly IReadOnlyList<IpCidrRange> _fake;
+    private readonly CidrLookup _fake;
+    private readonly bool _hasFake;
     private readonly HashSet<IPAddress> _servers;
 
     /// <summary>Сети, которые забирает TUN; <c>null</c> — неизвестно или всё.</summary>
-    private readonly IReadOnlyList<IpCidrRange>? _tunRoutes;
+    private readonly CidrLookup? _tunRoutes;
 
     /// <summary>Сети, выведенные из TUN (<c>route_exclude_address</c>).</summary>
-    private readonly IReadOnlyList<IpCidrRange> _tunExcluded;
+    private readonly CidrLookup _tunExcluded;
 
     /// <param name="fakeRanges">Диапазоны подставных адресов движка (<c>inet4_range</c>, <c>inet6_range</c>).</param>
     /// <param name="servers">Адреса серверов VPN из конфига движка.</param>
@@ -77,10 +78,12 @@ public sealed class WatchContext
         IEnumerable<string>? tunExcluded = null,
         bool fakeForEveryName = false)
     {
-        _fake = Ranges(fakeRanges);
+        var fake = Ranges(fakeRanges);
+        _hasFake = fake.Count > 0;
+        _fake = CidrLookup.Build(fake);
         _servers = servers.Select(Normal).ToHashSet();
-        _tunRoutes = tunRoutes is null ? null : Ranges(tunRoutes);
-        _tunExcluded = Ranges(tunExcluded ?? []);
+        _tunRoutes = tunRoutes is null ? null : CidrLookup.Build(Ranges(tunRoutes));
+        _tunExcluded = CidrLookup.Build(Ranges(tunExcluded ?? []));
         FakeForEveryName = fakeForEveryName;
     }
 
@@ -98,7 +101,7 @@ public sealed class WatchContext
     /// <summary>Без движка: ни подставных адресов, ни серверов.</summary>
     public static WatchContext None { get; } = new([], []);
 
-    public bool IsFake(IPAddress address) => _fake.Any(r => r.Contains(Normal(address)));
+    public bool IsFake(IPAddress address) => _fake.Contains(Normal(address));
 
     /// <summary>
     /// Уходит ли соединение с этим адресом мимо выборочного TUN.
@@ -112,12 +115,12 @@ public sealed class WatchContext
     /// </remarks>
     public bool BypassesTun(IPAddress address)
     {
-        if (_tunRoutes is null || _fake.Count == 0)
+        if (_tunRoutes is null || !_hasFake)
             return false;
 
         address = Normal(address);
 
-        return !_tunRoutes.Any(r => r.Contains(address)) || _tunExcluded.Any(r => r.Contains(address));
+        return !_tunRoutes.Contains(address) || _tunExcluded.Contains(address);
     }
 
     public bool IsServer(IPAddress address) => _servers.Contains(Normal(address));
@@ -138,10 +141,118 @@ public sealed class WatchContext
         if (address.AddressFamily == AddressFamily.InterNetworkV6)
             return address.IsIPv6Multicast;
 
-        var bytes = address.GetAddressBytes();
+        Span<byte> bytes = stackalloc byte[4];
+        if (!address.TryWriteBytes(bytes, out _))
+            return false;
 
         return bytes[0] is >= 224 and <= 239 || address.Equals(IPAddress.Broadcast);
     }
 
     private static IPAddress Normal(IPAddress address) => address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+
+    /// <summary>
+    /// Слитый отсортированный индекс CIDR для горячего пути ETW:
+    /// поиск по IPv4 за O(log N) без выделений вместо линейного сканирования списков TUN.
+    /// </summary>
+    private sealed class CidrLookup
+    {
+        private readonly (uint Start, uint End)[] _ipv4;
+        private readonly IpCidrRange[] _ipv6;
+
+        private CidrLookup((uint Start, uint End)[] ipv4, IpCidrRange[] ipv6)
+        {
+            _ipv4 = ipv4;
+            _ipv6 = ipv6;
+        }
+
+        public static CidrLookup Build(List<IpCidrRange> ranges)
+        {
+            var ipv4 = new List<(uint Start, uint End)>();
+            var ipv6 = new List<IpCidrRange>();
+
+            foreach (var range in ranges)
+            {
+                if (range.TryGetIpv4Range(out uint start, out uint end))
+                    ipv4.Add((start, end));
+                else
+                    ipv6.Add(range);
+            }
+
+            if (ipv4.Count > 1)
+            {
+                ipv4.Sort((a, b) =>
+                {
+                    int cmp = a.Start.CompareTo(b.Start);
+                    return cmp != 0 ? cmp : b.End.CompareTo(a.End);
+                });
+
+                var merged = new List<(uint Start, uint End)>(ipv4.Count);
+
+                foreach (var (s, e) in ipv4)
+                {
+                    if (merged.Count == 0)
+                    {
+                        merged.Add((s, e));
+                        continue;
+                    }
+
+                    var last = merged[^1];
+
+                    if (last.End == uint.MaxValue || s <= last.End || s <= last.End + 1)
+                    {
+                        if (e > last.End)
+                            merged[^1] = (last.Start, e);
+                    }
+                    else
+                    {
+                        merged.Add((s, e));
+                    }
+                }
+
+                ipv4 = merged;
+            }
+
+            return new CidrLookup(ipv4.ToArray(), ipv6.ToArray());
+        }
+
+        public bool Contains(IPAddress address)
+        {
+            if (address.AddressFamily == AddressFamily.InterNetwork)
+            {
+                if (_ipv4.Length == 0)
+                    return false;
+
+                Span<byte> bytes = stackalloc byte[4];
+                if (!address.TryWriteBytes(bytes, out int len) || len != 4)
+                    return false;
+
+                uint target = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes);
+                int lo = 0;
+                int hi = _ipv4.Length - 1;
+
+                while (lo <= hi)
+                {
+                    int mid = lo + ((hi - lo) >> 1);
+                    var (start, end) = _ipv4[mid];
+
+                    if (target < start)
+                        hi = mid - 1;
+                    else if (target > end)
+                        lo = mid + 1;
+                    else
+                        return true;
+                }
+
+                return false;
+            }
+
+            for (int i = 0; i < _ipv6.Length; i++)
+            {
+                if (_ipv6[i].Contains(address))
+                    return true;
+            }
+
+            return false;
+        }
+    }
 }

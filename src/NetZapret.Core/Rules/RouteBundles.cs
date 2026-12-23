@@ -924,7 +924,7 @@ public static class RouteBundles
             Off = entry.Off,
             Enabled = entry.Enabled,
             Recipe = !entry.Off && entry.Mode == RoutingMode.Desync ? entry.Recipe : null,
-            UdpRecipe = !entry.Off && entry.Mode == RoutingMode.Desync && entry.Match == MatchKind.Process ? entry.UdpRecipe : null,
+            UdpRecipe = !entry.Off && entry.Mode == RoutingMode.Desync && entry.Match is MatchKind.Process or MatchKind.IpSet ? entry.UdpRecipe : null,
             Pool = PoolOf(entry, settings),
             Dns = !entry.Off && entry.Match is MatchKind.Domain or MatchKind.HostList ? DnsProfiles.NormalizeId(entry.Dns) : null,
         }.DescribeMode();
@@ -1230,8 +1230,31 @@ public static class RouteBundles
     /// И с переводом строки: имя пула и папки человек вписывает сам, и перевод
     /// строки в нём разорвал бы файл, а не одно поле.
     /// </remarks>
-    private static string Quote(string value) =>
-        "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t") + "\"";
+    private static string Quote(string value)
+    {
+        var sb = new StringBuilder(value.Length + 2).Append('"');
+
+        foreach (var c in value)
+        {
+            switch (c)
+            {
+                case '\\': sb.Append(@"\\"); break;
+                case '"': sb.Append("\\\""); break;
+                case '\r': sb.Append(@"\r"); break;
+                case '\n': sb.Append(@"\n"); break;
+                case '\t': sb.Append(@"\t"); break;
+                case '\0': sb.Append(@"\0"); break;
+                default:
+                    if (c < 0x20 || c == 0x7F)
+                        sb.Append($"\\x{(int)c:x2}");
+                    else
+                        sb.Append(c);
+                    break;
+            }
+        }
+
+        return sb.Append('"').ToString();
+    }
 
     private sealed class FileDto
     {

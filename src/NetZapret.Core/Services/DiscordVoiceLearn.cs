@@ -583,8 +583,7 @@ public static class DiscordVoiceLearn
     /// расширять его незачем: это не та дорога, которую человек выбрал.
     /// </remarks>
     public static bool RoutedToVpn(IEnumerable<UserRuleEntry> rules) =>
-        rules.FirstOrDefault(e => e.Enabled && e.Match == MatchKind.IpSet && e.Matches(ListPath))?.Mode
-            == RoutingMode.Proxy;
+        rules.FirstOrDefault(e => e.Enabled && e.Match == MatchKind.IpSet && e.Matches(ListPath)) is { Off: false, Mode: RoutingMode.Proxy };
 }
 
 /// <summary>

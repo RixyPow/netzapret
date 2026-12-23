@@ -283,6 +283,12 @@ public static class ThemeWriter
             if (rel.Length == 0)
                 continue;
 
+            // Запрещаем NTFS ADS («:»), зарезервированные имена устройств Windows (CON, NUL, COM1…),
+            // хвостовые точки/пробелы и управляющие знаки наряду с Zip Slip.
+            var trimmedRel = rel.TrimEnd('/');
+            if (trimmedRel.Length > 0 && !IsSafeThemeArchivePath(trimmedRel))
+                throw new InvalidDataException("Архив темы содержит недопустимый путь.");
+
             if (rel.EndsWith('/'))
             {
                 var dirPath = Path.GetFullPath(Path.Combine(destination, rel));
@@ -315,6 +321,34 @@ public static class ThemeWriter
                 output.Write(buffer, 0, read);
             }
         }
+    }
+
+    private static bool IsSafeThemeArchivePath(string normalizedPath)
+    {
+        foreach (var segment in normalizedPath.Split('/'))
+        {
+            if (segment.Length == 0 || segment is "." or "..")
+                return false;
+
+            if (segment[^1] is ' ' or '.')
+                return false;
+
+            if (segment.Contains(':') || segment.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                return false;
+
+            foreach (var ch in segment)
+            {
+                if (ch < 0x20)
+                    return false;
+            }
+
+            int dot = segment.IndexOf('.');
+            var stem = dot >= 0 ? segment[..dot] : segment;
+            if (ReservedNames.Contains(stem))
+                return false;
+        }
+
+        return true;
     }
 
     /// <summary>

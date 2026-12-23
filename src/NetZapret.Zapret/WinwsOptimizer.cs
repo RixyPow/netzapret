@@ -276,18 +276,22 @@ public static class WinwsOptimizer
         int inlinedLists = 0;
         var mergedGroups = new List<WinwsMergedGroup>();
 
+        // Кэш чтения файлов списков на один запуск Apply: один и тот же файл списка
+        // проверяется на этапе слияния профилей, при инлайне и при классификации остатка.
+        var fileCache = new StaticFileCache();
+
         // 6. Слияние однотипных чистых доменных профилей (с сохранением приоритета first-match).
         //    При динамическом оркестраторе (circular/shadow_probe) профили не сливаем: их состояние
         //    привязано к экземпляру профиля.
         if (!hasTemplatesOrSkip && !hasOrchestrator && !string.IsNullOrWhiteSpace(zapretRoot))
-            inlinedLists += CoalescePureDomainProfiles(globals, profiles, emptyHead, zapretRoot, protectedPaths, maxCommandLineLength, mergedGroups);
+            inlinedLists += CoalescePureDomainProfiles(globals, profiles, emptyHead, zapretRoot, protectedPaths, maxCommandLineLength, mergedGroups, fileCache);
 
         // 7. Жадный инлайн оставшихся статических --hostlist= / --ipset= / --ipset-exclude=
         //    в пределах безопасного бюджета длины командной строки Windows.
         var budgetSkippedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         if (!string.IsNullOrWhiteSpace(zapretRoot))
-            inlinedLists += InlineRemainingStaticLists(globals, profiles, emptyHead, zapretRoot, protectedPaths, maxCommandLineLength, budgetSkippedPaths);
+            inlinedLists += InlineRemainingStaticLists(globals, profiles, emptyHead, zapretRoot, protectedPaths, maxCommandLineLength, budgetSkippedPaths, fileCache);
 
         // 8. Склеиваем несколько однотипных встроенных списков внутри одного профиля.
         CompactInlineLists(profiles);
@@ -299,7 +303,7 @@ public static class WinwsOptimizer
 
         int lengthAfter = EstimateCommandLineLength(arguments);
         int fileListsAfter = CountFileLists(arguments);
-        var remaining = CollectRemainingFiles(arguments, zapretRoot, protectedPaths, budgetSkippedPaths);
+        var remaining = CollectRemainingFiles(arguments, zapretRoot, protectedPaths, budgetSkippedPaths, fileCache);
         sw.Stop();
 
         return new WinwsOptimizationSummary
@@ -971,7 +975,8 @@ public static class WinwsOptimizer
         string zapretRoot,
         HashSet<string> protectedPaths,
         int maxCommandLineLength,
-        List<WinwsMergedGroup> mergedGroups)
+        List<WinwsMergedGroup> mergedGroups,
+        StaticFileCache fileCache)
     {
         var entries = new List<CoalesceEntry>(profiles.Count);
         int currentLen = EstimateCommandLineLength(Join(globals, profiles, emptyHead));
@@ -979,7 +984,7 @@ public static class WinwsOptimizer
 
         foreach (var profile in profiles)
         {
-            var entry = AnalyzeForCoalesce(profile, zapretRoot, protectedPaths);
+            var entry = AnalyzeForCoalesce(profile, zapretRoot, protectedPaths, fileCache);
 
             if (!entry.Mergeable)
             {
@@ -1073,7 +1078,8 @@ public static class WinwsOptimizer
     private static CoalesceEntry AnalyzeForCoalesce(
         List<string> profile,
         string zapretRoot,
-        HashSet<string> protectedPaths)
+        HashSet<string> protectedPaths,
+        StaticFileCache fileCache)
     {
         var transport = GetTransportKind(profile);
 
@@ -1110,7 +1116,7 @@ public static class WinwsOptimizer
                 hasIncludeHostlist = true;
                 var rawPath = arg["--hostlist=".Length..].Trim().Trim('"');
 
-                if (!TryReadStaticHostlist(rawPath, zapretRoot, protectedPaths, allowExemptions: false, out var parsed))
+                if (!TryReadStaticHostlist(rawPath, zapretRoot, protectedPaths, allowExemptions: false, fileCache, out var parsed))
                     return new CoalesceEntry { Profile = profile, Transport = transport, Mergeable = false };
 
                 fileCount++;
@@ -1194,44 +1200,28 @@ public static class WinwsOptimizer
     /// Проверяет пересечение двух множеств доменных правил по семантике <c>SearchHostList</c>
     /// в <c>winws2</c> (каждое имя покрывает себя и все поддомены, включая одноуровневые зоны).
     /// </summary>
-    private static bool DomainsOverlap(CoalesceEntry left, CoalesceEntry right)
-    {
-        foreach (var bare in left.ExactBare!)
-        {
-            foreach (var suffix in AllSuffixes(bare))
-            {
-                if (right.ExactBare!.Contains(suffix))
-                    return true;
-            }
-        }
+    private static bool DomainsOverlap(CoalesceEntry left, CoalesceEntry right) =>
+        HasSuffixOverlap(left.ExactBare!, right.ExactBare!)
+        || HasSuffixOverlap(right.ExactBare!, left.ExactBare!);
 
-        foreach (var bare in right.ExactBare!)
+    private static bool HasSuffixOverlap(HashSet<string> sources, HashSet<string> targets)
+    {
+        foreach (var bare in sources)
         {
-            foreach (var suffix in AllSuffixes(bare))
+            if (targets.Contains(bare))
+                return true;
+
+            int dot = bare.IndexOf('.');
+            while (dot >= 0 && dot + 1 < bare.Length)
             {
-                if (left.ExactBare!.Contains(suffix))
+                if (targets.Contains(bare[(dot + 1)..]))
                     return true;
+
+                dot = bare.IndexOf('.', dot + 1);
             }
         }
 
         return false;
-    }
-
-    private static IEnumerable<string> AllSuffixes(string host)
-    {
-        int offset = 0;
-
-        while (offset < host.Length)
-        {
-            yield return offset == 0 ? host : host[offset..];
-
-            int dot = host.IndexOf('.', offset);
-
-            if (dot < 0)
-                yield break;
-
-            offset = dot + 1;
-        }
     }
 
     private static string BareHost(string entry) => entry.TrimStart('^', '!', '.').ToLowerInvariant();
@@ -1294,7 +1284,8 @@ public static class WinwsOptimizer
         string zapretRoot,
         HashSet<string> protectedPaths,
         int maxCommandLineLength,
-        HashSet<string> budgetSkippedPaths)
+        HashSet<string> budgetSkippedPaths,
+        StaticFileCache fileCache)
     {
         int currentLen = EstimateCommandLineLength(Join(globals, profiles, emptyHead));
         var byFile = new Dictionary<string, (string InlineArg, List<(int P, int A, int OldCost)> Sites)>(StringComparer.OrdinalIgnoreCase);
@@ -1349,12 +1340,12 @@ public static class WinwsOptimizer
 
                     if (isHostlist)
                     {
-                        if (!TryReadStaticHostlist(rawPath, zapretRoot, protectedPaths, allowExemptions: true, out entries))
+                        if (!TryReadStaticHostlist(rawPath, zapretRoot, protectedPaths, allowExemptions: true, fileCache, out entries))
                             continue;
                     }
                     else
                     {
-                        if (!TryReadStaticIpset(rawPath, zapretRoot, protectedPaths, out entries))
+                        if (!TryReadStaticIpset(rawPath, zapretRoot, protectedPaths, fileCache, out entries))
                             continue;
                     }
 
@@ -1420,7 +1411,8 @@ public static class WinwsOptimizer
         IReadOnlyList<string> arguments,
         string? zapretRoot,
         HashSet<string> protectedPaths,
-        HashSet<string> budgetSkippedPaths)
+        HashSet<string> budgetSkippedPaths,
+        StaticFileCache fileCache)
     {
         var result = new List<WinwsRemainingFile>();
 
@@ -1461,7 +1453,7 @@ public static class WinwsOptimizer
             var rawPath = arg[flag.Length..].Trim().Trim('"');
             var full = SafeFullPath(rawPath, zapretRoot);
             var display = FormatDisplayPath(rawPath, full, zapretRoot);
-            var (reason, size) = ClassifyRemainingReason(flag, targetPrefix, full, zapretRoot, protectedPaths, budgetSkippedPaths);
+            var (reason, size) = ClassifyRemainingReason(flag, targetPrefix, full, zapretRoot, protectedPaths, budgetSkippedPaths, fileCache);
             result.Add(new WinwsRemainingFile(flag, display, reason, size));
         }
 
@@ -1474,61 +1466,36 @@ public static class WinwsOptimizer
         string fullPath,
         string? zapretRoot,
         HashSet<string> protectedPaths,
-        HashSet<string> budgetSkippedPaths)
+        HashSet<string> budgetSkippedPaths,
+        StaticFileCache fileCache)
     {
-        long? size = null;
-        bool exists = false;
-
-        try
-        {
-            var info = new FileInfo(fullPath);
-            exists = info.Exists;
-            if (exists)
-                size = info.Length;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
-        {
-        }
+        var probe = fileCache.Inspect(fullPath);
 
         if (flag.Equals("--hostlist-auto=", StringComparison.OrdinalIgnoreCase))
-            return ("автосписок", size);
+            return ("автосписок", probe.SizeBytes);
 
         if (IsProtectedFile(fullPath, protectedPaths))
-            return ("живой щит", size);
+            return ("живой щит", probe.SizeBytes);
 
         if (string.IsNullOrWhiteSpace(zapretRoot))
-            return ("не задан корень движка", size);
+            return ("не задан корень движка", probe.SizeBytes);
 
-        if (!exists)
+        if (!probe.Exists)
             return ("отсутствует на диске", null);
 
-        if (fullPath.EndsWith(".gz", StringComparison.OrdinalIgnoreCase))
-            return ("gzip", size);
+        if (probe.IsGzip)
+            return ("gzip", probe.SizeBytes);
 
-        if (size == 0)
+        if (probe.SizeBytes == 0)
             return ("пустой", 0);
 
-        if (size > MaxCandidateFileBytes)
-            return ("крупный >64 КБ", size);
-
-        // Открываем файл для проверки заголовка gzip только для небольших оставшихся файлов.
-        if (size >= 2)
-        {
-            try
-            {
-                using var stream = File.OpenRead(fullPath);
-                if (stream.ReadByte() == 0x1F && stream.ReadByte() == 0x8B)
-                    return ("gzip", size);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
-            {
-            }
-        }
+        if (probe.SizeBytes > MaxCandidateFileBytes)
+            return ("крупный >64 КБ", probe.SizeBytes);
 
         if (targetPrefix is not null && budgetSkippedPaths.Contains(targetPrefix + fullPath))
-            return ("бюджет строки", size);
+            return ("бюджет строки", probe.SizeBytes);
 
-        return ("пустой или нестандартный формат", size);
+        return ("пустой или нестандартный формат", probe.SizeBytes);
     }
 
     private static string FormatDisplayPath(string rawPath, string fullPath, string? zapretRoot)
@@ -1613,51 +1580,50 @@ public static class WinwsOptimizer
         string zapretRoot,
         HashSet<string> protectedPaths,
         bool allowExemptions,
+        StaticFileCache fileCache,
         out List<string> domains)
     {
         domains = [];
 
-        if (!TryOpenCandidateFile(rawPath, zapretRoot, protectedPaths, out var fullPath))
+        var fullPath = SafeFullPath(rawPath, zapretRoot);
+        if (IsProtectedFile(fullPath, protectedPaths))
+            return false;
+
+        var probe = fileCache.Inspect(fullPath);
+        if (!probe.CanInline || probe.Lines is null)
             return false;
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        try
+        foreach (var rawLine in probe.Lines)
         {
-            foreach (var rawLine in File.ReadLines(fullPath, Encoding.UTF8))
-            {
-                var line = rawLine.TrimStart(' ', '\t');
+            var line = rawLine.TrimStart(' ', '\t');
 
-                if (line.Length == 0 || line[0] is '#' or ';' or '/')
-                    continue;
+            if (line.Length == 0 || line[0] is '#' or ';' or '/')
+                continue;
 
-                // Как в hostlist.c:31 — до первого пробела/таба, остаток строки игнорируется.
-                int end = 0;
+            // Как в hostlist.c:31 — до первого пробела/таба, остаток строки игнорируется.
+            int end = 0;
 
-                while (end < line.Length && line[end] is not (' ' or '\t' or '\r' or '\n'))
-                    end++;
+            while (end < line.Length && line[end] is not (' ' or '\t' or '\r' or '\n'))
+                end++;
 
-                var token = line[..end];
+            var token = line[..end];
 
-                if (token.Length == 0)
-                    continue;
+            if (token.Length == 0)
+                continue;
 
-                // Запятая и кавычка поломали бы разделитель --hostlist-domains=.
-                if (token.Contains(',') || token.Contains('"'))
-                    return false;
+            // Запятая и кавычка поломали бы разделитель --hostlist-domains=.
+            if (token.Contains(',') || token.Contains('"'))
+                return false;
 
-                if (!allowExemptions && token.Contains('!'))
-                    return false;
+            if (!allowExemptions && token.Contains('!'))
+                return false;
 
-                var lowered = token.ToLowerInvariant();
+            var lowered = token.ToLowerInvariant();
 
-                if (seen.Add(lowered))
-                    domains.Add(lowered);
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return false;
+            if (seen.Add(lowered))
+                domains.Add(lowered);
         }
 
         return domains.Count > 0;
@@ -1667,83 +1633,111 @@ public static class WinwsOptimizer
         string rawPath,
         string zapretRoot,
         HashSet<string> protectedPaths,
+        StaticFileCache fileCache,
         out List<string> cidrs)
     {
         cidrs = [];
 
-        if (!TryOpenCandidateFile(rawPath, zapretRoot, protectedPaths, out var fullPath))
+        var fullPath = SafeFullPath(rawPath, zapretRoot);
+        if (IsProtectedFile(fullPath, protectedPaths))
+            return false;
+
+        var probe = fileCache.Inspect(fullPath);
+        if (!probe.CanInline || probe.Lines is null)
             return false;
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        try
+        foreach (var rawLine in probe.Lines)
         {
-            foreach (var rawLine in File.ReadLines(fullPath, Encoding.UTF8))
-            {
-                var line = rawLine.TrimStart(' ', '\t');
+            var line = rawLine.TrimStart(' ', '\t');
 
-                if (line.Length == 0 || line[0] is '#' or ';' or '/')
-                    continue;
+            if (line.Length == 0 || line[0] is '#' or ';' or '/')
+                continue;
 
-                int end = 0;
+            int end = 0;
 
-                while (end < line.Length && line[end] is not (' ' or '\t' or '\r' or '\n'))
-                    end++;
+            while (end < line.Length && line[end] is not (' ' or '\t' or '\r' or '\n'))
+                end++;
 
-                var token = line[..end];
+            var token = line[..end];
 
-                if (token.Length == 0)
-                    continue;
+            if (token.Length == 0)
+                continue;
 
-                if (token.Contains(',') || token.Contains('"') || !IsValidIpOrCidr(token))
-                    return false;
+            if (token.Contains(',') || token.Contains('"') || !IsValidIpOrCidr(token))
+                return false;
 
-                if (seen.Add(token))
-                    cidrs.Add(token);
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return false;
+            if (seen.Add(token))
+                cidrs.Add(token);
         }
 
         return cidrs.Count > 0;
     }
 
-    private static bool TryOpenCandidateFile(
-        string rawPath,
-        string zapretRoot,
-        HashSet<string> protectedPaths,
-        out string fullPath)
+    /// <summary>
+    /// Одноразовый кэш обследования статических списков в пределах одного вызова <see cref="Apply"/>:
+    /// открывает каждый подходящий файл ровно один раз (проверка размера, заголовка gzip и чтение строк
+    /// в одном дескрипторе) и запоминает отрицательные итоги (>64 КБ, gzip, отсутствует на диске).
+    /// </summary>
+    private sealed class StaticFileCache
     {
-        fullPath = SafeFullPath(rawPath, zapretRoot);
+        public readonly record struct FileProbe(bool Exists, long? SizeBytes, bool IsGzip, bool CanInline, IReadOnlyList<string>? Lines);
 
-        if (IsProtectedFile(fullPath, protectedPaths))
-            return false;
+        private readonly Dictionary<string, FileProbe> _cache = new(StringComparer.OrdinalIgnoreCase);
 
-        if (fullPath.EndsWith(".gz", StringComparison.OrdinalIgnoreCase))
-            return false;
-
-        try
+        public FileProbe Inspect(string fullPath)
         {
-            var info = new FileInfo(fullPath);
+            if (_cache.TryGetValue(fullPath, out var cached))
+                return cached;
 
-            if (!info.Exists || info.Length == 0 || info.Length > MaxCandidateFileBytes)
-                return false;
-
-            // Проверяем заголовок gzip (0x1f 0x8b): winws2 поддерживает gzip и без расширения .gz.
-            using var stream = File.OpenRead(fullPath);
-            int b0 = stream.ReadByte();
-            int b1 = stream.ReadByte();
-
-            if (b0 == 0x1F && b1 == 0x8B)
-                return false;
-
-            return true;
+            var probe = ProbeCore(fullPath);
+            _cache[fullPath] = probe;
+            return probe;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+
+        private static FileProbe ProbeCore(string fullPath)
         {
-            return false;
+            bool exists = false;
+            long? size = null;
+
+            try
+            {
+                var info = new FileInfo(fullPath);
+                exists = info.Exists;
+
+                if (!exists)
+                    return new FileProbe(false, null, false, false, null);
+
+                size = info.Length;
+
+                if (fullPath.EndsWith(".gz", StringComparison.OrdinalIgnoreCase))
+                    return new FileProbe(true, size, true, false, null);
+
+                if (size == 0 || size > MaxCandidateFileBytes)
+                    return new FileProbe(true, size, false, false, null);
+
+                // Один FileStream для проверки заголовка gzip (0x1f 0x8b) и чтения строк UTF-8.
+                using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                int b0 = stream.ReadByte();
+                int b1 = stream.ReadByte();
+
+                if (b0 == 0x1F && b1 == 0x8B)
+                    return new FileProbe(true, size, true, false, null);
+
+                stream.Position = 0;
+                var lines = new List<string>();
+                using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+
+                while (reader.ReadLine() is { } line)
+                    lines.Add(line);
+
+                return new FileProbe(true, size, false, true, lines);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                return new FileProbe(exists, size, false, false, null);
+            }
         }
     }
 

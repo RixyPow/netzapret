@@ -82,7 +82,12 @@ internal static class PanelBypass
     /// <summary>Подставной адрес движка: 198.18.0.0/15 или fc00::/18.</summary>
     internal static bool IsFake(IPAddress address)
     {
-        var bytes = address.GetAddressBytes();
+        if (address.IsIPv4MappedToIPv6)
+            address = address.MapToIPv4();
+
+        Span<byte> bytes = stackalloc byte[16];
+        if (!address.TryWriteBytes(bytes, out _))
+            return false;
 
         return address.AddressFamily == AddressFamily.InterNetwork
             ? bytes[0] == 198 && (bytes[1] & 0xFE) == 18

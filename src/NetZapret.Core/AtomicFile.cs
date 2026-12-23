@@ -35,7 +35,16 @@ public static class AtomicFile
         {
             try
             {
-                return File.ReadAllText(path);
+                // Разрешаем совместное чтение, запись и переименование (FileShare.Delete):
+                // File.ReadAllText открывает без FileShare.Delete и сам мешает атомарной
+                // подмене File.Move(..., overwrite: true) из соседнего процесса.
+                using var stream = new FileStream(
+                    path,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                return reader.ReadToEnd();
             }
             catch (Exception ex) when (attempt + 1 < attempts
                 && ex is IOException or UnauthorizedAccessException
@@ -54,15 +63,18 @@ public static class AtomicFile
             Directory.CreateDirectory(directory);
 
         var temp = $"{path}.{Guid.NewGuid():N}.tmp";
+        bool moved = false;
 
         try
         {
             write(temp);
             MoveWithRetry(temp, path);
+            moved = true;
         }
         finally
         {
-            TryDelete(temp);
+            if (!moved)
+                TryDelete(temp);
         }
     }
 
