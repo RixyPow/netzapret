@@ -286,6 +286,11 @@ public static class EngineErrors
                 Permanent: false);
         }
 
+        // Отчёт NZ-D670AC (23.12): при сетевом фильтре антивируса (Dr.Web WFP) или сбитой привязке
+        // интерфейса connectex падает мгновенно с WSAEADDRNOTAVAIL (10049).
+        if (IsOutboundSocketError(fatal) && IsAddressNotAvailableMessage(fatal))
+            return OutboundAddressErrorMatch("sing-box");
+
         if (ContainsAny(fatal, "open cache", "engine-cache.db", "bbolt"))
         {
             return new EngineErrorMatch(
@@ -373,6 +378,9 @@ public static class EngineErrors
                 Permanent: true);
         }
 
+        if (IsOutboundSocketError(fatal) && IsAddressNotAvailableMessage(fatal))
+            return OutboundAddressErrorMatch(serviceName);
+
         if (string.Equals(serviceName, DnsCryptService.ServiceName, StringComparison.OrdinalIgnoreCase)
             && ContainsAny(fatal, "No servers configured", "Unable to retrieve", "Failed to load", "cannot be resolved"))
         {
@@ -415,6 +423,11 @@ public static class EngineErrors
             "Брандмауэр или WFP заблокировал исходящее соединение (WSAEACCES / 10013)",
             "Windows, брандмауэр, антивирус или другой VPN-сервис (например, Cloudflare WARP) запретили исходящее подключение движка — "
                 + "проверьте правила брандмауэра Windows, отключите сторонние VPN-службы и исключения антивируса"),
+        "NZ-SOCK-ADDR" => (
+            "Windows отклонила адрес или привязку сокета (WSAEADDRNOTAVAIL / 10049)",
+            "исходящее соединение движка отклонено системой ещё до отправки в сеть — часто так делает сетевой фильтр "
+                + "антивируса (например, Dr.Web / ESET / Kaspersky) или устаревшая привязка адаптера: "
+                + "добавьте папку NetZapret и sing-box.exe в исключения антивируса и перезапустите движки"),
         "NZ-WD-LUA-PANIC" => (
             "winws2: неперехваченная ошибка LuaJIT",
             "движок winws2 аварийно завершился из-за неперехваченной ошибки LuaJIT — обновите NetZapret до сборки с исправленным winws2"),
@@ -543,9 +556,10 @@ public static class EngineErrors
 
             var lower = name.ToLowerInvariant();
             bool isRotated = lower.EndsWith(".1.log", StringComparison.Ordinal);
+            bool isGuiLog = lower == "gui.log";
             bool isSingBox = lower.StartsWith("sing-box", StringComparison.Ordinal);
             bool isUpdateFailed = lower == "update-failed.log";
-            bool filterByFreshness = lower == "gui.log"
+            bool filterByFreshness = isGuiLog
                 || lower == "update.log"
                 || isUpdateFailed
                 || lower.StartsWith("supervisor", StringComparison.Ordinal)
@@ -553,6 +567,7 @@ public static class EngineErrors
                 || isSingBox;
             bool foundSpecificInUpdateFailed = false;
             bool skipOldEntry = false;
+            bool inGuiEntry = false;
             string? firstUpdateFailedLine = null;
             DateTime? currentTimestamp = null;
             DateTime? currentBannerTimestamp = null;
@@ -564,7 +579,10 @@ public static class EngineErrors
             {
                 var line = rawLines[i].Trim();
                 if (line.Length == 0)
+                {
+                    inGuiEntry = false;
                     continue;
+                }
 
                 if (TryParseBannerTimestamp(line, out var bannerTs))
                 {
@@ -576,6 +594,8 @@ public static class EngineErrors
                 else if (TryParseDatedLogTimestamp(line, out var entryTime))
                 {
                     currentTimestamp = entryTime;
+                    if (isGuiLog)
+                        inGuiEntry = false;
                     if (filterByFreshness)
                         skipOldEntry = entryTime < logCutoff;
                 }
@@ -583,12 +603,29 @@ public static class EngineErrors
                 if (filterByFreshness && skipOldEntry)
                     continue;
 
+                if (isGuiLog)
+                {
+                    // Одна многострочная запись в gui.log (со стеком и «--->» внутренними исключениями)
+                    // должна считаться одним сбоем, а не по числу кадров со словом Exception (NZ-8DDC8B, 23.12).
+                    if (inGuiEntry)
+                        continue;
+
+                    if (IsHarmlessWpfExitNoise(rawLines, i))
+                    {
+                        inGuiEntry = true;
+                        continue;
+                    }
+                }
+
                 if (isUpdateFailed && firstUpdateFailedLine is null)
                     firstUpdateFailedLine = line;
 
                 var match = MatchLogLine(lower, line);
                 if (match is null)
                     continue;
+
+                if (isGuiLog)
+                    inGuiEntry = true;
 
                 if (isUpdateFailed)
                     foundSpecificInUpdateFailed = true;
@@ -766,9 +803,12 @@ public static class EngineErrors
             return null;
         }
 
-        // Падения GUI (logs/gui.log)
+        // Падения GUI (logs/gui.log): не считаем строки стека и вложенные «--->» отдельными сбоями.
         if (logNameLower == "gui.log")
         {
+            if (IsStackContinuationLine(line))
+                return null;
+
             if (ContainsAny(line, "Exception", "Unhandled", "Необработанное"))
             {
                 var (t, a) = DescribeKnownCode("NZ-GUI-CRASH");
@@ -794,10 +834,14 @@ public static class EngineErrors
         }
 
         // Журнал sing-box (или dns-only sing-box)
-        if (logNameLower.StartsWith("sing-box", StringComparison.Ordinal) || logNameLower == Proxy.DnsEngine.ServiceName)
+        if (logNameLower.StartsWith("sing-box", StringComparison.Ordinal)
+            || string.Equals(logNameLower, Proxy.DnsEngine.ServiceName, StringComparison.OrdinalIgnoreCase))
         {
             if (IsOutboundSocketError(line) && ContainsAny(line, "forbidden by its access permissions", "os error 10013"))
                 return OutboundBlockedMatch("sing-box");
+
+            if (IsOutboundSocketError(line) && IsAddressNotAvailableMessage(line))
+                return OutboundAddressErrorMatch("sing-box");
 
             // Обычные сетевые ошибки соединений (ERROR dial tcp …) не являются фатальными ошибками движка.
             if (!line.Contains("FATAL", StringComparison.OrdinalIgnoreCase)
@@ -945,6 +989,64 @@ public static class EngineErrors
             $"{serviceName}: брандмауэр или WFP заблокировал исходящее соединение (WSAEACCES / 10013)",
             advice,
             Permanent: false);
+    }
+
+    private static bool IsAddressNotAvailableMessage(string line) =>
+        ContainsAny(
+            line,
+            "requested address is not valid in its context",
+            "os error 10049",
+            "Требуемый адрес для своего контекста неверен");
+
+    private static EngineErrorMatch OutboundAddressErrorMatch(string serviceName)
+    {
+        var (_, advice) = DescribeKnownCode("NZ-SOCK-ADDR");
+        return new EngineErrorMatch(
+            "NZ-SOCK-ADDR",
+            $"{serviceName}: Windows отклонила исходящий адрес или привязку сокета (WSAEADDRNOTAVAIL / 10049)",
+            advice,
+            Permanent: false);
+    }
+
+    private static bool IsStackContinuationLine(string trimmedLine) =>
+        trimmedLine.StartsWith("at ", StringComparison.Ordinal)
+        || trimmedLine.StartsWith("в ", StringComparison.Ordinal)
+        || trimmedLine.StartsWith("--->", StringComparison.Ordinal)
+        || trimmedLine.StartsWith("--- ", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Отсекает известный безвредный сбой выгрузки C++/CLI CRT WPF в .NET 8 при закрытии процесса
+    /// (<c>System.DllNotFoundException: Dll was not found.</c> внутри <c>_app_exit_callback</c> /
+    /// <c>ModuleUninitializer.SingletonDomainUnload</c> — отчёт NZ-D670AC, 23.12), чтобы он не
+    /// засорял <c>NZ-GUI-CRASH</c> в сводке отчёта.
+    /// </summary>
+    internal static bool IsHarmlessWpfExitNoise(string[] rawLines, int headerIndex)
+    {
+        if (headerIndex < 0 || headerIndex >= rawLines.Length)
+            return false;
+
+        if (!rawLines[headerIndex].Contains("DllNotFoundException", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        int limit = Math.Min(rawLines.Length, headerIndex + 16);
+        for (int j = headerIndex + 1; j < limit; j++)
+        {
+            var next = rawLines[j].Trim();
+            if (next.Length == 0 || TryParseDatedLogTimestamp(next, out _))
+                break;
+
+            if (ContainsAny(
+                next,
+                "_app_exit_callback",
+                "__std_type_info_destroy_list",
+                "__scrt_uninitialize_type_info",
+                "ModuleUninitializer.SingletonDomainUnload"))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static int FindLastLaunchLine(string logNameLower, string[] rawLines)

@@ -89,6 +89,10 @@ public static class NetworkSnapshot
 
         Section(text, "Маршруты по умолчанию и TUN", DefaultRoutes);
 
+        Section(text, "Маршруты к системным DNS", SystemDnsRoutes);
+
+        Section(text, "Шифрование DNS Windows (DoH) и NRPT", WindowsDnsEncryptionAndNrpt);
+
         Section(text, "Слушающие локальные порты (наши и типовые прокси)", () => ListeningPorts(ours, ports));
 
         Section(text, "DNS: системный и честный (DoH)", Resolution);
@@ -648,25 +652,23 @@ public static class NetworkSnapshot
         return string.Join(';', parts);
     }
 
-    /// <summary>
-    /// Маршруты по умолчанию и половинные маршруты TUN (<c>0.0.0.0/0</c>, <c>0.0.0.0/1</c>,
-    /// <c>128.0.0.0/1</c>, <c>::/0</c>, <c>::/1</c>, <c>8000::/1</c>) с именами адаптеров и метриками.
-    /// </summary>
-    /// <remarks>
-    /// Адреса шлюзов не пишутся — только факт наличия шлюза или on-link и имя адаптера.
-    /// По ним сразу видно отсутствие маршрута по умолчанию, спор двух TUN и утечку IPv6.
-    /// </remarks>
-    private static IEnumerable<string> DefaultRoutes()
-    {
-        var namesByIndex = InterfaceNamesByIndex();
-        var routes = new List<(string Family, string Prefix, string Hop, string Adapter, uint Metric)>();
+    internal readonly record struct ForwardRouteRow(
+        AddressFamily Family,
+        IPAddress Destination,
+        byte PrefixLength,
+        IPAddress NextHop,
+        uint InterfaceIndex,
+        uint Metric);
 
+    private static List<ForwardRouteRow>? ReadForwardTable()
+    {
         if (GetIpForwardTable2(0, out var tablePtr) != 0 || tablePtr == IntPtr.Zero)
-            return ["не прочитались"];
+            return null;
 
         try
         {
             uint count = (uint)Marshal.ReadInt32(tablePtr, 0);
+            var rows = new List<ForwardRouteRow>((int)Math.Min(count, 4096u));
 
             // На x64 за uint NumEntries идут 4 байта выравнивания перед NET_LUID (ulong).
             const int TableOffset = 8;
@@ -677,47 +679,90 @@ public static class NetworkSnapshot
                 var rowPtr = IntPtr.Add(tablePtr, TableOffset + (int)i * RowSize);
                 ushort family = (ushort)Marshal.ReadInt16(rowPtr, 12);
                 byte prefixLen = Marshal.ReadByte(rowPtr, 40);
+                uint ifIndex = (uint)Marshal.ReadInt32(rowPtr, 8);
+                uint metric = (uint)Marshal.ReadInt32(rowPtr, 84);
 
                 if (family == AfInet)
                 {
-                    var dest = ReadIpv4(rowPtr, 16);
-                    var destBytes = dest.GetAddressBytes();
-                    bool isTunSubnet = destBytes[0] == 172 && destBytes[1] == 19 && prefixLen is >= 16 and <= 32;
-                    var prefix = $"{dest}/{prefixLen}";
-
-                    if (!isTunSubnet && prefix is not ("0.0.0.0/0" or "0.0.0.0/1" or "128.0.0.0/1" or "198.18.0.0/15"))
-                        continue;
-
-                    var nextHop = ReadIpv4(rowPtr, 48);
-                    uint ifIndex = (uint)Marshal.ReadInt32(rowPtr, 8);
-                    uint metric = (uint)Marshal.ReadInt32(rowPtr, 84);
-                    var hop = nextHop.Equals(IPAddress.Any) ? "on-link" : "через шлюз";
-                    var adapter = namesByIndex.TryGetValue(ifIndex, out var n) ? n : $"if#{ifIndex}";
-                    routes.Add(("IPv4", prefix, hop, adapter, metric));
+                    rows.Add(new ForwardRouteRow(
+                        AddressFamily.InterNetwork,
+                        ReadIpv4(rowPtr, 16),
+                        prefixLen,
+                        ReadIpv4(rowPtr, 48),
+                        ifIndex,
+                        metric));
                 }
                 else if (family == AfInet6)
                 {
-                    if (prefixLen > 1)
-                        continue;
-
-                    var dest = ReadIpv6(rowPtr, 20);
-                    var prefix = $"{dest}/{prefixLen}";
-
-                    if (prefix is not ("::/0" or "::/1" or "8000::/1"))
-                        continue;
-
-                    var nextHop = ReadIpv6(rowPtr, 52);
-                    uint ifIndex = (uint)Marshal.ReadInt32(rowPtr, 8);
-                    uint metric = (uint)Marshal.ReadInt32(rowPtr, 84);
-                    var hop = nextHop.Equals(IPAddress.IPv6None) || nextHop.Equals(IPAddress.IPv6Any) ? "on-link" : "через шлюз";
-                    var adapter = namesByIndex.TryGetValue(ifIndex, out var n) ? n : $"if#{ifIndex}";
-                    routes.Add(("IPv6", prefix, hop, adapter, metric));
+                    rows.Add(new ForwardRouteRow(
+                        AddressFamily.InterNetworkV6,
+                        ReadIpv6(rowPtr, 20),
+                        prefixLen,
+                        ReadIpv6(rowPtr, 52),
+                        ifIndex,
+                        metric));
                 }
             }
+
+            return rows;
         }
         finally
         {
             FreeMibTable(tablePtr);
+        }
+    }
+
+    private static string DescribeHop(AddressFamily family, IPAddress nextHop) =>
+        family == AddressFamily.InterNetwork
+            ? (nextHop.Equals(IPAddress.Any) ? "on-link" : "через шлюз")
+            : (nextHop.Equals(IPAddress.IPv6None) || nextHop.Equals(IPAddress.IPv6Any) ? "on-link" : "через шлюз");
+
+    /// <summary>
+    /// Маршруты по умолчанию и половинные маршруты TUN (<c>0.0.0.0/0</c>, <c>0.0.0.0/1</c>,
+    /// <c>128.0.0.0/1</c>, <c>::/0</c>, <c>::/1</c>, <c>8000::/1</c>) с именами адаптеров и метриками.
+    /// </summary>
+    /// <remarks>
+    /// Адреса шлюзов не пишутся — только факт наличия шлюза или on-link и имя адаптера.
+    /// По ним сразу видно отсутствие маршрута по умолчанию, спор двух TUN и утечку IPv6.
+    /// </remarks>
+    private static IEnumerable<string> DefaultRoutes()
+    {
+        var table = ReadForwardTable();
+        if (table is null)
+            return ["не прочитались"];
+
+        var namesByIndex = InterfaceNamesByIndex();
+        var routes = new List<(string Family, string Prefix, string Hop, string Adapter, uint Metric)>();
+
+        foreach (var row in table)
+        {
+            if (row.Family == AddressFamily.InterNetwork)
+            {
+                var destBytes = row.Destination.GetAddressBytes();
+                bool isTunSubnet = destBytes[0] == 172 && destBytes[1] == 19 && row.PrefixLength is >= 16 and <= 32;
+                var prefix = $"{row.Destination}/{row.PrefixLength}";
+
+                if (!isTunSubnet && prefix is not ("0.0.0.0/0" or "0.0.0.0/1" or "128.0.0.0/1" or "198.18.0.0/15"))
+                    continue;
+
+                var hop = DescribeHop(row.Family, row.NextHop);
+                var adapter = namesByIndex.TryGetValue(row.InterfaceIndex, out var n) ? n : $"if#{row.InterfaceIndex}";
+                routes.Add(("IPv4", prefix, hop, adapter, row.Metric));
+            }
+            else if (row.Family == AddressFamily.InterNetworkV6)
+            {
+                if (row.PrefixLength > 1)
+                    continue;
+
+                var prefix = $"{row.Destination}/{row.PrefixLength}";
+
+                if (prefix is not ("::/0" or "::/1" or "8000::/1"))
+                    continue;
+
+                var hop = DescribeHop(row.Family, row.NextHop);
+                var adapter = namesByIndex.TryGetValue(row.InterfaceIndex, out var n) ? n : $"if#{row.InterfaceIndex}";
+                routes.Add(("IPv6", prefix, hop, adapter, row.Metric));
+            }
         }
 
         if (routes.Count == 0)
@@ -728,6 +773,420 @@ public static class NetworkSnapshot
             .ThenBy(r => r.Prefix, StringComparer.Ordinal)
             .ThenBy(r => r.Metric)
             .Select(r => $"{r.Family} {r.Prefix} → {r.Adapter} ({r.Hop}, метрика {r.Metric})");
+    }
+
+    /// <summary>
+    /// Показывает, через какой адаптер и префикс таблицы маршрутизации Windows отправляет
+    /// пакеты к системным DNS-серверам активных адаптеров (отчёт NZ-31E66E, 23.12):
+    /// сразу видно, попадают ли запросы DNS в <c>netzapret0</c> (<c>/32</c>) или уходят мимо туннеля.
+    /// </summary>
+    private static IEnumerable<string> SystemDnsRoutes()
+    {
+        var table = ReadForwardTable();
+        if (table is null)
+            return ["не прочитались"];
+
+        var dnsAddresses = new List<IPAddress>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var cidr in SystemResolvers.Discover())
+        {
+            int slash = cidr.IndexOf('/');
+            var raw = slash > 0 ? cidr[..slash] : cidr;
+            if (IPAddress.TryParse(raw, out var ip) && seen.Add(raw))
+                dnsAddresses.Add(ip);
+        }
+
+        if (dnsAddresses.Count == 0)
+            return ["системных DNS на активных физических адаптерах не найдено"];
+
+        return FormatSystemDnsRoutes(dnsAddresses, table, InterfaceNamesByIndex());
+    }
+
+    /// <summary>Проверяет попадание IP-адреса в префикс маршрута <c>network/prefixLength</c>.</summary>
+    internal static bool MatchesPrefix(IPAddress address, IPAddress network, byte prefixLength)
+    {
+        if (address.AddressFamily != network.AddressFamily)
+            return false;
+
+        Span<byte> addrBytes = stackalloc byte[16];
+        Span<byte> netBytes = stackalloc byte[16];
+        if (!address.TryWriteBytes(addrBytes, out int addrLen)
+            || !network.TryWriteBytes(netBytes, out int netLen)
+            || addrLen != netLen)
+        {
+            return false;
+        }
+
+        if (prefixLength > addrLen * 8)
+            return false;
+
+        int fullBytes = prefixLength / 8;
+        for (int i = 0; i < fullBytes; i++)
+        {
+            if (addrBytes[i] != netBytes[i])
+                return false;
+        }
+
+        int remBits = prefixLength % 8;
+        if (remBits > 0)
+        {
+            byte mask = (byte)(0xFF << (8 - remBits));
+            if ((addrBytes[fullBytes] & mask) != (netBytes[fullBytes] & mask))
+                return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>Форматирует активный (самый длинный префикс, наименьшая метрика) маршрут для каждого системного DNS.</summary>
+    internal static IReadOnlyList<string> FormatSystemDnsRoutes(
+        IReadOnlyList<IPAddress> dnsAddresses,
+        IReadOnlyList<ForwardRouteRow> routes,
+        IReadOnlyDictionary<uint, string> adapterNames)
+    {
+        var lines = new List<string>(dnsAddresses.Count);
+
+        foreach (var ip in dnsAddresses)
+        {
+            if (ip.IsIPv6LinkLocal)
+            {
+                lines.Add($"{ip} → напрямую через адаптер (link-local IPv6, всегда мимо TUN)");
+                continue;
+            }
+
+            var matched = routes
+                .Where(r => MatchesPrefix(ip, r.Destination, r.PrefixLength))
+                .OrderByDescending(r => r.PrefixLength)
+                .ThenBy(r => r.Metric)
+                .ToList();
+
+            if (matched.Count == 0)
+            {
+                lines.Add($"{ip} → маршрут не найден");
+                continue;
+            }
+
+            var best = matched[0];
+            var adapter = adapterNames.TryGetValue(best.InterfaceIndex, out var name) ? name : $"if#{best.InterfaceIndex}";
+            var hop = DescribeHop(best.Family, best.NextHop);
+
+            // Если на том же самом длинном префиксе есть конкурирующий маршрут на другом адаптере — отметим это.
+            var tied = matched
+                .Skip(1)
+                .Where(r => r.PrefixLength == best.PrefixLength && r.InterfaceIndex != best.InterfaceIndex)
+                .Select(r => adapterNames.TryGetValue(r.InterfaceIndex, out var n) ? $"{n} (м.{r.Metric})" : $"if#{r.InterfaceIndex} (м.{r.Metric})")
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(2)
+                .ToList();
+
+            var tieNote = tied.Count > 0 ? $"; также: {string.Join(", ", tied)}" : string.Empty;
+            lines.Add($"{ip} → {adapter} ({best.Destination}/{best.PrefixLength}, {hop}, метрика {best.Metric}{tieNote})");
+        }
+
+        return lines;
+    }
+
+    /// <summary>
+    /// Встроенное шифрование DNS Windows 11 (DoH, DDR, групповая политика) и правила NRPT
+    /// (<c>DnsPolicyConfig</c>, только чтение реестра HKLM — отчёт NZ-31E66E, 23.12).
+    /// Помогает отловить тихий обход <c>netzapret0</c> / fakeip через встроенный DoH Windows или NRPT.
+    /// </summary>
+    internal static IEnumerable<string> WindowsDnsEncryptionAndNrpt()
+    {
+        if (!OperatingSystem.IsWindows())
+            return ["только на Windows"];
+
+        var lines = new List<string>();
+
+        // 1. Глобальные параметры Dnscache (EnableAutoDoh, EnableDdr).
+        try
+        {
+            using var dnsParams = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\Dnscache\Parameters");
+            int? autoDoh = TryReadDword(dnsParams, "EnableAutoDoh");
+            lines.Add($"EnableAutoDoh (Dnscache): {DescribeAutoDohValue(autoDoh)}");
+
+            if (TryReadDword(dnsParams, "EnableDdr") is { } ddr)
+                lines.Add($"EnableDdr (Dnscache): {(ddr != 0 ? $"{ddr} (включён)" : "0 (выключен)")}");
+        }
+        catch (Exception ex)
+        {
+            lines.Add("Dnscache\\Parameters: не прочиталось (" + ex.GetBaseException().GetType().Name + ")");
+        }
+
+        // 2. Групповая политика DoH (если задана).
+        try
+        {
+            using var policyKey = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient");
+            if (TryReadDword(policyKey, "DoHPolicy") is { } dohPolicy)
+                lines.Add($"DoHPolicy (политика Windows): {DescribeDohGroupPolicy(dohPolicy)}");
+        }
+        catch (Exception)
+        {
+        }
+
+        // 3. DoH по адаптерам: DohInterfaceSettings и DohProfileSettings (IPv4 и IPv6).
+        var adaptersByGuid = new Dictionary<string, (string Name, OperationalStatus Status)>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                var guid = NormalizeGuid(nic.Id);
+                if (guid.Length > 0)
+                    adaptersByGuid[guid] = (nic.Name, nic.OperationalStatus);
+            }
+        }
+        catch (NetworkInformationException)
+        {
+        }
+
+        var activeDohEntries = new List<string>();
+        int staleProfileCount = 0;
+
+        try
+        {
+            using var ispKey = Registry.LocalMachine.OpenSubKey(
+                @"SYSTEM\CurrentControlSet\Services\Dnscache\InterfaceSpecificParameters");
+            if (ispKey is not null)
+            {
+                (string SubPath, string Label)[] branches =
+                [
+                    (@"DohInterfaceSettings\Doh", "IPv4"),
+                    (@"DohInterfaceSettings\Doh6", "IPv6"),
+                    (@"DohProfileSettings\Doh", "профиль IPv4"),
+                    (@"DohProfileSettings\Doh6", "профиль IPv6"),
+                ];
+
+                foreach (var guidName in ispKey.GetSubKeyNames())
+                {
+                    var normGuid = NormalizeGuid(guidName);
+                    bool knownAdapter = adaptersByGuid.TryGetValue(normGuid, out var adapterInfo);
+
+                    foreach (var (subPath, label) in branches)
+                    {
+                        using var branchKey = ispKey.OpenSubKey(guidName + @"\" + subPath);
+                        if (branchKey is null)
+                            continue;
+
+                        foreach (var serverIp in branchKey.GetSubKeyNames())
+                        {
+                            using var serverKey = branchKey.OpenSubKey(serverIp);
+                            if (serverKey is null)
+                                continue;
+
+                            ulong flags = TryReadUInt64(serverKey, "DohFlags") ?? 0UL;
+                            var tpl = SanitizeDohTemplate(serverKey.GetValue("DohTemplate") as string ?? string.Empty);
+
+                            if (!knownAdapter)
+                            {
+                                staleProfileCount++;
+                                continue;
+                            }
+
+                            var statusNote = adapterInfo.Status == OperationalStatus.Up ? string.Empty : ", выключен";
+                            var tplNote = tpl.Length > 0 ? $" · {tpl}" : string.Empty;
+                            activeDohEntries.Add(
+                                $"DoH [{adapterInfo.Name}{statusNote}, {label}]: {serverIp} — {DescribeDohFlags(flags)}{tplNote}");
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            lines.Add("DoH на адаптерах: не прочиталось (" + ex.GetBaseException().GetType().Name + ")");
+        }
+
+        if (activeDohEntries.Count == 0)
+        {
+            lines.Add("DoH на адаптерах: не настроен");
+        }
+        else
+        {
+            activeDohEntries.Sort(StringComparer.OrdinalIgnoreCase);
+            lines.AddRange(activeDohEntries.Take(20));
+            if (activeDohEntries.Count > 20)
+                lines.Add($"DoH на адаптерах: и ещё {activeDohEntries.Count - 20}");
+        }
+
+        if (staleProfileCount > 0)
+            lines.Add($"DoH на удалённых/неактивных профилях в реестре: {staleProfileCount}");
+
+        // 4. Правила NRPT (Name Resolution Policy Table) — локальные и из групповой политики.
+        var nrptRules = new List<string>();
+        ReadNrptBranch(@"SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig", "локально", nrptRules);
+        ReadNrptBranch(@"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DnsPolicyConfig", "политика", nrptRules);
+
+        if (nrptRules.Count == 0)
+        {
+            lines.Add("правила NRPT: нет");
+        }
+        else
+        {
+            lines.AddRange(nrptRules.Take(20));
+            if (nrptRules.Count > 20)
+                lines.Add($"правила NRPT: и ещё {nrptRules.Count - 20}");
+        }
+
+        return lines;
+    }
+
+    private static void ReadNrptBranch(string registryPath, string sourceLabel, List<string> into)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        try
+        {
+            using var root = Registry.LocalMachine.OpenSubKey(registryPath);
+            if (root is null)
+                return;
+
+            foreach (var subName in root.GetSubKeyNames())
+            {
+                using var ruleKey = root.OpenSubKey(subName);
+                if (ruleKey is null)
+                    continue;
+
+                var names = ruleKey.GetValue("Name") switch
+                {
+                    string[] arr => arr,
+                    string single => [single],
+                    _ => null,
+                };
+                var genericDns = ruleKey.GetValue("GenericDNSServers") as string;
+                var configOptions = TryReadDword(ruleKey, "ConfigOptions");
+
+                if (names is null && string.IsNullOrWhiteSpace(genericDns) && configOptions is null)
+                    continue;
+
+                into.Add(FormatNrptRule(sourceLabel, names, genericDns, configOptions));
+            }
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    /// <summary>
+    /// Убирает пользовательский путь и параметры запроса из шаблона DoH (могут содержать личный ID
+    /// NextDNS / ControlD / AdGuard), оставляя схему, хост и стандартный путь <c>/dns-query</c>.
+    /// </summary>
+    public static string SanitizeDohTemplate(string template)
+    {
+        if (string.IsNullOrWhiteSpace(template))
+            return string.Empty;
+
+        var trimmed = template.Trim();
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)
+            && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp))
+        {
+            var authority = uri.IsDefaultPort ? uri.IdnHost : $"{uri.IdnHost}:{uri.Port}";
+            bool standardPath = string.IsNullOrEmpty(uri.Query)
+                && string.IsNullOrEmpty(uri.UserInfo)
+                && (string.IsNullOrEmpty(uri.AbsolutePath)
+                    || uri.AbsolutePath == "/"
+                    || uri.AbsolutePath.Equals("/dns-query", StringComparison.OrdinalIgnoreCase));
+
+            return standardPath
+                ? $"{uri.Scheme}://{authority}{uri.AbsolutePath}"
+                : $"{uri.Scheme}://{authority}/…";
+        }
+
+        return StripProxyCredentials(trimmed);
+    }
+
+    internal static string DescribeDohFlags(ulong flags)
+    {
+        bool enableAuto = (flags & 0x1UL) != 0;
+        bool enable = (flags & 0x2UL) != 0;
+        bool fallbackUdp = (flags & 0x4UL) != 0;
+        bool autoUpgrade = (flags & 0x8UL) != 0;
+
+        if (enable)
+            return fallbackUdp ? "вкл (с откатом на UDP)" : "вкл (только DoH)";
+
+        if (enableAuto || autoUpgrade)
+            return fallbackUdp ? "авто (с откатом на UDP)" : "авто";
+
+        return flags == 0 ? "выкл" : $"флаги 0x{flags:X}";
+    }
+
+    internal static string DescribeAutoDohValue(int? value) => value switch
+    {
+        null => "не задан (по умолчанию Windows)",
+        0 => "0 (выключен)",
+        1 => "1 (при наличии / авто)",
+        2 => "2 (включён принудительно)",
+        int v => v.ToString(CultureInfo.InvariantCulture),
+    };
+
+    internal static string DescribeDohGroupPolicy(int? value) => value switch
+    {
+        1 => "1 (отключён политикой)",
+        2 => "2 (разрешён / авто)",
+        3 => "3 (обязательный DoH)",
+        int v => v.ToString(CultureInfo.InvariantCulture),
+        null => string.Empty,
+    };
+
+    internal static string FormatNrptRule(string sourceLabel, string[]? names, string? genericDnsServers, int? configOptions)
+    {
+        var cleanNames = (names ?? [])
+            .Select(n => n?.Trim())
+            .Where(n => !string.IsNullOrEmpty(n))
+            .Cast<string>()
+            .ToList();
+
+        var nsPart = cleanNames.Count == 0
+            ? "(без имени)"
+            : string.Join(", ", cleanNames.Take(4)) + (cleanNames.Count > 4 ? $" и ещё {cleanNames.Count - 4}" : string.Empty);
+
+        var parts = new List<string> { $"NRPT ({sourceLabel}): {nsPart}" };
+
+        if (!string.IsNullOrWhiteSpace(genericDnsServers))
+        {
+            var servers = genericDnsServers
+                .Split([';', ',', ' '], StringSplitOptions.RemoveEmptyEntries)
+                .Take(6);
+            parts.Add("DNS " + string.Join(", ", servers));
+        }
+
+        if (configOptions is { } opt && opt != 0)
+            parts.Add($"опции 0x{opt:X}");
+
+        return string.Join(" · ", parts);
+    }
+
+    private static string NormalizeGuid(string? raw) =>
+        string.IsNullOrWhiteSpace(raw) ? string.Empty : raw.Trim().Trim('{', '}');
+
+    private static int? TryReadDword(RegistryKey? key, string valueName)
+    {
+        if (!OperatingSystem.IsWindows() || key is null)
+            return null;
+
+        return key.GetValue(valueName) switch
+        {
+            int i => i,
+            long l => unchecked((int)l),
+            _ => null,
+        };
+    }
+
+    private static ulong? TryReadUInt64(RegistryKey? key, string valueName)
+    {
+        if (!OperatingSystem.IsWindows() || key is null)
+            return null;
+
+        return key.GetValue(valueName) switch
+        {
+            long l => unchecked((ulong)l),
+            int i => unchecked((uint)i),
+            ulong u => u,
+            uint u => u,
+            _ => null,
+        };
     }
 
     /// <summary>

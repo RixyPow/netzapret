@@ -591,6 +591,64 @@ public sealed class ProblemDetectorTests
         Assert.True(Assert.Single(Doctor.SupervisorServices(withoutForeign)).OfferReport);
     }
 
+    private sealed class FakeDirectWriteFileNotFoundException(string message, string stackTrace)
+        : FileNotFoundException(message)
+    {
+        public override string StackTrace => stackTrace;
+        public override string ToString() => $"{typeof(FileNotFoundException).FullName}: {Message}\n{StackTrace}";
+    }
+
+    private sealed class FakeDirectWriteComException(string message, int hr, string stackTrace)
+        : System.Runtime.InteropServices.COMException(message, hr)
+    {
+        public override string StackTrace => stackTrace;
+        public override string ToString() => $"{typeof(System.Runtime.InteropServices.COMException).FullName} (0x{unchecked((uint)HResult):X8}): {Message}\n{StackTrace}";
+    }
+
+    /// <summary>
+    /// Отчёты NZ-F923C5, NZ-D670AC, NZ-8DDC8B (22–23.12): системный сбой кэша шрифтов DirectWrite
+    /// получает спокойное пояснение (файлы NetZapret на месте, советы по FontCache и шрифту)
+    /// и не поднимает предложение прислать отчёт.
+    /// </summary>
+    [Fact]
+    public void DirectWriteFontError_gets_calm_explanation_and_skips_report_offer()
+    {
+        var fontFileMissing = new FakeDirectWriteFileNotFoundException(
+            "Unable to find the specified file.",
+            "   at MS.Internal.Text.TextInterface.Native.Util.ConvertHresultToException(Int32 hr)\n"
+            + "   at MS.Internal.Text.TextInterface.Font.AddFontFaceToCache()");
+
+        Assert.True(ProblemDetector.IsDirectWriteFontError(fontFileMissing));
+        var pres = ProblemDetector.DescribeGuiException(fontFileMissing, fatal: false, fontFileMissing.Message);
+        Assert.False(pres.OfferReport);
+        Assert.Equal("gui:directwrite-font", pres.DeduplicationKey);
+        Assert.Contains("DirectWrite", pres.DialogText);
+        Assert.Contains("FontCache", pres.DialogText);
+        Assert.Contains("Оформление", pres.DialogText);
+        Assert.Contains("файлы NetZapret на месте", pres.DialogText);
+
+        var comErr = new FakeDirectWriteComException(
+            "0xFFFFFC18",
+            unchecked((int)0x80004005),
+            "   at MS.Internal.Text.TextInterface.Native.Util.ConvertHresultToException(Int32 hr)\n"
+            + "   at MS.Internal.Text.TextInterface.TextAnalyzer.GetGlyphs()");
+        Assert.True(ProblemDetector.IsDirectWriteFontError(comErr));
+        Assert.False(ProblemDetector.DescribeGuiException(comErr, fatal: false, comErr.Message).OfferReport);
+
+        // Вложенное исключение DirectWrite внутри обёртки также распознаётся.
+        var wrapped = new InvalidOperationException("WPF layout failed", fontFileMissing);
+        Assert.True(ProblemDetector.IsDirectWriteFontError(wrapped));
+
+        // Обычный FileNotFoundException вне DirectWrite по-прежнему предлагает отчёт.
+        var normalMissing = new FakeDirectWriteFileNotFoundException(
+            "missing.json",
+            "   at NetZapret.Gui.MainWindow.Load()");
+        Assert.False(ProblemDetector.IsDirectWriteFontError(normalMissing));
+        var normalPres = ProblemDetector.DescribeGuiException(normalMissing, fatal: false, normalMissing.Message);
+        Assert.True(normalPres.OfferReport);
+        Assert.Contains("Произошёл сбой", normalPres.DialogText);
+    }
+
     private static SupervisorState State(params ServiceState[] services) => new()
     {
         SupervisorProcessId = Environment.ProcessId,

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using NetZapret.Core;
 
@@ -18,6 +19,12 @@ public sealed record ProblemNotice(
     string Body,
     string SuggestedDescription,
     bool FromEngineState = false);
+
+/// <summary>Готовый текст окна ошибки интерфейса и признак, нужно ли предлагать отправку отчёта.</summary>
+public sealed record GuiExceptionPresentation(
+    string DialogText,
+    string DeduplicationKey,
+    bool OfferReport);
 
 /// <summary>
 /// Определяет реальные сбои программы, при которых стоит предложить пользователю
@@ -132,6 +139,82 @@ public static class ProblemDetector
             SuggestedDescription: suggested,
             FromEngineState: true);
     }
+
+    /// <summary>
+    /// Распознаёт системный сбой кэша шрифтов Windows / DirectWrite в WPF
+    /// (<c>FileNotFoundException</c> или <c>COMException 0xFFFFFC18</c> из
+    /// <c>MS.Internal.Text.TextInterface</c> — отчёты NZ-F923C5, NZ-D670AC, NZ-8DDC8B, 22–23.12).
+    /// Файлы NetZapret при этом не пропали: проблема в кэше шрифтов самой Windows.
+    /// </summary>
+    public static bool IsDirectWriteFontError(Exception error)
+    {
+        bool hasFontExceptionKind = false;
+        bool hasDirectWriteStack = false;
+
+        for (var e = error; e is not null; e = e.InnerException)
+        {
+            uint hr = unchecked((uint)e.HResult);
+            if (e is FileNotFoundException or COMException or UnauthorizedAccessException or IOException
+                || (hr & 0xFFFFF000u) == 0x88985000u)
+            {
+                hasFontExceptionKind = true;
+            }
+
+            if (ContainsDirectWriteMarker(e.StackTrace))
+                hasDirectWriteStack = true;
+        }
+
+        if (!hasDirectWriteStack && ContainsDirectWriteMarker(error.ToString()))
+            hasDirectWriteStack = true;
+
+        return hasFontExceptionKind && hasDirectWriteStack;
+    }
+
+    /// <summary>
+    /// Готовит текст диалога и решение о предложении отчёта для необработанного исключения окна.
+    /// Для сбоев кэша шрифтов DirectWrite показывает спокойное объяснение с шагами починки
+    /// и не дёргает всплывающее предложение прислать отчёт.
+    /// </summary>
+    public static GuiExceptionPresentation DescribeGuiException(Exception error, bool fatal, string safeMessage)
+    {
+        if (IsDirectWriteFontError(error))
+        {
+            var header = fatal
+                ? "Сбой кэша шрифтов Windows (DirectWrite), окно закроется — файлы NetZapret на месте, это ошибка отрисовки шрифта в самой Windows.\n\n"
+                : "Сбой кэша шрифтов Windows (DirectWrite) — файлы NetZapret на месте, это ошибка отрисовки шрифта в самой Windows.\n\n";
+            var advice =
+                "Что помогает:\n"
+                + "• перезапустите окно NetZapret;\n"
+                + "• выберите другой шрифт в разделе «Оформление»;\n"
+                + "• если повторяется — перезапустите службу «Служба кэша шрифтов Windows» (FontCache) или перезагрузите компьютер.\n\n"
+                + $"Детали: {error.GetType().Name}: {safeMessage}";
+
+            return new GuiExceptionPresentation(header + advice, "gui:directwrite-font", OfferReport: false);
+        }
+
+        var text = fatal
+            ? "Произошёл сбой, и окно закроется.\n\n"
+            : "Произошёл сбой. Окно продолжит работу, но этот раздел мог не досчитать.\n\n";
+
+        text += error.GetType().Name + ": " + safeMessage;
+
+        // Место в коде — в конце и мелочью. Человеку оно ни к чему, а нам
+        // без него остаётся гадать по одному сообщению.
+        if (error.StackTrace is { } stack)
+            text += "\n\n" + string.Join('\n', stack.Split('\n').Take(4)).TrimEnd();
+
+        return new GuiExceptionPresentation(
+            text,
+            error.GetType().Name + ": " + safeMessage,
+            OfferReport: !fatal);
+    }
+
+    private static bool ContainsDirectWriteMarker(string? text) =>
+        !string.IsNullOrEmpty(text)
+        && (text.Contains("MS.Internal.Text.TextInterface.", StringComparison.Ordinal)
+            || text.Contains("MS.Internal.FontCache.", StringComparison.Ordinal)
+            || text.Contains("System.Windows.Media.GlyphTypeface", StringComparison.Ordinal)
+            || text.Contains("MS.Internal.Shaping.", StringComparison.Ordinal));
 
     /// <summary>Необработанное исключение интерфейса, после которого окно продолжило работу.</summary>
     public static ProblemNotice FromUnhandledException(Exception error)

@@ -253,7 +253,7 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
 
     /// <summary>
     /// Проверяет прямой путь к резолверу и возвращает короткую причину отказа
-    /// (<c>TIMEOUT</c>, <c>SYN DROP</c>, <c>TLS DROP</c>, <c>CERT</c>, <c>FW BLOCK</c>, <c>HTTP N</c>).
+    /// (<c>TIMEOUT</c>, <c>SYN DROP</c>, <c>TLS DROP</c>, <c>CERT</c>, <c>FW BLOCK</c>, <c>ADDR ERR</c>, <c>HTTP N</c>).
     /// </summary>
     public async Task<DirectProbeResult> ProbeDetailedAsync(CancellationToken cancellationToken)
     {

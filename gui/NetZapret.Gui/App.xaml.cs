@@ -1101,23 +1101,15 @@ public partial class App : Application
 
         var secrets = SupportReport.CollectKnownSecrets();
         var safeMessage = SupportReport.Redact(error.Message, secrets);
+        var presentation = ProblemDetector.DescribeGuiException(error, fatal, safeMessage);
 
         lock (Told)
         {
-            if (!Told.Add(error.GetType().Name + ": " + safeMessage))
+            if (!Told.Add(presentation.DeduplicationKey))
                 return;
         }
 
-        var text = fatal
-            ? "Произошёл сбой, и окно закроется.\n\n"
-            : "Произошёл сбой. Окно продолжит работу, но этот раздел мог не досчитать.\n\n";
-
-        text += error.GetType().Name + ": " + safeMessage;
-
-        // Место в коде — в конце и мелочью. Человеку оно ни к чему, а нам
-        // без него остаётся гадать по одному сообщению.
-        if (error.StackTrace is { } stack)
-            text += "\n\n" + string.Join('\n', stack.Split('\n').Take(4)).TrimEnd();
+        var text = presentation.DialogText;
 
         try
         {
@@ -1145,7 +1137,7 @@ public partial class App : Application
             MessageBoxButton.OK,
             fatal ? MessageBoxImage.Error : MessageBoxImage.Warning);
 
-        if (!fatal)
+        if (presentation.OfferReport)
             ProblemOffer.Notify(ProblemDetector.FromUnhandledException(error), immediateUserAction: true);
     }
 

@@ -1125,4 +1125,88 @@ public sealed class EngineExitReasonTests
         Assert.Contains("HVCI", x64.Advice);
         Assert.DoesNotContain("ARM64", x64.Title);
     }
+
+    /// <summary>
+    /// Отчёты NZ-8DDC8B и NZ-D670AC (23.12): многострочный стек в <c>gui.log</c> с кадрами
+    /// <c>ConvertHresultToException</c>/<c>ExceptionWrapper</c>/<c>---&gt;</c> считается одной
+    /// записью на сбой, а безвредный шум выгрузки WPF CRT (<c>_app_exit_callback</c>) отбрасывается.
+    /// </summary>
+    [Fact]
+    public void GuiLogScanCountsEntriesNotStackFramesAndSkipsWpfExitNoise()
+    {
+        var now = new DateTimeOffset(2026, 12, 23, 18, 0, 0, TimeSpan.FromHours(3));
+        const string guiLog = """
+            2026-12-23 17:40:00  System.IO.FileNotFoundException: Unable to find the specified file.
+               at MS.Internal.Text.TextInterface.Native.Util.ConvertHresultToException(Int32 hr)
+               at MS.Internal.Text.TextInterface.Font.AddFontFaceToCache()
+               ---> System.IO.FileNotFoundException: Inner
+               at System.Windows.Threading.ExceptionWrapper.InternalRealCall(Delegate callback, Object args, Int32 numArgs)
+               at System.Windows.Threading.ExceptionWrapper.TryCatchWhen(Object source, Delegate callback, Object args, Int32 numArgs, Delegate catchHandler)
+
+            2026-12-23 17:45:00  System.DllNotFoundException: Dll was not found.
+               at __std_type_info_destroy_list(__type_info_node*)
+               at __scrt_uninitialize_type_info()
+               at _app_exit_callback()
+               at <CrtImplementationDetails>.ModuleUninitializer.SingletonDomainUnload(Object source, EventArgs arguments)
+
+            2026-12-23 17:50:00  System.InvalidOperationException: Real crash
+               в NetZapret.Gui.MainWindow.Run()
+               at System.Windows.Threading.ExceptionWrapper.TryCatchWhen(Object source, Delegate callback, Object args, Int32 numArgs, Delegate catchHandler)
+            """;
+
+        var findings = EngineErrors.ScanReport(null, null, [("gui.log", guiLog)], now);
+        var crash = Assert.Single(findings);
+        Assert.Equal("NZ-GUI-CRASH", crash.Code);
+        Assert.Equal(2, crash.Count);
+
+        const string exitNoiseOnly = """
+            2026-12-23 17:45:00  System.DllNotFoundException: Dll was not found.
+               at __std_type_info_destroy_list(__type_info_node*)
+               at _app_exit_callback()
+            """;
+        Assert.Empty(EngineErrors.ScanReport(null, null, [("gui.log", exitNoiseOnly)], now));
+
+        const string realDllMissing = """
+            2026-12-23 17:46:00  System.DllNotFoundException: Unable to load DLL 'PresentationNative_cor3.dll'
+               at NetZapret.Gui.App.OnStartup()
+            """;
+        var realFinding = Assert.Single(EngineErrors.ScanReport(null, null, [("gui.log", realDllMissing)], now));
+        Assert.Equal("NZ-GUI-CRASH", realFinding.Code);
+        Assert.Equal(1, realFinding.Count);
+    }
+
+    /// <summary>
+    /// Отчёт NZ-D670AC (23.12): отказ исходящего соединения с <c>WSAEADDRNOTAVAIL (10049)</c>
+    /// в журнале <c>sing-box</c> классифицируется как <c>NZ-SOCK-ADDR</c>.
+    /// </summary>
+    [Fact]
+    public void OutboundWsaEaddrNotAvailIsClassifiedAsSockAddr()
+    {
+        const string sbLog =
+            "[супервизор] === запуск DNS (PID 11920, 2026-12-23 22:20:00) ===\n"
+            + "ERROR[0012] [3294712406 0ms] router: process DNS packet: dial tcp 77.88.8.8:443: connectex: "
+            + "The requested address is not valid in its context.\n"
+            + "ERROR[0013] [3294712407 0ms] router: process DNS packet: dial tcp 8.8.4.4:443: connectex: "
+            + "Требуемый адрес для своего контекста неверен. (os error 10049)\n";
+
+        var now = new DateTimeOffset(2026, 12, 23, 22, 25, 0, TimeSpan.FromHours(3));
+        var findings = EngineErrors.ScanReport(null, null, [("sing-box.log", sbLog)], now);
+        var finding = Assert.Single(findings);
+        Assert.Equal("NZ-SOCK-ADDR", finding.Code);
+        Assert.Equal(2, finding.Count);
+        Assert.Contains("10049", finding.Title);
+
+        var aux = EngineErrors.DiagnoseAuxService(
+            TgWsProxyService.ServiceName,
+            1,
+            "TCP connect: The requested address is not valid in its context. (os error 10049)");
+        Assert.NotNull(aux);
+        Assert.Equal("NZ-SOCK-ADDR", aux!.Code);
+
+        // Ошибка bind не является исходящим соединением.
+        Assert.Null(EngineErrors.DiagnoseAuxService(
+            TgWsProxyService.ServiceName,
+            1,
+            "cannot bind 127.0.0.1:1443: The requested address is not valid in its context. (os error 10049)"));
+    }
 }

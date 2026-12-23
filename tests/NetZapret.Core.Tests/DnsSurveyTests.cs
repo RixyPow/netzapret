@@ -248,6 +248,26 @@ public sealed class DnsSurveyTests
         using var handler = DnsSurvey.CreateDohHandler("1.1.1.2", nic: null);
         Assert.False(handler.UseProxy);
     }
+
+    /// <summary>
+    /// Отчёт NZ-D670AC (23.12): <c>WSAEADDRNOTAVAIL (10049)</c> при сбитой привязке интерфейса
+    /// или сетевом фильтре антивируса (Dr.Web WFP) не должен маскироваться под сетевой <c>SYN DROP</c>.
+    /// </summary>
+    [Fact]
+    public void Classify_distinguishes_AddressNotAvailable_from_SynDrop_and_FirewallBlocked()
+    {
+        var addrErr = new System.Net.Http.HttpRequestException(
+            "connect failed",
+            new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.AddressNotAvailable));
+        Assert.True(DnsSurvey.IsAddressNotAvailable(addrErr));
+        Assert.Equal(DnsSurvey.AddressNotAvailable, DnsSurvey.Classify(addrErr));
+
+        var fwErr = new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.AccessDenied);
+        Assert.Equal(DnsSurvey.FirewallBlocked, DnsSurvey.Classify(fwErr));
+
+        var synErr = new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionRefused);
+        Assert.Equal("SYN DROP", DnsSurvey.Classify(synErr));
+    }
 }
 
 /// <summary>

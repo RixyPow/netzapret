@@ -1180,6 +1180,77 @@ public sealed class ReportDiagnosticsTests
         Assert.False(string.IsNullOrWhiteSpace(cmdLine));
     }
 
+    /// <summary>
+    /// Отчёт NZ-31E66E (23.12): выбор активного маршрута для системных DNS по самому длинному
+    /// префиксу и наименьшей метрике сразу показывает, попадают ли запросы в <c>netzapret0</c>.
+    /// </summary>
+    [Fact]
+    public void NetworkSnapshot_system_dns_route_matching_prefers_longest_prefix_and_lowest_metric()
+    {
+        Assert.True(NetworkSnapshot.MatchesPrefix(IPAddress.Parse("192.168.1.1"), IPAddress.Parse("192.168.1.0"), 24));
+        Assert.False(NetworkSnapshot.MatchesPrefix(IPAddress.Parse("192.168.2.1"), IPAddress.Parse("192.168.1.0"), 24));
+        Assert.True(NetworkSnapshot.MatchesPrefix(IPAddress.Parse("10.0.15.20"), IPAddress.Parse("10.0.0.0"), 20));
+        Assert.False(NetworkSnapshot.MatchesPrefix(IPAddress.Parse("10.0.16.1"), IPAddress.Parse("10.0.0.0"), 20));
+        Assert.True(NetworkSnapshot.MatchesPrefix(IPAddress.Parse("2001:4860:4860::8888"), IPAddress.Parse("2001:4860:4860::"), 48));
+        Assert.False(NetworkSnapshot.MatchesPrefix(IPAddress.Parse("192.168.1.1"), IPAddress.IPv6Any, 0));
+
+        var adapters = new Dictionary<uint, string>
+        {
+            [5] = "Ethernet",
+            [27] = "netzapret0",
+        };
+        var routes = new List<NetworkSnapshot.ForwardRouteRow>
+        {
+            new(System.Net.Sockets.AddressFamily.InterNetwork, IPAddress.Any, 0, IPAddress.Parse("192.168.1.1"), 5, 25),
+            new(System.Net.Sockets.AddressFamily.InterNetwork, IPAddress.Parse("192.168.1.0"), 24, IPAddress.Any, 5, 256),
+            new(System.Net.Sockets.AddressFamily.InterNetwork, IPAddress.Parse("192.168.1.1"), 32, IPAddress.Any, 27, 0),
+            new(System.Net.Sockets.AddressFamily.InterNetwork, IPAddress.Parse("192.168.50.0"), 24, IPAddress.Any, 5, 256),
+        };
+
+        var lines = NetworkSnapshot.FormatSystemDnsRoutes(
+            [IPAddress.Parse("192.168.1.1"), IPAddress.Parse("192.168.50.1"), IPAddress.Parse("fe80::1")],
+            routes,
+            adapters);
+
+        Assert.Equal(3, lines.Count);
+        Assert.Contains("192.168.1.1 → netzapret0 (192.168.1.1/32, on-link, метрика 0)", lines[0]);
+        Assert.Contains("192.168.50.1 → Ethernet (192.168.50.0/24, on-link, метрика 256)", lines[1]);
+        Assert.Contains("link-local IPv6", lines[2]);
+    }
+
+    /// <summary>
+    /// Отчёт NZ-31E66E (23.12): санитизация DoH-шаблона не раскрывает персональные токены,
+    /// флаги DoH и правила NRPT форматируются читаемо, а чтение веток Windows не падает.
+    /// </summary>
+    [Fact]
+    public void NetworkSnapshot_doh_template_flags_and_nrpt_formatting_work_and_hide_tokens()
+    {
+        Assert.Equal("https://dns.google/dns-query", NetworkSnapshot.SanitizeDohTemplate("https://dns.google/dns-query"));
+        Assert.Equal("https://dns.nextdns.io/…", NetworkSnapshot.SanitizeDohTemplate("https://dns.nextdns.io/abc123/my-laptop"));
+        Assert.Equal("https://dns.example/…", NetworkSnapshot.SanitizeDohTemplate("https://user:secret@dns.example/dns-query?key=1"));
+
+        Assert.Equal("вкл (с откатом на UDP)", NetworkSnapshot.DescribeDohFlags(6));
+        Assert.Equal("вкл (только DoH)", NetworkSnapshot.DescribeDohFlags(2));
+        Assert.Equal("авто (с откатом на UDP)", NetworkSnapshot.DescribeDohFlags(5));
+        Assert.Equal("выкл", NetworkSnapshot.DescribeDohFlags(0));
+
+        Assert.Contains("выключен", NetworkSnapshot.DescribeAutoDohValue(0));
+        Assert.Contains("принудительно", NetworkSnapshot.DescribeAutoDohValue(2));
+        Assert.Contains("обязательный", NetworkSnapshot.DescribeDohGroupPolicy(3));
+
+        var nrpt = NetworkSnapshot.FormatNrptRule("политика", [".", ".corp.local"], "1.1.1.1;8.8.8.8", 0x8);
+        Assert.Contains("NRPT (политика): ., .corp.local", nrpt);
+        Assert.Contains("DNS 1.1.1.1, 8.8.8.8", nrpt);
+        Assert.Contains("опции 0x8", nrpt);
+
+        if (OperatingSystem.IsWindows())
+        {
+            var live = NetworkSnapshot.WindowsDnsEncryptionAndNrpt().ToList();
+            Assert.NotEmpty(live);
+            Assert.Contains(live, l => l.StartsWith("EnableAutoDoh", StringComparison.Ordinal));
+        }
+    }
+
     private static HttpResponseMessage JsonResponse(string json) => new(System.Net.HttpStatusCode.OK)
     {
         Content = new StringContent(json, System.Text.Encoding.UTF8, "application/dns-json"),

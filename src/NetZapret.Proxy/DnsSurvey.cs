@@ -101,7 +101,7 @@ public sealed record DnsSurveyRow
 
     public double? UdpMs { get; init; }
 
-    /// <summary>Почему не прошло: «SYN DROP», «TLS DROP», «TIMEOUT»; пусто — прошло или не мерили.</summary>
+    /// <summary>Почему не прошло: «SYN DROP», «TLS DROP», «CERT», «FW BLOCK», «ADDR ERR», «TIMEOUT»; пусто — прошло или не мерили.</summary>
     public string DohFailure { get; init; } = string.Empty;
 
     public string DotFailure { get; init; } = string.Empty;
@@ -531,6 +531,9 @@ public static class DnsSurvey
     /// <summary>Короткая метка для отказа <c>SocketError.AccessDenied</c> (WSAEACCES / 10013).</summary>
     public const string FirewallBlocked = "FW BLOCK";
 
+    /// <summary>Короткая метка для отказа <c>SocketError.AddressNotAvailable</c> (WSAEADDRNOTAVAIL / 10049).</summary>
+    public const string AddressNotAvailable = "ADDR ERR";
+
     /// <summary>Короткая метка для ошибки проверки X.509-сертификата (подмена TLS / captive portal).</summary>
     public const string CertError = "CERT";
 
@@ -540,6 +543,22 @@ public static class DnsSurvey
         for (var e = ex; e is not null; e = e.InnerException)
         {
             if (e is SocketException se && se.SocketErrorCode == SocketError.AccessDenied)
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Отклонён ли локальный адрес или привязка сокета к интерфейсу (WSAEADDRNOTAVAIL / 10049 —
+    /// например, из-за сетевого фильтра антивируса вроде Dr.Web WFP или устаревшего индекса адаптера;
+    /// отчёт NZ-D670AC, 23.12). Отличается от сетевой блокировки провайдером (<c>SYN DROP</c>).
+    /// </summary>
+    internal static bool IsAddressNotAvailable(Exception ex)
+    {
+        for (var e = ex; e is not null; e = e.InnerException)
+        {
+            if (e is SocketException se && se.SocketErrorCode == SocketError.AddressNotAvailable)
                 return true;
         }
 
@@ -587,7 +606,9 @@ public static class DnsSurvey
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             socket.Dispose();
-            return (null, IsFirewallBlocked(ex) ? FirewallBlocked : "SYN DROP");
+            return (null, IsFirewallBlocked(ex) ? FirewallBlocked
+                : IsAddressNotAvailable(ex) ? AddressNotAvailable
+                : "SYN DROP");
         }
         catch
         {
@@ -847,7 +868,14 @@ public static class DnsSurvey
                 return "TLS DROP";
 
             if (e is SocketException se)
-                return se.SocketErrorCode == SocketError.AccessDenied ? FirewallBlocked : "SYN DROP";
+            {
+                return se.SocketErrorCode switch
+                {
+                    SocketError.AccessDenied => FirewallBlocked,
+                    SocketError.AddressNotAvailable => AddressNotAvailable,
+                    _ => "SYN DROP",
+                };
+            }
         }
 
         return "TIMEOUT";

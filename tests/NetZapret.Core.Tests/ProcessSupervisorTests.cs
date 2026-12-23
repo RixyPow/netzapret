@@ -751,6 +751,72 @@ public sealed class ProcessSupervisorTests : IDisposable
             await Stop(cts, run);
         }
     }
+
+    /// <summary>
+    /// Отчёт NZ-C4E025 (23.12): при кратковременном отказе <c>Process.Start</c> с
+    /// <c>ERROR_ACCESS_DENIED (5)</c> или <c>ERROR_SHARING_VIOLATION (32)</c> (антивирус держит файл)
+    /// служба мягко повторяет запуск без траты перезапуска супервизора; при постоянной ошибке
+    /// вроде <c>ERROR_FILE_NOT_FOUND (2)</c> повтора нет.
+    /// </summary>
+    [Fact]
+    public async Task SupervisedService_retries_transient_win32_start_errors_and_fails_immediately_on_non_transient()
+    {
+        int transientAttempts = 0;
+        var recovering = new FakeService("transient-ok")
+        {
+            StartRetryDelays = [TimeSpan.Zero, TimeSpan.Zero],
+            StartProcessFunc = info =>
+            {
+                transientAttempts++;
+                if (transientAttempts == 1)
+                    throw new System.ComponentModel.Win32Exception(5, "Access is denied");
+                if (transientAttempts == 2)
+                    throw new System.ComponentModel.Win32Exception(32, "Sharing violation");
+                return Process.Start(info);
+            },
+        };
+
+        try
+        {
+            bool started = await recovering.StartAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            Assert.True(started, $"Ожидали успешный запуск после повтора, ошибка: {recovering.LastError}");
+            Assert.Equal(3, transientAttempts);
+            Assert.Null(recovering.LastErrorCode);
+        }
+        finally
+        {
+            await recovering.StopAsync(CancellationToken.None);
+            recovering.Dispose();
+        }
+
+        int exhaustedAttempts = 0;
+        using var exhausted = new FakeService("transient-fail")
+        {
+            StartRetryDelays = [TimeSpan.Zero, TimeSpan.Zero],
+            StartProcessFunc = _ =>
+            {
+                exhaustedAttempts++;
+                throw new System.ComponentModel.Win32Exception(5, "Access is denied");
+            },
+        };
+        Assert.False(await exhausted.StartAsync(TimeSpan.FromSeconds(5), CancellationToken.None));
+        Assert.Equal(3, exhaustedAttempts);
+        Assert.Equal(EngineErrors.StartFailed, exhausted.LastErrorCode);
+
+        int nonTransientAttempts = 0;
+        using var nonTransient = new FakeService("non-transient")
+        {
+            StartRetryDelays = [TimeSpan.Zero, TimeSpan.Zero],
+            StartProcessFunc = _ =>
+            {
+                nonTransientAttempts++;
+                throw new System.ComponentModel.Win32Exception(2, "File not found");
+            },
+        };
+        Assert.False(await nonTransient.StartAsync(TimeSpan.FromSeconds(5), CancellationToken.None));
+        Assert.Equal(1, nonTransientAttempts);
+        Assert.Equal(EngineErrors.StartFailed, nonTransient.LastErrorCode);
+    }
 }
 
 /// <summary>Состояние службы словами — одно для окна, трея и nz status.</summary>

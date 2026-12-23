@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using NetZapret.Core;
@@ -102,6 +103,26 @@ public abstract class SupervisedService : IDisposable
         _log?.Dispose();
         _log = null;
     }
+
+    /// <summary>Паузы перед повторным <see cref="Process.Start"/> при кратковременной блокировке файла (ERROR 5/32/33).</summary>
+    internal IReadOnlyList<TimeSpan> StartRetryDelays { get; init; } = DefaultStartRetryDelays;
+
+    private static readonly TimeSpan[] DefaultStartRetryDelays =
+    [
+        TimeSpan.FromMilliseconds(500),
+        TimeSpan.FromMilliseconds(1500),
+    ];
+
+    /// <summary>Точка подмены запуска дочернего процесса для модульных тестов.</summary>
+    internal Func<ProcessStartInfo, Process?> StartProcessFunc { get; init; } = static info => Process.Start(info);
+
+    /// <summary>
+    /// Временные Win32-коды отказа при старте процесса, когда антивирус/Defender на мгновение
+    /// удерживает исполняемый файл: <c>ERROR_ACCESS_DENIED (5)</c>, <c>ERROR_SHARING_VIOLATION (32)</c>,
+    /// <c>ERROR_LOCK_VIOLATION (33)</c> (отчёт NZ-C4E025, 23.12).
+    /// </summary>
+    internal static bool IsTransientStartError(Win32Exception ex) =>
+        ex.NativeErrorCode is 5 or 32 or 33;
 
     /// <summary>
     /// Уведомляет супервизор сразу после запуска дочернего процесса (до ожидания готовности),
@@ -304,15 +325,29 @@ public abstract class SupervisedService : IDisposable
             Note("подготовка к запуску не удалась: " + ex.GetBaseException().Message);
         }
 
-        try
+        var startInfo = BuildStartInfo();
+        for (int attempt = 0; ; attempt++)
         {
-            Process = Process.Start(BuildStartInfo());
-        }
-        catch (Exception ex)
-        {
-            LastError = ex.GetBaseException().Message;
-            LastErrorCode = EngineErrors.StartFailed;
-            return (false, false);
+            try
+            {
+                Process = StartProcessFunc(startInfo);
+                break;
+            }
+            catch (Win32Exception ex) when (IsTransientStartError(ex)
+                && attempt < StartRetryDelays.Count
+                && !cancellationToken.IsCancellationRequested)
+            {
+                var delay = StartRetryDelays[attempt];
+                Note($"запуск отклонён Windows (Win32 {ex.NativeErrorCode}: {ex.Message}), повтор через {(int)delay.TotalMilliseconds} мс");
+                if (delay > TimeSpan.Zero)
+                    await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                LastError = ex.GetBaseException().Message;
+                LastErrorCode = EngineErrors.StartFailed;
+                return (false, false);
+            }
         }
 
         if (Process is null)
