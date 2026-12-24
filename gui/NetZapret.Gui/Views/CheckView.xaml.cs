@@ -674,7 +674,7 @@ public partial class CheckView : UserControl
     {
         bool running = measured ?? (SupervisorState.Load(SupervisorState.DefaultPath) is { } state && state.IsSupervisorAlive());
 
-        SetupDot.Fill = (Brush)FindResource(running ? "Accent" : "Faint");
+        SetupDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, running ? "Accent" : "Faint");
 
         SetupLine.Text = _setupLine ?? (_measuredBypassDesync && Collected.Count > 0
             ? "Прогон мимо десинка (порты пробы) — видно чистую сеть провайдера"
@@ -2394,7 +2394,7 @@ public partial class CheckView : UserControl
             }.Where(s => s is not null));
 
             View.ShowSetup(true);
-            View.SetupDot.Fill = (Brush)FindResource(key == "Muted" ? "Accent" : key);
+            View.SetupDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, key == "Muted" ? "Accent" : key);
         }
         catch (OperationCanceledException)
         {

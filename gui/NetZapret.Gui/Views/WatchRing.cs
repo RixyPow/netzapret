@@ -44,9 +44,28 @@ public sealed class WatchRing : FrameworkElement
     /// <summary>Доли по порядку и кисть пустого кольца.</summary>
     public void Show(IReadOnlyList<(double Value, Brush Brush)> parts, Brush empty)
     {
+        if (ReferenceEquals(_empty, empty) && SameParts(_parts, parts))
+            return;
+
         _parts = parts;
         _empty = empty;
         InvalidateVisual();
+    }
+
+    private static bool SameParts(
+        IReadOnlyList<(double Value, Brush Brush)> a,
+        IReadOnlyList<(double Value, Brush Brush)> b)
+    {
+        if (a.Count != b.Count)
+            return false;
+
+        for (int i = 0; i < a.Count; i++)
+        {
+            if (a[i].Value != b[i].Value || !ReferenceEquals(a[i].Brush, b[i].Brush))
+                return false;
+        }
+
+        return true;
     }
 
     protected override void OnRender(DrawingContext drawingContext)

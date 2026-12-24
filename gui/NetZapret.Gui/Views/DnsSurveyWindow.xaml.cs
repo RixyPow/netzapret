@@ -65,7 +65,12 @@ public partial class DnsSurveyWindow : Window
         InitializeComponent();
 
         StatusText.Text = "Нажмите «Проверить», чтобы замерить резолверы мимо туннеля.";
-        Themes.Changed += OnThemeChanged;
+
+        Loaded += (_, _) =>
+        {
+            Themes.Changed -= OnThemeChanged;
+            Themes.Changed += OnThemeChanged;
+        };
 
         Closed += (_, _) =>
         {

@@ -76,7 +76,7 @@ public sealed class MasonryPanel : Panel
     {
         int columns = Columns(available.Width);
         double width = ColumnSize(available.Width, columns);
-        var heights = new double[columns];
+        Span<double> heights = columns <= 8 ? stackalloc double[columns] : new double[columns];
 
         _places.Clear();
         _measuredWidth = available.Width;
@@ -96,7 +96,12 @@ public sealed class MasonryPanel : Panel
             heights[column] += child.DesiredSize.Height + Gap;
         }
 
-        double height = heights.Max();
+        double height = 0;
+        for (int i = 0; i < heights.Length; i++)
+        {
+            if (heights[i] > height)
+                height = heights[i];
+        }
 
         return new Size(
             double.IsInfinity(available.Width) ? width * columns + Gap * (columns - 1) : available.Width,
@@ -118,7 +123,7 @@ public sealed class MasonryPanel : Panel
         return final;
     }
 
-    private static int Shortest(double[] heights)
+    private static int Shortest(ReadOnlySpan<double> heights)
     {
         int best = 0;
 

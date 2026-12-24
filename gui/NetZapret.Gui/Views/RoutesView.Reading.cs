@@ -141,6 +141,17 @@ public partial class RoutesView
     /// <param name="host">Место раздела в окне.</param>
     public static RoutesView Shared(System.Windows.Controls.ContentControl host)
     {
+        // В тестах и при повторном создании окна на другом диспетчере статический
+        // экземпляр от чужого/завершённого Dispatcher нельзя прицеплять к новому host.
+        if (_shared is not null
+            && (_shared.Dispatcher != host.Dispatcher
+                || _shared.Dispatcher.HasShutdownStarted
+                || _shared.Dispatcher.HasShutdownFinished))
+        {
+            Themes.Changed -= _shared.OnThemeChanged;
+            _shared = null;
+        }
+
         _shared ??= new RoutesView();
 
         // Окно пересоздано (раздел остался в прежнем) — отцепить, иначе WPF

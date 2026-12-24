@@ -313,8 +313,8 @@ public partial class ThemeEditorWindow : Window
             if (Path.GetExtension(path).Equals(".mp4", StringComparison.OrdinalIgnoreCase))
                 return VideoPoster.Load(path, size: 480);
 
-            // Декодируем из MemoryStream, чтобы не удерживать файловый дескриптор
-            // картинки во время редактирования/удаления темы.
+            // Декодируем из MemoryStream и копируем в WriteableBitmap: не удерживаем
+            // ни файловый дескриптор, ни буфер сжатых байтов в StreamSourceProperty.
             var bytes = File.ReadAllBytes(path);
             using var stream = new MemoryStream(bytes, writable: false);
             var image = new BitmapImage();
@@ -323,8 +323,10 @@ public partial class ThemeEditorWindow : Window
             image.DecodePixelWidth = 640;
             image.CacheOption = BitmapCacheOption.OnLoad;
             image.EndInit();
-            image.Freeze();
-            return image;
+
+            var copy = new WriteableBitmap(image);
+            copy.Freeze();
+            return copy;
         }
         catch (Exception)
         {

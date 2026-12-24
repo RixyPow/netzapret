@@ -1,4 +1,5 @@
 using System.IO;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
 namespace NetZapret.Gui;
@@ -29,6 +30,9 @@ public static class FlagImages
     /// <summary>Загруженное запоминается: строк с одной страной бывает много.</summary>
     private static readonly Dictionary<string, BitmapSource?> Loaded = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Замороженные кисти флагов — общие для StatusView и VpnView, без пересоздания на каждый заход.</summary>
+    private static readonly Dictionary<string, ImageBrush?> Brushes = new(StringComparer.OrdinalIgnoreCase);
+
     private static string Folder => Path.Combine(AppContext.BaseDirectory, "Assets", "flags");
 
     /// <summary>
@@ -57,6 +61,36 @@ public static class FlagImages
 
             Loaded[code] = image;
             return image;
+        }
+    }
+
+    /// <summary>Замороженная <see cref="ImageBrush"/> флага по коду страны; <c>null</c> — картинки нет.</summary>
+    public static ImageBrush? BrushFor(string code)
+    {
+        if (code.Length != 2)
+            return null;
+
+        lock (Brushes)
+        {
+            if (Brushes.TryGetValue(code, out var cached))
+                return cached;
+        }
+
+        var flag = For(code);
+        ImageBrush? brush = null;
+        if (flag is not null)
+        {
+            brush = new ImageBrush(flag) { Stretch = Stretch.UniformToFill };
+            brush.Freeze();
+        }
+
+        lock (Brushes)
+        {
+            if (Brushes.TryGetValue(code, out var existing))
+                return existing;
+
+            Brushes[code] = brush;
+            return brush;
         }
     }
 

@@ -393,6 +393,11 @@ public sealed record ServiceRow(string Name, IReadOnlyList<PartRow> Parts) : INo
     private static readonly PropertyChangedEventArgs IconShownChangedArgs = new(nameof(IconShown));
     private static readonly PropertyChangedEventArgs LetterShownChangedArgs = new(nameof(LetterShown));
     private static readonly PropertyChangedEventArgs AutoFillChangedArgs = new(nameof(AutoFill));
+    private static readonly PropertyChangedEventArgs OpenChangedArgs = new(nameof(Open));
+    private static readonly PropertyChangedEventArgs PartsShownChangedArgs = new(nameof(PartsShown));
+    private static readonly PropertyChangedEventArgs EmptyShownChangedArgs = new(nameof(EmptyShown));
+    private static readonly PropertyChangedEventArgs AddShownChangedArgs = new(nameof(AddShown));
+    private static readonly PropertyChangedEventArgs ChevronAngleChangedArgs = new(nameof(ChevronAngle));
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -423,7 +428,16 @@ public sealed record ServiceRow(string Name, IReadOnlyList<PartRow> Parts) : INo
                 return;
 
             _open = value;
-            Refresh();
+            var handler = PropertyChanged;
+            if (handler is null)
+                return;
+
+            // Обновляем только свойства, зависящие от раскрытия папки — без пересчёта Summary и Color.
+            handler(this, OpenChangedArgs);
+            handler(this, PartsShownChangedArgs);
+            handler(this, EmptyShownChangedArgs);
+            handler(this, AddShownChangedArgs);
+            handler(this, ChevronAngleChangedArgs);
         }
     }
 
@@ -691,7 +705,10 @@ public partial class RoutesView : UserControl, IConfigRefreshable
         _searchDebounce.Tick += (_, _) =>
         {
             _searchDebounce.Stop();
-            Filter();
+            if (!IsLoaded)
+                return;
+
+            Filter(refreshList: false);
         };
 
         // По показу, а не по Loaded: с 21.10 уход из раздела его прячет, а не
@@ -701,14 +718,22 @@ public partial class RoutesView : UserControl, IConfigRefreshable
         {
             Themes.Changed -= OnThemeChanged;
             Themes.Changed += OnThemeChanged;
+            ApplyPendingSearch();
         };
 
-        Unloaded += (_, _) => Themes.Changed -= OnThemeChanged;
+        Unloaded += (_, _) =>
+        {
+            Themes.Changed -= OnThemeChanged;
+
+            // Таймер останавливаем, но SearchPending остаётся: отбор применится при возврате.
+            _searchDebounce.Stop();
+        };
 
         IsVisibleChanged += (_, e) =>
         {
             if (e.NewValue is true)
             {
+                ApplyPendingSearch();
                 Reload();
             }
             else
@@ -2077,9 +2102,24 @@ public partial class RoutesView : UserControl, IConfigRefreshable
     {
         _searchDebounce.Stop();
         if (string.IsNullOrEmpty(Search.Text))
-            Filter();
+        {
+            Filter(refreshList: false);
+        }
         else
+        {
+            SearchPending = true;
             _searchDebounce.Start();
+        }
+    }
+
+    /// <summary>В поиске есть текст, ещё не применённый к карточкам (раздел спрятали раньше дебаунса).</summary>
+    internal bool SearchPending { get; private set; }
+
+    /// <summary>Применить отложенный отбор при возврате раздела на экран.</summary>
+    private void ApplyPendingSearch()
+    {
+        if (SearchPending)
+            Filter(refreshList: false);
     }
 
     /// <summary>Отбор по маршруту: <c>null</c> — все, иначе <see cref="PartRow.Applied"/> (0 — напрямую, 1 — десинк, 2 — VPN).</summary>
@@ -2111,7 +2151,7 @@ public partial class RoutesView : UserControl, IConfigRefreshable
             Status.Text = string.Empty;
 
         _reveal = null;
-        Filter();
+        Filter(refreshList: false);
     }
 
     /// <summary>
@@ -2188,7 +2228,7 @@ public partial class RoutesView : UserControl, IConfigRefreshable
 
                 _reveal = (service.Name, part.Key, host);
                 Search.Text = string.Empty;
-                Filter();
+                Filter(refreshList: false);
                 return;
             }
         }
@@ -2207,14 +2247,37 @@ public partial class RoutesView : UserControl, IConfigRefreshable
     /// <summary>Числа на кнопках отбора — частей на каждом маршруте, по всему списку, без поиска.</summary>
     private void ShowRouteCounts()
     {
-        var parts = _all.SelectMany(s => s.Parts).ToList();
+        int all = 0, vpn = 0, desync = 0, direct = 0, programs = 0;
 
-        CountAll.Text = parts.Count.ToString();
-        CountVpn.Text = parts.Count(p => p.Applied == 2).ToString();
-        CountDesync.Text = parts.Count(p => p.Applied == 1).ToString();
-        CountDirect.Text = parts.Count(p => p.Applied == 0).ToString();
-        CountPrograms.Text = _all.Sum(s => s.Parts.Count(p => IsProgramPart(s, p))).ToString();
+        for (int i = 0; i < _all.Count; i++)
+        {
+            var service = _all[i];
+            var parts = service.Parts;
+            all += parts.Count;
+
+            for (int j = 0; j < parts.Count; j++)
+            {
+                var part = parts[j];
+                switch (part.Applied)
+                {
+                    case 2: vpn++; break;
+                    case 1: desync++; break;
+                    case 0: direct++; break;
+                }
+
+                if (IsProgramPart(service, part))
+                    programs++;
+            }
+        }
+
+        CountAll.Text = all.ToString();
+        CountVpn.Text = vpn.ToString();
+        CountDesync.Text = desync.ToString();
+        CountDirect.Text = direct.ToString();
+        CountPrograms.Text = programs.ToString();
     }
+
+    private bool? _searchToolsBelow;
 
     /// <summary>Узко — отбор под полем поиска, широко — рядом с ним.</summary>
     private void OnSearchRowSize(object sender, SizeChangedEventArgs e)
@@ -2222,6 +2285,10 @@ public partial class RoutesView : UserControl, IConfigRefreshable
         // Кнопки «Добавить» и «Добавить папку» ушли из строки поиска — теперь
         // порог переноса меньше и полю хватает ширины на большинстве окон.
         bool below = e.NewSize.Width < 920;
+        if (_searchToolsBelow == below)
+            return;
+
+        _searchToolsBelow = below;
 
         Grid.SetRow(SearchTools, below ? 1 : 0);
         Grid.SetColumn(SearchTools, below ? 0 : 1);
@@ -2240,16 +2307,20 @@ public partial class RoutesView : UserControl, IConfigRefreshable
     };
 
     /// <summary>Показывает то, что подходит под поиск и под отбор по маршруту.</summary>
-    private void Filter()
+    private void Filter(bool refreshList = true)
     {
+        SearchPending = false;
         var needle = Search.Text.Trim();
         var query = DomainInput.SearchNeedle(needle);
 
-        ShowRouteCounts();
+        if (refreshList || (_cards.Count == 0 && _all.Count > 0))
+        {
+            ShowRouteCounts();
 
-        // Карточки всегда одни и те же — поиск и отбор только сужают их
-        // (ServiceRow.Narrow): подмена копиями пересоздавала весь список.
-        Show(InChosenOrder(_all));
+            // Карточки всегда одни и те же — поиск и отбор только сужают их
+            // (ServiceRow.Narrow): подмена копиями пересоздавала весь список.
+            Show(InChosenOrder(_all));
+        }
 
         // Показ одной части — пока его не сменили поиском или отбором.
         if (_reveal is { } reveal && needle.Length == 0)
@@ -2407,7 +2478,7 @@ public partial class RoutesView : UserControl, IConfigRefreshable
             if (_searchDebounce.IsEnabled)
             {
                 _searchDebounce.Stop();
-                Filter();
+                Filter(refreshList: false);
             }
 
             if (AddOffer.Visibility == Visibility.Visible)

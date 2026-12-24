@@ -33,6 +33,8 @@ public partial class MainWindow : Window
     /// открыто. Ставится .ico со всеми размерами (Emblem.Ico): из одной картинки
     /// WPF уменьшал бы сам, и на 16–20 точках кривая расплывалась.
     /// </remarks>
+    private (System.Windows.Media.Color Top, System.Windows.Media.Color Band, System.Windows.Media.Color Bottom)? _lastIconColors;
+
     private void ShowIcon()
     {
         if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
@@ -46,8 +48,11 @@ public partial class MainWindow : Window
 
         try
         {
-            var (top, band, bottom) = Emblem.Current();
-            using var ico = new MemoryStream(Emblem.TrayIco(top, band, bottom));
+            var colors = Emblem.Current();
+            if (_lastIconColors == colors && Icon is not null)
+                return;
+
+            using var ico = new MemoryStream(Emblem.TrayIco(colors.Top, colors.Band, colors.Bottom));
             var decoder = new System.Windows.Media.Imaging.IconBitmapDecoder(
                 ico, System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
 
@@ -56,6 +61,7 @@ public partial class MainWindow : Window
                 frame.Freeze();
 
             Icon = frame;
+            _lastIconColors = colors;
         }
         catch (Exception)
         {

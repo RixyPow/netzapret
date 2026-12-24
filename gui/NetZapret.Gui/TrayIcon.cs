@@ -105,6 +105,7 @@ internal sealed class TrayIcon : IDisposable
     private readonly DispatcherTimer _refresh = new() { Interval = IdleInterval };
     private ShellWatcher? _shell;
     private bool _ownsIcon;
+    private (System.Windows.Media.Color Top, System.Windows.Media.Color Band, System.Windows.Media.Color Bottom)? _lastIconColors;
 
     /// <summary>Сколько раз ещё перевыставить значок после запуска.</summary>
     /// <remarks>
@@ -138,8 +139,9 @@ internal sealed class TrayIcon : IDisposable
         // меню WinForms не видит словаря ресурсов, и цвета ему приходилось
         // зашивать второй раз — первой тёмной палитрой, так что при любой
         // другой теме меню оставалось чужим (владелец 24.09).
-        var (initialIcon, ownsIcon) = InitialIcon();
+        var (initialIcon, ownsIcon, initialColors) = InitialIcon();
         _ownsIcon = ownsIcon;
+        _lastIconColors = initialColors;
 
         _icon = new NotifyIcon
         {
@@ -282,12 +284,12 @@ internal sealed class TrayIcon : IDisposable
     /// Из .ico со всеми размерами (<see cref="Emblem.Ico"/>) берётся размер
     /// трея этой системы — 20 при масштабе 125 %, — а не уменьшенный большой.
     /// </remarks>
-    private static Icon? ThemedIcon()
+    private static Icon? ThemedIcon(
+        (System.Windows.Media.Color Top, System.Windows.Media.Color Band, System.Windows.Media.Color Bottom) colors)
     {
         try
         {
-            var (top, band, bottom) = Emblem.Current();
-            using var ico = new MemoryStream(Emblem.TrayIco(top, band, bottom));
+            using var ico = new MemoryStream(Emblem.TrayIco(colors.Top, colors.Band, colors.Bottom));
             return new Icon(ico, SystemInformation.SmallIconSize);
         }
         catch (Exception)
@@ -296,12 +298,17 @@ internal sealed class TrayIcon : IDisposable
         }
     }
 
-    private static (Icon Icon, bool Owned) InitialIcon()
+    private static (
+        Icon Icon,
+        bool Owned,
+        (System.Windows.Media.Color Top, System.Windows.Media.Color Band, System.Windows.Media.Color Bottom)? Colors) InitialIcon()
     {
-        if (ThemedIcon() is { } themed)
-            return (themed, true);
+        var colors = Emblem.Current();
+        if (ThemedIcon(colors) is { } themed)
+            return (themed, true, colors);
 
-        return OwnIcon();
+        var (own, owned) = OwnIcon();
+        return (own, owned, null);
     }
 
     private void OnThemeChanged()
@@ -322,13 +329,18 @@ internal sealed class TrayIcon : IDisposable
             }
         }
 
-        if (ThemedIcon() is not { } next)
+        var colors = Emblem.Current();
+        if (_lastIconColors == colors)
+            return;
+
+        if (ThemedIcon(colors) is not { } next)
             return;
 
         var was = _icon.Icon;
         bool owned = _ownsIcon;
         _icon.Icon = next;
         _ownsIcon = true;
+        _lastIconColors = colors;
 
         if (owned)
             was?.Dispose();

@@ -56,6 +56,9 @@ public sealed class HomeAction : Grid
         }
     }
 
+    private (FontFamily Family, FontStyle Style, FontWeight Weight, FontStretch Stretch, TextFormattingMode Mode, double Dpi, string Text)? _measuredKey;
+    private double _measuredNeed;
+
     /// <summary>
     /// Заголовок в одну строку ужимается до <see cref="SmallestTitle"/>, а не
     /// обрезается.
@@ -80,14 +83,28 @@ public sealed class HomeAction : Grid
             return;
         }
 
-        // В том же режиме, что рисует окно, и с запасом в пару точек: 20.10
-        // расчёт давал 147,8 из 148 — «влезает», а на экране было многоточие.
-        var typeface = new Typeface(_title.FontFamily, _title.FontStyle, _title.FontWeight, _title.FontStretch);
-        var text = new FormattedText(Title, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, typeface,
-            TitleSize, Brushes.Black, null, TextOptions.GetTextFormattingMode(_title),
-            VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        var mode = TextOptions.GetTextFormattingMode(_title);
+        double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        var key = (_title.FontFamily, _title.FontStyle, _title.FontWeight, _title.FontStretch, mode, dpi, Title);
 
-        double need = text.WidthIncludingTrailingWhitespace + 2;
+        double need;
+        if (_measuredKey == key)
+        {
+            need = _measuredNeed;
+        }
+        else
+        {
+            // В том же режиме, что рисует окно, и с запасом в пару точек: 20.10
+            // расчёт давал 147,8 из 148 — «влезает», а на экране было многоточие.
+            var typeface = new Typeface(key.FontFamily, key.FontStyle, key.FontWeight, key.FontStretch);
+            var text = new FormattedText(Title, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, typeface,
+                TitleSize, Brushes.Black, null, mode, dpi);
+
+            need = text.WidthIncludingTrailingWhitespace + 2;
+            _measuredKey = key;
+            _measuredNeed = need;
+        }
+
         double size = need <= room ? TitleSize : Math.Max(SmallestTitle, Math.Floor(TitleSize * room / need * 2) / 2);
 
         if (_title.FontSize != size)

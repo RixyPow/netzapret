@@ -51,27 +51,36 @@ internal static class Chevrons
         arrow.RenderTransformOrigin = new System.Windows.Point(0.5, 0.5);
         double target = Angle(open);
 
+        double from;
         if (arrow.RenderTransform is not RotateTransform { IsFrozen: false } turn)
         {
+            // Стиль Chevron ставит замороженный RotateTransform(0): на первом щелчке
+            // переносим стартовый угол в незамороженный экземпляр и анимируем сразу,
+            // а не со второго клика.
+            from = arrow.RenderTransform is RotateTransform prev ? prev.Angle : target;
             turn = new RotateTransform(target);
             arrow.RenderTransform = turn;
-            return;
-        }
 
-        if (!arrow.IsLoaded || !Motion.Enabled)
+            if (!arrow.IsLoaded || !Motion.Enabled || Math.Abs(from - target) < 0.1)
+                return;
+        }
+        else
         {
-            turn.BeginAnimation(RotateTransform.AngleProperty, null);
+            if (!arrow.IsLoaded || !Motion.Enabled)
+            {
+                turn.BeginAnimation(RotateTransform.AngleProperty, null);
+                turn.Angle = target;
+                return;
+            }
+
+            from = turn.Angle;
             turn.Angle = target;
-            return;
-        }
 
-        double from = turn.Angle;
-        turn.Angle = target;
-
-        if (Math.Abs(from - target) < 0.1)
-        {
-            turn.BeginAnimation(RotateTransform.AngleProperty, null);
-            return;
+            if (Math.Abs(from - target) < 0.1)
+            {
+                turn.BeginAnimation(RotateTransform.AngleProperty, null);
+                return;
+            }
         }
 
         var anim = new DoubleAnimation(from, target, TurnDuration)

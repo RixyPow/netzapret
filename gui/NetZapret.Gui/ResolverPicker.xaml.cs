@@ -120,6 +120,9 @@ public partial class ResolverPicker : UserControl
 
     private void OnPopupClosed(object? sender, EventArgs e)
     {
+        Motion.Cancel(PickerPopupShell);
+        PickerSlide.BeginAnimation(TranslateTransform.YProperty, null);
+        PickerSlide.Y = 0;
         PickerButton.IsChecked = false;
         if (!string.IsNullOrEmpty(PickerSearch.Text))
             PickerSearch.Text = string.Empty;
@@ -156,9 +159,13 @@ public partial class ResolverPicker : UserControl
     {
         PickerList.Items.Clear();
 
+        var tokens = string.IsNullOrWhiteSpace(query)
+            ? null
+            : query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
         foreach (var item in _items)
         {
-            if (!MatchesQuery(item, query))
+            if (tokens is not null && !MatchesTokens(item, tokens))
                 continue;
 
             bool selected = string.Equals(item.Tag, _selectedTag, StringComparison.OrdinalIgnoreCase);
@@ -168,12 +175,8 @@ public partial class ResolverPicker : UserControl
         PickerEmpty.Visibility = PickerList.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private static bool MatchesQuery(ResolverPickerItem item, string? query)
+    private static bool MatchesTokens(ResolverPickerItem item, string[] tokens)
     {
-        if (string.IsNullOrWhiteSpace(query))
-            return true;
-
-        var tokens = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         foreach (var token in tokens)
         {
             if (!item.Label.Contains(token, StringComparison.OrdinalIgnoreCase)

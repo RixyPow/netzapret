@@ -60,6 +60,7 @@ public partial class MainWindow
 
         PaletteInput.Text = string.Empty;
         ShowPalette(string.Empty);
+        PaletteLayer.IsHitTestVisible = true;
         PaletteLayer.Visibility = Visibility.Visible;
         Motion.PopupOpen(PaletteBox, PaletteSlide, fromY: -8, ms: 160);
 
@@ -78,8 +79,13 @@ public partial class MainWindow
         if (PaletteLayer.Visibility != Visibility.Visible)
         {
             _paletteClosing = false;
+            PaletteLayer.IsHitTestVisible = false;
             return;
         }
+
+        // Отключаем попадание кликов на время затухания, чтобы быстрый повторный
+        // щелчок или Enter не запускал выбранный пункт дважды.
+        PaletteLayer.IsHitTestVisible = false;
 
         if (!Motion.Enabled || !IsLoaded)
         {
@@ -249,6 +255,9 @@ public partial class MainWindow
     /// <summary>Стрелки ходят по списку, не уводя ввод из строки; Enter — выбранное.</summary>
     private void OnPaletteKey(object sender, KeyEventArgs e)
     {
+        if (_paletteClosing)
+            return;
+
         int count = PaletteList.Items.Count;
 
         switch (e.Key)
@@ -281,6 +290,9 @@ public partial class MainWindow
 
     private void OnPaletteClick(object sender, MouseButtonEventArgs e)
     {
+        if (_paletteClosing)
+            return;
+
         if (ItemsControl.ContainerFromElement(PaletteList, e.OriginalSource as DependencyObject) is ListBoxItem item)
             Pick(item.DataContext as PaletteRow);
     }
@@ -288,6 +300,9 @@ public partial class MainWindow
     /// <summary>Щелчок мимо карточки закрывает палитру.</summary>
     private void OnPaletteBackdrop(object sender, MouseButtonEventArgs e)
     {
+        if (_paletteClosing)
+            return;
+
         if (e.OriginalSource == PaletteLayer)
             ClosePalette();
     }

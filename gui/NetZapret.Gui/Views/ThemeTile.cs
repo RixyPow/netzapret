@@ -58,7 +58,7 @@ public sealed record ThemeTile
         Brush Of(string slot, string fallback) =>
             theme is null ? app(fallback) : Frozen(new SolidColorBrush(ToColor(theme[slot])));
 
-        Brush image = Frozen(new SolidColorBrush(Colors.Transparent));
+        Brush image = Brushes.Transparent;
         double dim = 1.0;
 
         if (theme?.Background is { } background && Key(background) is { } key
@@ -181,6 +181,8 @@ public sealed record ThemeTile
 
             // Читаем байтами, а не через UriSource: мимо COM-проверки зоны безопасности
             // Windows и без удержания файлового дескриптора на картинке темы.
+            // Копируем в WriteableBitmap, чтобы постоянный кэш Pictures не держал в памяти
+            // исходный MemoryStream с многомегабайтным файлом обоев.
             var bytes = File.ReadAllBytes(background.Image);
             using var stream = new MemoryStream(bytes, writable: false);
             var picture = new BitmapImage();
@@ -189,8 +191,10 @@ public sealed record ThemeTile
             picture.DecodePixelWidth = 240;
             picture.CacheOption = BitmapCacheOption.OnLoad;
             picture.EndInit();
-            picture.Freeze();
-            return picture;
+
+            var copy = new WriteableBitmap(picture);
+            copy.Freeze();
+            return copy;
         }
         catch (Exception)
         {

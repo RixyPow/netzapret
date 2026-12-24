@@ -162,7 +162,7 @@ public static class Themes
         }
 
         _backdropLoading = true;
-        BitmapImage? preloaded = null;
+        BitmapSource? preloaded = null;
         Exception? preloadError = null;
 
         try
@@ -194,7 +194,7 @@ public static class Themes
         }
     }
 
-    private static (BitmapImage? Image, Exception? Error) TryPreloadBitmap(string path, int decodeWidth)
+    private static (BitmapSource? Image, Exception? Error) TryPreloadBitmap(string path, int decodeWidth)
     {
         try
         {
@@ -208,7 +208,7 @@ public static class Themes
 
     private static void CompletePendingBackdrop(
         (string WantedId, Theme Theme, Appearance Look, int Generation) pending,
-        BitmapImage? preloaded,
+        BitmapSource? preloaded,
         Exception? preloadError)
     {
         if (App.Exiting || pending.Generation != _applyGeneration)
@@ -532,8 +532,8 @@ public static class Themes
                     // описанием; слою фона и колонке арта его ставит BackdropVideo,
                     // когда тема легла (Take).
                     dictionary[BackdropVideo.Key] = BackdropVideo.Create(background.Image, background.Fit, content);
-                    dictionary["BackdropImage"] = Frozen(new SolidColorBrush(Colors.Transparent));
-                    dictionary["SideArt"] = Frozen(new SolidColorBrush(Colors.Transparent));
+                    dictionary["BackdropImage"] = Brushes.Transparent;
+                    dictionary["SideArt"] = Brushes.Transparent;
                 }
 
                 dictionary["BackdropDim"] = dim;
@@ -548,7 +548,7 @@ public static class Themes
 
                 // Разделы прозрачные: под ними тот же фон, что под всем окном
                 // (владелец, 23.09: «давай попробуем и под боковым меню»).
-                dictionary["Chrome"] = Frozen(new SolidColorBrush(Colors.Transparent));
+                dictionary["Chrome"] = Brushes.Transparent;
 
                 var surface = theme[ThemeSlots.Surface];
 
@@ -595,8 +595,8 @@ public static class Themes
         }
         else
         {
-            dictionary["BackdropImage"] = Frozen(new SolidColorBrush(Colors.Transparent));
-            dictionary["SideArt"] = Frozen(new SolidColorBrush(Colors.Transparent));
+            dictionary["BackdropImage"] = Brushes.Transparent;
+            dictionary["SideArt"] = Brushes.Transparent;
             dictionary["BackdropDim"] = 1.0;
             dictionary["Chrome"] = backdrop;
             dictionary["RailFill"] = backdrop;
@@ -780,7 +780,7 @@ public static class Themes
         return new FontFamily(folder, string.Join(", ", local.Append(names).Append("Segoe UI")));
     }
 
-    internal static BitmapImage Load(string path, int decodeWidth)
+    internal static BitmapSource Load(string path, int decodeWidth)
     {
         // Читаем байты файла один раз (мимо COM-проверки зоны безопасности WPF
         // и повторного открытия файла) и считываем ширину из того же потока.
@@ -813,9 +813,13 @@ public static class Themes
 
         image.CacheOption = BitmapCacheOption.OnLoad;
         image.EndInit();
-        image.Freeze();
 
-        return image;
+        // Копируем уже масштабированные пиксели в замороженный WriteableBitmap:
+        // иначе BitmapImage удерживает MemoryStream со сжатым файлом в StreamSourceProperty
+        // всё время жизни темы.
+        var copy = new WriteableBitmap(image);
+        copy.Freeze();
+        return copy;
     }
 
     internal static TileBrush Stretch(TileBrush brush, BackgroundFit fit, Size size)

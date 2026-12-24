@@ -425,7 +425,7 @@ public partial class RecipeWindow : Window
     {
         Status.Text = text;
         StatusMark.Text = mark;
-        StatusMark.Foreground = (Brush)FindResource(colour);
+        StatusMark.SetResourceReference(TextBlock.ForegroundProperty, colour);
         StatusCard.Visibility = Visibility.Visible;
     }
 

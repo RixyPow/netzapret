@@ -563,7 +563,6 @@ public partial class VpnView : UserControl, IConfigRefreshable
     private string? _localProxyDotKey;
     private string? _killSwitchDotKey;
     private string? _shownFlagKey;
-    private readonly Dictionary<string, ImageBrush> _flagBrushes = new(StringComparer.OrdinalIgnoreCase);
 
     private bool _asking;
 
@@ -932,17 +931,8 @@ public partial class VpnView : UserControl, IConfigRefreshable
         _shownFlagKey = country;
         CurrentCloud.Visibility = Visibility.Collapsed;
 
-        var flag = country.Length == 2 ? FlagImages.For(country) : null;
-
-        if (flag is not null)
+        if (FlagImages.BrushFor(country) is { } brush)
         {
-            if (!_flagBrushes.TryGetValue(country, out var brush))
-            {
-                brush = new ImageBrush(flag) { Stretch = Stretch.UniformToFill };
-                brush.Freeze();
-                _flagBrushes[country] = brush;
-            }
-
             CurrentFlag.Background = brush;
             CurrentCountry.Text = string.Empty;
             CurrentGlobe.Visibility = Visibility.Collapsed;
@@ -1975,6 +1965,9 @@ public partial class VpnView : UserControl, IConfigRefreshable
     /// </remarks>
     private void ReshowSoon()
     {
+        if (!IsLoaded)
+            return;
+
         var now = DateTime.UtcNow;
 
         if (now >= _reshowAllowedAt)
@@ -1996,6 +1989,9 @@ public partial class VpnView : UserControl, IConfigRefreshable
     private void OnReshowTimer(object? sender, EventArgs e)
     {
         _reshowTimer?.Stop();
+        if (!IsLoaded)
+            return;
+
         ReshowTimed();
     }
 

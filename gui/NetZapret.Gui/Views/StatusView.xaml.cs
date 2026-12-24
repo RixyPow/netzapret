@@ -1128,7 +1128,6 @@ public partial class StatusView : UserControl, IConfigRefreshable
 
     private bool? _buttonsRunning;
     private string? _shownFlagCountry;
-    private readonly Dictionary<string, ImageBrush> _flagBrushes = new(StringComparer.OrdinalIgnoreCase);
     private string? _dotKey;
 
     /// <summary>
@@ -1228,15 +1227,7 @@ public partial class StatusView : UserControl, IConfigRefreshable
         if (country != _shownFlagCountry)
         {
             _shownFlagCountry = country;
-            var flag = country.Length == 2 ? FlagImages.For(country) : null;
-            ImageBrush? brush = null;
-
-            if (flag is not null && !_flagBrushes.TryGetValue(country, out brush))
-            {
-                brush = new ImageBrush(flag) { Stretch = Stretch.UniformToFill };
-                brush.Freeze();
-                _flagBrushes[country] = brush;
-            }
+            var brush = country.Length == 2 ? FlagImages.BrushFor(country) : null;
 
             ServerFlag.Background = brush;
             ServerFlag.Visibility = brush is null ? Visibility.Collapsed : Visibility.Visible;

@@ -109,6 +109,9 @@ public partial class TrayMenu : Window
     private readonly Action _showWindow;
     private readonly Action<bool> _quit;
     private string? _dotKey;
+    private string? _tunnelKey;
+    private string? _desyncKey;
+    private bool? _toggleStopMode;
     private (string ModId, string ModName, string Title, bool IsDanger, ModIcon? Icon, Action OnClick)[] _renderedModItems = [];
 
     internal TrayMenu(Action toggle, Action<WorkMode> chooseMode, Action showWindow, Action<bool> quit)
@@ -151,8 +154,19 @@ public partial class TrayMenu : Window
             : health is ServiceHealth.Dead or ServiceHealth.Faulted ? "Danger"
             : "Muted";
 
-        Tunnel.SetResourceReference(TextBlock.ForegroundProperty, HealthKey(status.Running, status.Tunnel));
-        Desync.SetResourceReference(TextBlock.ForegroundProperty, HealthKey(status.Running, status.Desync));
+        var tunnelKey = HealthKey(status.Running, status.Tunnel);
+        if (tunnelKey != _tunnelKey)
+        {
+            _tunnelKey = tunnelKey;
+            Tunnel.SetResourceReference(TextBlock.ForegroundProperty, tunnelKey);
+        }
+
+        var desyncKey = HealthKey(status.Running, status.Desync);
+        if (desyncKey != _desyncKey)
+        {
+            _desyncKey = desyncKey;
+            Desync.SetResourceReference(TextBlock.ForegroundProperty, desyncKey);
+        }
 
         // Пока идёт запуск, кнопка — «Остановить», как на «Главной»: второй
         // «Запустить» тут не нужен, а остановить запуск можно.
@@ -160,7 +174,15 @@ public partial class TrayMenu : Window
         Toggle.Content = status.Busy
             ? (status.Stopping ? "Останавливаю…" : status.Running ? "Перезапускаю…" : "Запускаю…")
             : stopMode ? "Остановить" : "Запустить";
-        Toggle.SetResourceReference(FrameworkElement.StyleProperty, stopMode ? "Ghost" : "Primary");
+
+        // Перевыставляем Style только при смене режима, иначе опрос раз в 2 с
+        // пересобирает ControlTemplate кнопки и сбивает hover/press-состояние.
+        if (_toggleStopMode != stopMode)
+        {
+            _toggleStopMode = stopMode;
+            Toggle.SetResourceReference(FrameworkElement.StyleProperty, stopMode ? "Ghost" : "Primary");
+        }
+
         Toggle.IsEnabled = !status.Busy;
 
         ShowModes(status, settings);

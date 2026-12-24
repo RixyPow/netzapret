@@ -120,17 +120,41 @@ public partial class DoctorView : UserControl
 
     private int _askGen;
 
+    private readonly System.Windows.Threading.DispatcherTimer _searchDebounce =
+        new() { Interval = TimeSpan.FromMilliseconds(100) };
+
+    /// <summary>В поиске есть текст, ещё не применённый к подробностям (ушли раньше дебаунса).</summary>
+    internal bool SearchPending { get; private set; }
+
     public DoctorView()
     {
         InitializeComponent();
+
+        _searchDebounce.Tick += (_, _) =>
+        {
+            _searchDebounce.Stop();
+            if (IsLoaded)
+                FillDetails();
+        };
 
         Loaded += (_, _) =>
         {
             Themes.Changed -= OnThemeChanged;
             Themes.Changed += OnThemeChanged;
+
+            // Отбор, введённый перед уходом из раздела, применяем сразу, не дожидаясь Run.
+            if (SearchPending)
+                FillDetails();
+
             Run();
         };
-        Unloaded += (_, _) => Themes.Changed -= OnThemeChanged;
+        Unloaded += (_, _) =>
+        {
+            Themes.Changed -= OnThemeChanged;
+
+            // Таймер останавливаем, но флаг SearchPending остаётся — отбор применится при Loaded.
+            _searchDebounce.Stop();
+        };
     }
 
     private void OnThemeChanged()
@@ -496,10 +520,23 @@ public partial class DoctorView : UserControl
             Motion.Reveal(DetailsBody, dy: -6, ms: 170);
     }
 
-    private void OnSearch(object sender, TextChangedEventArgs e) => FillDetails();
+    private void OnSearch(object sender, TextChangedEventArgs e)
+    {
+        if (!_detailsOpen || !IsLoaded || Search.Text.Length == 0)
+        {
+            _searchDebounce.Stop();
+            FillDetails();
+            return;
+        }
+
+        _searchDebounce.Stop();
+        SearchPending = true;
+        _searchDebounce.Start();
+    }
 
     private void FillDetails()
     {
+        SearchPending = false;
         DetailsBody.Visibility = _detailsOpen ? Visibility.Visible : Visibility.Collapsed;
         DetailsTools.Visibility = DetailsBody.Visibility;
         Chevrons.Turn(DetailsChevron, _detailsOpen);

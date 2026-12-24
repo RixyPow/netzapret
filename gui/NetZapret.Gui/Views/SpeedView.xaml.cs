@@ -929,22 +929,25 @@ public partial class SpeedView : UserControl
     }
 
     /// <summary>Дуга шкалы от угла до угла; пустая — ничего.</summary>
-    private static Geometry Arc(double from, double to)
+    internal static Geometry Arc(double from, double to)
     {
         if (to - from < 0.5)
             return Geometry.Empty;
 
-        var figure = new PathFigure { StartPoint = SpeedGauge.At(Centre, Radius, from), IsClosed = false };
-
-        figure.Segments.Add(new ArcSegment
+        var geometry = new StreamGeometry();
+        using (var g = geometry.Open())
         {
-            Point = SpeedGauge.At(Centre, Radius, to),
-            Size = new Size(Radius, Radius),
-            IsLargeArc = to - from > 180,
-            SweepDirection = SweepDirection.Clockwise,
-        });
+            g.BeginFigure(SpeedGauge.At(Centre, Radius, from), isFilled: false, isClosed: false);
+            g.ArcTo(
+                SpeedGauge.At(Centre, Radius, to),
+                new Size(Radius, Radius),
+                rotationAngle: 0,
+                isLargeArc: to - from > 180,
+                SweepDirection.Clockwise,
+                isStroked: true,
+                isSmoothJoin: false);
+        }
 
-        var geometry = new PathGeometry([figure]);
         geometry.Freeze();
         return geometry;
     }

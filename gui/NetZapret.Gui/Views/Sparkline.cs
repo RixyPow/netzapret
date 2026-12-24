@@ -89,8 +89,20 @@ public sealed class Sparkline : FrameworkElement
     public static IReadOnlyList<Point> Points(
         IReadOnlyList<double> values, double width, double height, double headroom = 1)
     {
+        var points = new List<Point>(values.Count);
+        FillPoints(values, width, height, headroom, points);
+        return points;
+    }
+
+    private readonly List<Point> _pointBuf = [];
+
+    private static void FillPoints(
+        IReadOnlyList<double> values, double width, double height, double headroom, List<Point> destination)
+    {
+        destination.Clear();
+
         if (values.Count < 2 || width <= 0 || height <= 0)
-            return [];
+            return;
 
         double max = 0;
         for (int i = 0; i < values.Count; i++)
@@ -100,17 +112,16 @@ public sealed class Sparkline : FrameworkElement
         }
 
         double top = max * Math.Max(1, headroom);
-        var points = new List<Point>(values.Count);
+        if (destination.Capacity < values.Count)
+            destination.Capacity = values.Count;
 
         for (int i = 0; i < values.Count; i++)
         {
             double share = top > 0 ? Math.Max(0, values[i]) / top : 0;
 
             // Пиксель сверху и снизу — под толщину линии.
-            points.Add(new Point(width * i / (values.Count - 1), height - 1 - share * (height - 2)));
+            destination.Add(new Point(width * i / (values.Count - 1), height - 1 - share * (height - 2)));
         }
-
-        return points;
     }
 
     protected override void OnRender(DrawingContext drawingContext)
@@ -119,7 +130,8 @@ public sealed class Sparkline : FrameworkElement
             return;
 
         EnsureBrushes(stroke);
-        var points = Points(_values, ActualWidth, ActualHeight, Headroom);
+        FillPoints(_values, ActualWidth, ActualHeight, Headroom, _pointBuf);
+        var points = _pointBuf;
 
         if (points.Count == 0)
         {
@@ -151,7 +163,7 @@ public sealed class Sparkline : FrameworkElement
         using (var context = area.Open())
         {
             context.BeginFigure(new Point(points[0].X, ActualHeight), isFilled: true, isClosed: true);
-            context.PolyLineTo(points is IList<Point> list ? list : [.. points], isStroked: false, isSmoothJoin: false);
+            context.PolyLineTo(points, isStroked: false, isSmoothJoin: false);
             context.LineTo(new Point(points[^1].X, ActualHeight), isStroked: false, isSmoothJoin: false);
         }
 

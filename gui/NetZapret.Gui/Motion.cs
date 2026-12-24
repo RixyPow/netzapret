@@ -56,6 +56,15 @@ public static class Motion
         }
     }
 
+    private static readonly DoubleAnimation HoldZero = FreezeAnimation(
+        new DoubleAnimation(0, 0, TimeSpan.FromSeconds(5)) { FillBehavior = FillBehavior.Stop });
+
+    private static DoubleAnimation FreezeAnimation(DoubleAnimation animation)
+    {
+        animation.Freeze();
+        return animation;
+    }
+
     /// <summary>Общая замороженная кривая быстрого старта и мягкого торможения.</summary>
     public static IEasingFunction EaseOut { get; } = FreezeEase(new CubicEase { EasingMode = EasingMode.EaseOut });
 
@@ -288,9 +297,7 @@ public static class Motion
         // а проявление шло уже по видимому — от 0,92 к 1 (замер 28.09,
         // владелец: «анимации пропали»). Через пять секунд, если так и не
         // дождались, проявится сам.
-        var holdZero = new DoubleAnimation(0, 0, TimeSpan.FromSeconds(5)) { FillBehavior = FillBehavior.Stop };
-        holdZero.Freeze();
-        page.BeginAnimation(UIElement.OpacityProperty, holdZero);
+        page.BeginAnimation(UIElement.OpacityProperty, HoldZero);
 
         // Время проявления — сумма шагов кадров, и шаг не больше MaxStep: кадр,
         // на котором раздел был занят, проявление не перепрыгивает, а пережидает.
@@ -390,6 +397,12 @@ public static class Motion
             Cancel(element);
             after?.Invoke();
             return;
+        }
+
+        if (element.GetValue(PageDetachProperty) is Action pageDetach)
+        {
+            element.ClearValue(PageDetachProperty);
+            pageDetach();
         }
 
         int gen = NextGeneration(element);

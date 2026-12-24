@@ -51,6 +51,30 @@ public static class ControlsMotion
     private static readonly Duration ComboArrowDuration = new(TimeSpan.FromMilliseconds(160));
     private static readonly Duration SegmentFadeDuration = new(TimeSpan.FromMilliseconds(150));
 
+    private static readonly DoubleAnimation RailMarkAnim = Freeze(new DoubleAnimation(0.3, 1.0, RailMarkDuration)
+    {
+        EasingFunction = Motion.EaseOut,
+        FillBehavior = FillBehavior.Stop,
+    });
+
+    private static readonly DoubleAnimation CheckPopAnim = Freeze(new DoubleAnimation(0.55, 1.0, CheckPopDuration)
+    {
+        EasingFunction = Motion.EaseOut,
+        FillBehavior = FillBehavior.Stop,
+    });
+
+    private static readonly DoubleAnimation SegmentFadeAnim = Freeze(new DoubleAnimation(0.25, 1.0, SegmentFadeDuration)
+    {
+        EasingFunction = Motion.EaseOut,
+        FillBehavior = FillBehavior.Stop,
+    });
+
+    private static T Freeze<T>(T freezable) where T : Freezable
+    {
+        freezable.Freeze();
+        return freezable;
+    }
+
     private static bool IsDisconnected(object? value) =>
         ReferenceEquals(value, BindingOperations.DisconnectedSource);
 
@@ -399,8 +423,13 @@ public static class ControlsMotion
                 }
             }
 
-            if (now && expander.Template?.FindName("ExpandSite", expander) is FrameworkElement site)
-                Motion.Reveal(site, dy: -6, ms: 170);
+            if (expander.Template?.FindName("ExpandSite", expander) is FrameworkElement site)
+            {
+                if (now)
+                    Motion.Reveal(site, dy: -6, ms: 170);
+                else
+                    Motion.Cancel(site);
+            }
         }
 
         private RotateTransform? FindChevronRotate()
@@ -458,13 +487,7 @@ public static class ControlsMotion
         if (radio.Template?.FindName("MarkScale", radio) is not ScaleTransform scale)
             return;
 
-        var anim = new DoubleAnimation(0.3, 1.0, RailMarkDuration)
-        {
-            EasingFunction = Motion.EaseOut,
-            FillBehavior = FillBehavior.Stop,
-        };
-        anim.Freeze();
-        scale.BeginAnimation(ScaleTransform.ScaleYProperty, anim);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, RailMarkAnim);
     }
 
     private static void OnRailUnloaded(object sender, RoutedEventArgs e)
@@ -600,14 +623,8 @@ public static class ControlsMotion
             if (box.Template?.FindName("CheckScale", box) is not ScaleTransform scale)
                 return;
 
-            var anim = new DoubleAnimation(0.55, 1.0, CheckPopDuration)
-            {
-                EasingFunction = Motion.EaseOut,
-                FillBehavior = FillBehavior.Stop,
-            };
-            anim.Freeze();
-            scale.BeginAnimation(ScaleTransform.ScaleXProperty, anim);
-            scale.BeginAnimation(ScaleTransform.ScaleYProperty, anim);
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, CheckPopAnim);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, CheckPopAnim);
         }
 
         private void OnUnchecked(object sender, RoutedEventArgs e) => StopAnimation();
@@ -764,13 +781,7 @@ public static class ControlsMotion
         if (radio.Template?.FindName("ActiveBg", radio) is not Border activeBg)
             return;
 
-        var anim = new DoubleAnimation(0.25, 1.0, SegmentFadeDuration)
-        {
-            EasingFunction = Motion.EaseOut,
-            FillBehavior = FillBehavior.Stop,
-        };
-        anim.Freeze();
-        activeBg.BeginAnimation(UIElement.OpacityProperty, anim);
+        activeBg.BeginAnimation(UIElement.OpacityProperty, SegmentFadeAnim);
     }
 
     private static void OnSegmentUnloaded(object sender, RoutedEventArgs e)

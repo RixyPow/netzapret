@@ -319,18 +319,31 @@ public partial class PendingChangesBar : UserControl
         }
     }
 
+    private static readonly DoubleAnimation PopBadgeAnim = FreezeAnim(
+        new DoubleAnimation(1.18, 1.0, new Duration(TimeSpan.FromMilliseconds(160)))
+        {
+            EasingFunction = Motion.EaseOut,
+            FillBehavior = FillBehavior.Stop,
+        });
+
+    private static readonly DoubleAnimation SpinAnim = FreezeAnim(
+        new DoubleAnimation(0, 360, new Duration(TimeSpan.FromMilliseconds(900)))
+        {
+            RepeatBehavior = RepeatBehavior.Forever,
+        });
+
+    private static DoubleAnimation FreezeAnim(DoubleAnimation animation)
+    {
+        animation.Freeze();
+        return animation;
+    }
+
     /// <summary>Короткий отклик счётчика, когда добавляется ещё одна неприменённая правка.</summary>
     private void PopBadge()
     {
         var scale = _compact ? CollapsedBadgeScale : ExpandedBadgeScale;
-        var pop = new DoubleAnimation(1.18, 1.0, new Duration(TimeSpan.FromMilliseconds(160)))
-        {
-            EasingFunction = Motion.EaseOut,
-            FillBehavior = FillBehavior.Stop,
-        };
-        pop.Freeze();
-        scale.BeginAnimation(ScaleTransform.ScaleXProperty, pop);
-        scale.BeginAnimation(ScaleTransform.ScaleYProperty, pop);
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, PopBadgeAnim);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, PopBadgeAnim);
     }
 
     /// <summary>Полоса въезжает слева: съезжает по X и проявляется, освобождая часы по завершении.</summary>
@@ -376,6 +389,7 @@ public partial class PendingChangesBar : UserControl
         int gen = ++_exitAnimGen;
         _exitAnimating = true;
         _deferredExitForHoverHold = false;
+        BarVisualRoot.IsHitTestVisible = false;
         BarVisibilityChanged?.Invoke(false);
 
         double offset = _compact ? 66.0 : 236.0;
@@ -414,6 +428,7 @@ public partial class PendingChangesBar : UserControl
         BarSlide.X = 0;
         BarVisualRoot.BeginAnimation(OpacityProperty, null);
         BarVisualRoot.Opacity = 1;
+        BarVisualRoot.IsHitTestVisible = true;
     }
 
     private void ResetPopupTransforms()
@@ -422,6 +437,7 @@ public partial class PendingChangesBar : UserControl
         PopupSlide.X = 0;
         PopupSurface.BeginAnimation(OpacityProperty, null);
         PopupSurface.Opacity = 1;
+        PopupSurface.IsHitTestVisible = true;
     }
 
     private void StartSpin()
@@ -467,12 +483,7 @@ public partial class PendingChangesBar : UserControl
         inactive.BeginAnimation(RotateTransform.AngleProperty, null);
         inactive.Angle = 0;
 
-        var spinAnim = new DoubleAnimation(0, 360, new Duration(TimeSpan.FromMilliseconds(900)))
-        {
-            RepeatBehavior = RepeatBehavior.Forever,
-        };
-        spinAnim.Freeze();
-        active.BeginAnimation(RotateTransform.AngleProperty, spinAnim);
+        active.BeginAnimation(RotateTransform.AngleProperty, SpinAnim);
     }
 
     private void OnTogglePopover(object sender, RoutedEventArgs e)
@@ -543,6 +554,7 @@ public partial class PendingChangesBar : UserControl
         int gen = ++_popupAnimGen;
         _popupClosing = true;
         _hoverCloseTimer.Stop();
+        PopupSurface.IsHitTestVisible = false;
 
         var slide = new DoubleAnimation(PopupSlide.X, -18, PopupCloseDuration) { EasingFunction = Motion.EaseIn };
         var fade = new DoubleAnimation(PopupSurface.Opacity, 0, new Duration(TimeSpan.FromMilliseconds(160)))

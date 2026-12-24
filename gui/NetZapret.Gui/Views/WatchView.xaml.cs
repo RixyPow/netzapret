@@ -180,6 +180,7 @@ public partial class WatchView : UserControl
 
     private readonly ObservableCollection<WatchRow> _rows = [];
     private readonly DispatcherTimer _flush = new() { Interval = FlushInterval };
+    private readonly DispatcherTimer _searchDebounce = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Button, Action> _answerTimers = new();
     private volatile bool _seen;
     private volatile bool _needsRefill;
@@ -195,6 +196,20 @@ public partial class WatchView : UserControl
 
         Rows.ItemsSource = _rows;
         _flush.Tick += (_, _) => Flush();
+        _searchDebounce.Tick += (_, _) =>
+        {
+            _searchDebounce.Stop();
+
+            // Раздел уже ушёл с экрана: запоминаем отбор без перерисовки — его
+            // применит Refill при следующем Loaded (_search общий для всех экземпляров).
+            if (!IsLoaded)
+            {
+                CommitPendingSearch();
+                return;
+            }
+
+            ApplySearch();
+        };
 
         Loaded += (_, _) =>
         {
@@ -248,6 +263,15 @@ public partial class WatchView : UserControl
         {
             Themes.Changed -= OnThemeChanged;
             _flush.Stop();
+
+            // Ушли с вкладки быстрее 100 мс после ввода — последний текст поиска
+            // не теряется: следующий заход покажет его в поле и применит в Refill.
+            if (_searchDebounce.IsEnabled)
+            {
+                _searchDebounce.Stop();
+                CommitPendingSearch();
+            }
+
             _detailsGen++;
             CancelSafely(Interlocked.Exchange(ref _probe, null));
 
@@ -282,6 +306,8 @@ public partial class WatchView : UserControl
 
         RecolorForCurrentTheme();
         _lastLegend = null;
+        _emptyRingFor = null;
+        _emptyRingBrush = null;
         Refill();
         ShowSide();
     }
@@ -891,11 +917,17 @@ public partial class WatchView : UserControl
     /// <summary>Таблица заново из запомненного — после смены отбора.</summary>
     private void Refill()
     {
-        List<WatchRow> shown;
+        var shown = new List<WatchRow>(Limit);
 
         lock (Gate)
         {
-            shown = [.. Enumerable.Range(0, _store.Count).Select(i => _store[_store.Count - 1 - i]).Where(Shows).Take(Limit)];
+            for (int i = _store.Count - 1; i >= 0 && shown.Count < Limit; i--)
+            {
+                var row = _store[i];
+                if (Shows(row))
+                    shown.Add(row);
+            }
+
             _pending.Clear();
         }
 
@@ -919,7 +951,7 @@ public partial class WatchView : UserControl
         button.Content = text;
 
         if (on)
-            button.Foreground = (Brush)FindResource("Accent");
+            button.SetResourceReference(Control.ForegroundProperty, "Accent");
         else
             button.ClearValue(ForegroundProperty);
     }
@@ -934,6 +966,19 @@ public partial class WatchView : UserControl
 
     private void OnSearch(object sender, TextChangedEventArgs e)
     {
+        if (!IsLoaded || Search.Text.Length == 0)
+        {
+            _searchDebounce.Stop();
+            ApplySearch();
+            return;
+        }
+
+        _searchDebounce.Stop();
+        _searchDebounce.Start();
+    }
+
+    private void ApplySearch()
+    {
         var text = Search.Text.Trim();
 
         if (text == _search)
@@ -942,6 +987,9 @@ public partial class WatchView : UserControl
         _search = text;
         Refill();
     }
+
+    /// <summary>Запомнить введённый, но ещё не применённый отбор без перерисовки таблицы.</summary>
+    private void CommitPendingSearch() => _search = Search.Text.Trim();
 
     private void ShowCounters()
     {
@@ -989,10 +1037,16 @@ public partial class WatchView : UserControl
 
         int total = shown.Sum(r => routes.GetValueOrDefault(r));
 
-        var emptyRing = Brush("Muted", Brushes.DimGray) is SolidColorBrush scb
-            ? Frozen(Color.FromArgb(72, scb.Color.R, scb.Color.G, scb.Color.B))
-            : Brush("Raised", Brushes.DimGray);
-        Ring.Show([.. shown.Select(r => ((double)routes.GetValueOrDefault(r), _brushes[r]))], emptyRing);
+        var muted = Brush("Muted", Brushes.DimGray);
+        if (!ReferenceEquals(_emptyRingFor, muted) || _emptyRingBrush is null)
+        {
+            _emptyRingFor = muted;
+            _emptyRingBrush = muted is SolidColorBrush scb
+                ? Frozen(Color.FromArgb(72, scb.Color.R, scb.Color.G, scb.Color.B))
+                : Brush("Raised", Brushes.DimGray);
+        }
+
+        Ring.Show([.. shown.Select(r => ((double)routes.GetValueOrDefault(r), _brushes[r]))], _emptyRingBrush);
         RingTotal.Text = total.ToString("N0");
 
         var legend = shown
@@ -1032,6 +1086,10 @@ public partial class WatchView : UserControl
     private List<WatchLegendLine>? _lastLegend;
     private List<WatchTopLine>? _lastTopPrograms;
     private List<WatchTopLine>? _lastTopSites;
+    private Brush? _emptyRingFor;
+    private Brush? _emptyRingBrush;
+    private bool? _lastBodyNarrow;
+    private bool? _lastBodyTight;
 
     /// <summary>Какие виды считают кольцо, легенда и «кто шумит».</summary>
     /// <remarks>
@@ -1094,6 +1152,12 @@ public partial class WatchView : UserControl
 
         bool narrow = width < NarrowBelow;
         bool tight = width < 760;
+
+        if (_lastBodyNarrow == narrow && _lastBodyTight == tight)
+            return;
+
+        _lastBodyNarrow = narrow;
+        _lastBodyTight = tight;
 
         // На узком окне (< 760) прячем значки пяти счётчиков и сужаем «Программу»,
         // чтобы подписи счётчиков и таблица не обрезались до трёх букв.

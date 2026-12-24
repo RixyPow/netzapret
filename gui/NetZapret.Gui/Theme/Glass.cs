@@ -151,6 +151,8 @@ public static class Glass
             {
                 _attached = false;
                 Changed -= Refresh;
+                border.IsVisibleChanged -= OnVisibleChanged;
+                Track(false);
                 return;
             }
 
@@ -190,14 +192,15 @@ public static class Glass
         /// <summary>Сдвигает кисть так, чтобы кусок стекла совпал с фоном под карточкой.</summary>
         private void OnLayout(object? sender, EventArgs e)
         {
-            if (_brush is null || Root is null || !border.IsVisible
-                || Root.Dispatcher != border.Dispatcher || !Root.IsAncestorOf(border))
+            if (_brush is null || Root is null || !border.IsVisible || Root.Dispatcher != border.Dispatcher)
                 return;
 
             Point at;
 
             try
             {
+                // TransformToAncestor сам проверяет предка за один проход по дереву
+                // (отдельный Root.IsAncestorOf вдвое увеличивал обход на каждом LayoutUpdated).
                 at = border.TransformToAncestor(Root).Transform(new Point(0, 0));
             }
             catch (InvalidOperationException)
