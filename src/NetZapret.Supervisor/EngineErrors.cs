@@ -470,9 +470,10 @@ public static class EngineErrors
 
     /// <summary>
     /// Максимальный возраст записи в накопительных журналах (<c>gui.log</c>, <c>supervisor*.log</c>,
-    /// <c>update.log</c>, <c>update-failed.log</c>, <c>tg-ws-proxy*.log</c>, <c>sing-box*.log</c>),
-    /// попадающей в коды ошибок отчёта: сами файлы уходят в архив целиком, но давние сбои не должны
-    /// светить в шапке свежего отчёта (отчёты NZ-A4423C 09.12, NZ-847FEE и NZ-2BA8EB 10.12, NZ-7C5F6D 14.12).
+    /// <c>update.log</c>, <c>update-failed.log</c>, <c>tg-ws-proxy*.log</c>, <c>dnscrypt-proxy*.log</c>,
+    /// <c>sing-box*.log</c>), попадающей в коды ошибок отчёта: сами файлы уходят в архив целиком, но
+    /// давние сбои не должны светить в шапке свежего отчёта (отчёты NZ-A4423C 09.12, NZ-847FEE и
+    /// NZ-2BA8EB 10.12, NZ-7C5F6D 14.12, NZ-A6478C 25.12).
     /// </summary>
     public static readonly TimeSpan GuiLogFreshness = TimeSpan.FromDays(7);
 
@@ -599,6 +600,7 @@ public static class EngineErrors
                 || isUpdateFailed
                 || lower.StartsWith("supervisor", StringComparison.Ordinal)
                 || lower.StartsWith("tg-ws-proxy", StringComparison.Ordinal)
+                || lower.StartsWith("dnscrypt-proxy", StringComparison.Ordinal)
                 || isSingBox;
             bool foundSpecificInUpdateFailed = false;
             bool skipOldEntry = false;
@@ -1231,9 +1233,46 @@ public static class EngineErrors
 
     private static bool TryParseDatedLogTimestamp(string line, out DateTime timestamp)
     {
-        if (line.Length >= 19 && char.IsAsciiDigit(line[0]))
+        if (TryParseDatedString(line, out timestamp))
+            return true;
+
+        if (line.Length > 0 && line[0] == '[')
         {
-            var match = SafeMatch(DatedLogTimestamp, line);
+            if (TryParseBannerTimestamp(line, out timestamp))
+                return true;
+
+            // Формат dnscrypt-proxy: «[2026-11-19 15:49:39] [FATAL] ...» (отчёт NZ-A6478C, 25.12).
+            if (line.Length >= 21 && char.IsAsciiDigit(line[1]))
+            {
+                int close = line.IndexOf(']', 1);
+                if (close >= 20 && TryParseDatedString(line[1..close], out timestamp))
+                    return true;
+            }
+
+            if (line.StartsWith("[супервизор ", StringComparison.Ordinal))
+            {
+                var note = SafeMatch(SupervisorNoteTimestamp, line);
+                if (note is { Success: true } && DateTime.TryParseExact(
+                    note.Groups["ts"].Value,
+                    "yyyy-MM-dd HH:mm:ss",
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None,
+                    out timestamp))
+                {
+                    return true;
+                }
+            }
+        }
+
+        timestamp = default;
+        return false;
+    }
+
+    private static bool TryParseDatedString(string text, out DateTime timestamp)
+    {
+        if (text.Length >= 19 && char.IsAsciiDigit(text[0]))
+        {
+            var match = SafeMatch(DatedLogTimestamp, text);
             if (match is { Success: true })
             {
                 var iso = $"{match.Groups["y"].Value}-{match.Groups["m"].Value}-{match.Groups["d"].Value} {match.Groups["t"].Value}";
@@ -1247,26 +1286,6 @@ public static class EngineErrors
                     timestamp = match.Groups["utc"].Success
                         ? DateTime.SpecifyKind(parsed, DateTimeKind.Utc).ToLocalTime()
                         : parsed;
-                    return true;
-                }
-            }
-        }
-
-        if (line.Length > 0 && line[0] == '[')
-        {
-            if (TryParseBannerTimestamp(line, out timestamp))
-                return true;
-
-            if (line.StartsWith("[супервизор ", StringComparison.Ordinal))
-            {
-                var note = SafeMatch(SupervisorNoteTimestamp, line);
-                if (note is { Success: true } && DateTime.TryParseExact(
-                    note.Groups["ts"].Value,
-                    "yyyy-MM-dd HH:mm:ss",
-                    System.Globalization.CultureInfo.InvariantCulture,
-                    System.Globalization.DateTimeStyles.None,
-                    out timestamp))
-                {
                     return true;
                 }
             }

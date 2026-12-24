@@ -217,7 +217,8 @@ public sealed class SleepResumeTests : IDisposable
         Assert.Equal(2, primaryProbes);
         Assert.False(service.DnsDown);
 
-        // Теперь настоящий отказ: 2 подряд провала всех ступеней переводят в DnsDown.
+        // Теперь настоящий отказ: 3 подряд провала всех ступеней переводят в DnsDown
+        // (1-й и 2-й промахи перепроверяются ускоренно, но короткую просадку ~15–20 с не превращают в DnsDown).
         primaryOk = false;
         // Добираем до очередного планового тика (счётчик дойдёт до 6).
         for (int i = 0; i < 5 && primaryProbes < 3; i++)
@@ -228,6 +229,10 @@ public sealed class SleepResumeTests : IDisposable
 
         await service.CheckFunctionalAsync(CancellationToken.None);
         Assert.Equal(4, primaryProbes); // 2-й провал сразу на следующем тике
+        Assert.False(service.DnsDown);
+
+        await service.CheckFunctionalAsync(CancellationToken.None);
+        Assert.Equal(5, primaryProbes); // 3-й провал подтверждает DnsDown
         Assert.True(service.DnsDown);
         Assert.NotNull(service.DnsNotice);
         Assert.Contains("1.1.1.2", service.DnsNotice, StringComparison.Ordinal);
@@ -252,7 +257,8 @@ public sealed class SleepResumeTests : IDisposable
             ProbeSpareDnsAsync = _ => Task.FromResult(spareOk),
         };
 
-        // Два подряд полных провала → DnsDown = true.
+        // Три подряд полных провала → DnsDown = true.
+        await service.CheckFunctionalAsync(CancellationToken.None);
         await service.CheckFunctionalAsync(CancellationToken.None);
         await service.CheckFunctionalAsync(CancellationToken.None);
         Assert.True(service.DnsDown);
@@ -406,7 +412,10 @@ public sealed class SleepResumeTests : IDisposable
         };
         service.MarkWarmForTest();
 
-        // Первый провал — выжидаем подтверждение; второй — фиксируем DnsDown с [NZ-FW-BLOCKED].
+        // Первые два провала — выжидаем подтверждение; третий — фиксируем DnsDown с [NZ-FW-BLOCKED].
+        await service.CheckFunctionalAsync(CancellationToken.None);
+        Assert.False(service.DnsDown);
+
         await service.CheckFunctionalAsync(CancellationToken.None);
         Assert.False(service.DnsDown);
 
@@ -464,8 +473,9 @@ public sealed class SleepResumeTests : IDisposable
             await service.CheckFunctionalAsync(CancellationToken.None);
             Assert.DoesNotContain("(проба: CERT)", service.DnsNotice ?? string.Empty);
 
-            // Шаг 2: отваливаются и TCP, и запасной (TIMEOUT) — две проверки подряд -> DnsDown с обеими причинами.
+            // Шаг 2: отваливаются и TCP, и запасной (TIMEOUT) — три проверки подряд -> DnsDown с обеими причинами.
             tcpOk = false;
+            await service.CheckFunctionalAsync(CancellationToken.None);
             await service.CheckFunctionalAsync(CancellationToken.None);
             await service.CheckFunctionalAsync(CancellationToken.None);
             Assert.True(service.DnsDown);
@@ -553,6 +563,7 @@ public sealed class SleepResumeTests : IDisposable
 
         Volatile.Write(ref currentNet, wifi);
         await WaitUntilAsync(() => { lock (events) return events.Any(e => e.Contains("выход в сеть появился (адаптер Wi-Fi)")); }, "ожидали лог возврата сети");
+        Assert.True(Volatile.Read(ref service.NetworkReturnedCalls) >= 1);
 
         cts.Cancel();
         await run;
@@ -739,11 +750,13 @@ public sealed class SleepResumeTests : IDisposable
             ProbeInternetAsync = _ => Task.FromResult(internetOk),
         })
         {
-            // 1-й промах — ждём перепроверку.
+            // 1-й и 2-й промахи — ждём перепроверку.
+            await service.CheckFunctionalAsync(CancellationToken.None);
+            Assert.False(service.DnsDown);
             await service.CheckFunctionalAsync(CancellationToken.None);
             Assert.False(service.DnsDown);
 
-            // 2-й промах при пропавшем прямом интернете → DnsDown + [NZ-NO-INTERNET].
+            // 3-й промах при пропавшем прямом интернете → DnsDown + [NZ-NO-INTERNET].
             await service.CheckFunctionalAsync(CancellationToken.None);
             Assert.True(service.DnsDown);
             Assert.NotNull(service.DnsNotice);
@@ -773,6 +786,121 @@ public sealed class SleepResumeTests : IDisposable
         Assert.Contains("запасной Google (8.8.4.4) тоже", log);
     }
 
+    /// <summary>
+    /// Отчёт NZ-BBFAEF (24.12): при пропадании физического адаптера Ethernet накопленные
+    /// промахи DNS сбрасываются, а после возврата адаптера короткое окно стабилизации
+    /// откладывает <c>DnsDown</c> до подъёма маршрута/DHCP и закрывается первым живым ответом.
+    /// </summary>
+    [Fact]
+    public async Task SingBoxService_NetworkDropResetsDnsStreakAndReturnGraceDelaysDnsDown()
+    {
+        const string secret = "net-return-grace-secret";
+        await using var clash = StartClashMock(secret);
+        var config = WriteDnsConfig(clash.Port, secret);
+
+        long fakeTicks = 50_000;
+        bool netUp = true;
+        bool primaryOk = false;
+
+        using var service = new SingBoxService("sing-box.exe", config, healthPort: clash.Port, dnsOnly: true, trafficCheckEvery: 6)
+        {
+            NetworkUp = () => netUp,
+            TickCount64 = () => fakeTicks,
+            NetworkReturnGrace = TimeSpan.FromSeconds(20),
+            ProbePrimaryDnsAsync = _ => Task.FromResult(primaryOk),
+            ProbeTcpDnsAsync = _ => Task.FromResult(false),
+            ProbeSpareDnsAsync = _ => Task.FromResult(false),
+        };
+
+        // Два промаха подряд — ещё не DnsDown (порог 3).
+        await service.CheckFunctionalAsync(CancellationToken.None);
+        await service.CheckFunctionalAsync(CancellationToken.None);
+        Assert.False(service.DnsDown);
+
+        // Физический адаптер пропадает → счётчик промахов сбрасывается.
+        netUp = false;
+        fakeTicks += 5_000;
+        await service.CheckFunctionalAsync(CancellationToken.None);
+        Assert.False(service.DnsDown);
+
+        // Адаптер вернулся → открывается 20-секундное окно стабилизации: даже при тишине DnsDown отложен.
+        netUp = true;
+        fakeTicks += 5_000;
+        await service.CheckFunctionalAsync(CancellationToken.None);
+        Assert.False(service.DnsDown);
+
+        fakeTicks += 10_000;
+        await service.CheckFunctionalAsync(CancellationToken.None);
+        Assert.False(service.DnsDown);
+
+        // После истечения окна стабилизации промахи считаются заново с нуля (нужны 3 подряд).
+        fakeTicks += 15_000;
+        await service.CheckFunctionalAsync(CancellationToken.None);
+        Assert.False(service.DnsDown);
+        await service.CheckFunctionalAsync(CancellationToken.None);
+        Assert.False(service.DnsDown);
+        await service.CheckFunctionalAsync(CancellationToken.None);
+        Assert.True(service.DnsDown);
+
+        // Повторный возврат адаптера (вызов OnNetworkReturned от супервизора) и первый ответ DNS снимают DnsDown сразу.
+        service.OnNetworkReturned();
+        primaryOk = true;
+        await service.CheckFunctionalAsync(CancellationToken.None);
+        Assert.False(service.DnsDown);
+        Assert.Null(service.DnsNotice);
+    }
+
+    /// <summary>
+    /// Отчёт NZ-0B7883 (25.12): при устойчивом отказе всех прямых DNS-ступеней рядом с поднятым
+    /// чужим VPN-туннелем (<c>Tailscale Tunnel</c>) <see cref="SingBoxService"/> называет его в
+    /// <c>DnsNotice</c>, <see cref="Doctor.EngineDns"/> не даёт ложный совет сменить резолвер, а
+    /// <see cref="ProblemDetector.DetectFromState"/> не поднимает всплывающий тост отчёта.
+    /// </summary>
+    [Fact]
+    public async Task SingBoxService_ForeignTunnelExplainsDnsDownAndSkipsReportToast()
+    {
+        const string secret = "foreign-tun-dns-secret";
+        await using var clash = StartClashMock(secret);
+        var config = WriteDnsConfig(clash.Port, secret);
+
+        using var service = new SingBoxService("sing-box.exe", config, healthPort: clash.Port, dnsOnly: true, trafficCheckEvery: 6)
+        {
+            NetworkUp = () => true,
+            ProbePrimaryDnsAsync = _ => Task.FromResult(false),
+            ProbeTcpDnsAsync = _ => Task.FromResult(false),
+            ProbeSpareDnsAsync = _ => Task.FromResult(false),
+            ProbeInternetAsync = _ => Task.FromResult(true),
+            ProbeForeignTunnels = _ => [new NetZapret.Core.Diagnostics.OtherTunnel("Tailscale", "Tailscale Tunnel")],
+        };
+
+        await service.CheckFunctionalAsync(CancellationToken.None);
+        await service.CheckFunctionalAsync(CancellationToken.None);
+        Assert.False(service.DnsDown);
+
+        await service.CheckFunctionalAsync(CancellationToken.None);
+        Assert.True(service.DnsDown);
+        Assert.NotNull(service.DnsNotice);
+        Assert.Contains(DnsLadder.ForeignTunnelMarker, service.DnsNotice, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Tailscale", service.DnsNotice, StringComparison.OrdinalIgnoreCase);
+
+        var state = new SupervisorState
+        {
+            SupervisorProcessId = Environment.ProcessId,
+            StartedAt = DateTimeOffset.Now,
+            Services =
+            [
+                new ServiceState { Name = DnsEngine.ServiceName, Health = ServiceHealth.Healthy, DnsNotice = service.DnsNotice, DnsDown = true },
+            ],
+        };
+
+        var check = Doctor.EngineDns(state);
+        Assert.NotNull(check);
+        Assert.Equal(DoctorLevel.Bad, check!.Level);
+        Assert.False(check.OfferReport);
+        Assert.DoesNotContain("Выберите другой резолвер", check.Text);
+        Assert.Null(ProblemDetector.DetectFromState(state, supervisorAlive: true));
+    }
+
     private sealed class ResumeFakeService : SupervisedService
     {
         private volatile int _answer = (int)ServiceCheck.Healthy;
@@ -785,6 +913,7 @@ public sealed class SleepResumeTests : IDisposable
 
         public int Checks;
         public int ResumeCalls;
+        public int NetworkReturnedCalls;
 
         public override string Name => "проба-сна";
 
@@ -803,6 +932,8 @@ public sealed class SleepResumeTests : IDisposable
             Interlocked.Increment(ref ResumeCalls);
             return Task.CompletedTask;
         }
+
+        public override void OnNetworkReturned() => Interlocked.Increment(ref NetworkReturnedCalls);
 
         protected override ProcessStartInfo BuildStartInfo() => new("ping.exe")
         {

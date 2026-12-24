@@ -758,6 +758,33 @@ public sealed class EngineExitReasonTests
     }
 
     /// <summary>
+    /// Отчёт NZ-A6478C (25.12): записи <c>dnscrypt-proxy.log</c> с датой в квадратных скобках
+    /// (<c>[2026-11-19 15:49:39] [FATAL] ...</c>) старше 7 дней не должны попадать в коды ошибок
+    /// свежего отчёта, а свежие записи получают точную дату <c>LastSeen</c>.
+    /// </summary>
+    [Fact]
+    public void DnscryptProxyLogIgnoresStaleBracketedEntriesOlderThan7Days()
+    {
+        const string staleLog =
+            "[супервизор] режим DNSCrypt, 127.0.0.1:53530\n"
+            + "[2026-11-19 15:49:39] [NOTICE] dnscrypt-proxy 2.1.20\n"
+            + "[2026-11-19 15:49:39] [FATAL] listen udp4 127.0.0.1:53530: bind: An attempt was made to access a socket in a way forbidden by its access permissions.\n";
+
+        var now = new DateTimeOffset(2026, 12, 25, 3, 17, 46, TimeSpan.FromHours(3));
+        Assert.Empty(EngineErrors.ScanReport(null, null, [("dnscrypt-proxy.log", staleLog)], now));
+
+        const string mixedLog =
+            staleLog
+            + "[2026-12-24 12:30:05] [FATAL] listen udp4 127.0.0.1:53530: bind: An attempt was made to access a socket in a way forbidden by its access permissions.\n";
+
+        var findings = EngineErrors.ScanReport(null, null, [("dnscrypt-proxy.log", mixedLog)], now);
+        var finding = Assert.Single(findings);
+        Assert.Equal("NZ-PORT-FORBIDDEN", finding.Code);
+        Assert.Equal(1, finding.Count);
+        Assert.Equal(new DateTime(2026, 12, 24, 12, 30, 5), finding.LastSeen);
+    }
+
+    /// <summary>
     /// Отчёт NZ-7C5F6D (14.12): подписка с одной заглушкой <c>Limit of devices reached</c> (0.0.0.0:1)
     /// даёт 0 рабочих серверов; <see cref="TunnelEndpoints.TryHasProxyExits"/> отличает такой конфиг
     /// с одним <c>direct</c> от рабочего, а <see cref="Doctor.CheckTunnelConfigExits"/> сообщает

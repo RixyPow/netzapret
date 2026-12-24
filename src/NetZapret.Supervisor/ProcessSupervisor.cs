@@ -300,6 +300,7 @@ public sealed class ProcessSupervisor : IDisposable
             PhysicalNetwork.PrimaryNetworkState? lastNetwork = _options.LogNetworkChanges
                 ? SafeReadPrimaryNetwork()
                 : null;
+            PhysicalNetwork.PrimaryNetworkState? lastObservedNetwork = lastNetwork;
             DateTimeOffset lastNetworkLogUtc = DateTimeOffset.MinValue;
 
             while (!cancellationToken.IsCancellationRequested)
@@ -347,7 +348,10 @@ public sealed class ProcessSupervisor : IDisposable
                             lastResumeHandledUtc = _options.UtcNow();
                             handledNetGen = Volatile.Read(ref networkEventGen);
                             if (_options.LogNetworkChanges && !cancellationToken.IsCancellationRequested)
+                            {
                                 lastNetwork = SafeReadPrimaryNetwork();
+                                lastObservedNetwork = lastNetwork;
+                            }
                         }
                         else
                         {
@@ -381,6 +385,21 @@ public sealed class ProcessSupervisor : IDisposable
                     }
 
                     var currentNetwork = SafeReadPrimaryNetwork();
+                    bool returnedOrSwitched = currentNetwork is not null
+                        && (lastObservedNetwork is null
+                            || lastObservedNetwork.Index != currentNetwork.Index
+                            || !string.Equals(lastObservedNetwork.Name, currentNetwork.Name, StringComparison.OrdinalIgnoreCase));
+                    lastObservedNetwork = currentNetwork;
+
+                    if (returnedOrSwitched)
+                    {
+                        foreach (var service in _services)
+                        {
+                            if (_health[service.Name] != ServiceHealth.Faulted && service.IsProcessAlive)
+                                service.OnNetworkReturned();
+                        }
+                    }
+
                     if (FormatNetworkTransition(lastNetwork, currentNetwork) is { } netMsg)
                     {
                         if (lastNetworkLogUtc == DateTimeOffset.MinValue

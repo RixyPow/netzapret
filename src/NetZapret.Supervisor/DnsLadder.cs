@@ -53,6 +53,9 @@ public static class DnsLadder
     /// <summary>Код в тексте <see cref="Notice"/>, когда на машине пропал прямой выход в интернет целиком.</summary>
     public const string NoInternetCode = "NZ-NO-INTERNET";
 
+    /// <summary>Маркер в тексте <see cref="Notice"/> и <c>NZ-START-TIMEOUT</c>, когда рядом поднят чужой VPN-туннель.</summary>
+    public const string ForeignTunnelMarker = "поднят чужой туннель";
+
     /// <summary>
     /// Что сказать на «Главной» и в «Диагностике»; <c>null</c> — всё в порядке.
     /// </summary>
@@ -66,12 +69,17 @@ public static class DnsLadder
     /// <c>true</c>, если контрольные узлы (Яндекс, 1.1.1.1, 8.8.8.8) не ответили по TCP мимо туннеля —
     /// отпал прямой интернет целиком, а не конкретный DNS-резолвер (отчёт NZ-DA0B43, 24.12).
     /// </param>
+    /// <param name="foreignTunnel">
+    /// Название поднятого рядом чужого VPN-туннеля (например, <c>Tailscale (Tailscale Tunnel)</c> —
+    /// отчёт NZ-0B7883, 25.12): объясняет отказ прямых DNS без ложного совета менять резолвер и без тоста отчёта.
+    /// </param>
     public static string? Notice(
         Step step,
         string primary,
         string? spare,
         bool blockedByFirewall = false,
-        bool noInternet = false) => step switch
+        bool noInternet = false,
+        string? foreignTunnel = null) => step switch
     {
         Step.Direct => null,
         Step.Tcp => $"резолвер {primary} не отвечает по DoH — имена спрашиваются у него же по TCP",
@@ -84,6 +92,9 @@ public static class DnsLadder
             $"[{NoInternetCode}] нет прямого выхода в интернет (контрольные серверы не отвечают) — "
             + $"резолверы DNS ({primary}{(spare is null ? string.Empty : $", {spare}")}) недоступны; "
             + "проверьте подключение к сети, Wi-Fi или сторонний файрвол/VPN",
+        _ when !string.IsNullOrWhiteSpace(foreignTunnel) =>
+            $"резолвер {primary} не отвечает" + (spare is null ? string.Empty : $", запасной {spare} тоже")
+            + $" — рядом {ForeignTunnelMarker} ({foreignTunnel}), отключите его и проверьте снова",
         _ => $"резолвер {primary} не отвечает" + (spare is null ? string.Empty : $", запасной {spare} тоже")
             + " — имена не разрешаются, сайты открываются с задержкой или не открываются",
     };

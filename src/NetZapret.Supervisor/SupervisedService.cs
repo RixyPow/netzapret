@@ -223,6 +223,14 @@ public abstract class SupervisedService : IDisposable
     /// </summary>
     public virtual Task OnSystemResumeAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
+    /// <summary>
+    /// Физический сетевой адаптер вернулся после обрыва или сменился:
+    /// сбросить накопленные промахи и дать короткое окно стабилизации сети.
+    /// </summary>
+    public virtual void OnNetworkReturned()
+    {
+    }
+
     /// <summary>Имена процессов движка — для поиска осиротевших экземпляров.</summary>
     public abstract IReadOnlyList<string> EngineProcessNames { get; }
 
@@ -943,6 +951,9 @@ public sealed class SingBoxService : SupervisedService
     /// <summary>При полном отказе прямых DNS-проб контрольные узлы интернета тоже не ответили по TCP (отчёт NZ-DA0B43, 24.12).</summary>
     private bool _dnsNoInternet;
 
+    /// <summary>Имя поднятого рядом чужого VPN-туннеля при полном отказе прямых DNS-проб (отчёт NZ-0B7883, 25.12).</summary>
+    private string? _dnsForeignTunnel;
+
     /// <summary>Короткая причина последнего провала прямой пробы основного и запасного DNS (для журнала sing-box).</summary>
     private string? _lastPrimaryDnsFailure;
     private string? _lastSpareDnsFailure;
@@ -958,6 +969,21 @@ public sealed class SingBoxService : SupervisedService
 
     /// <summary>Сколько после пробуждения не объявлять туннель и DNS сломанными, пока переподключаются сеть и моды.</summary>
     internal TimeSpan ResumeGrace { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Короткое окно стабилизации после возврата физического сетевого адаптера
+    /// (отчёт NZ-BBFAEF, 24.12: пока поднимаются DHCP/роутер, не выставляем ложный DnsDown).
+    /// </summary>
+    internal TimeSpan NetworkReturnGrace { get; init; } = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// Число полных промахов всех прямых DNS-ступеней подряд для объявления <see cref="SupervisedService.DnsDown"/>.
+    /// 3 промаха (~20–25 с с шагом перепроверки 5 с) вместо 2 (~11 с) отсеивают 15–20-секундные просадки
+    /// маршрута у провайдера без ложного тоста отчёта (отчёт NZ-0B7883, 25.12).
+    /// </summary>
+    internal const int DefaultDnsAllFailThreshold = 3;
+
+    internal int DnsAllFailThreshold { get; init; } = DefaultDnsAllFailThreshold;
 
     /// <summary>Проверка наличия физической сети (переопределяется в тестах).</summary>
     internal Func<bool> NetworkUp { get; init; } = PhysicalNetwork.Up;
@@ -982,6 +1008,9 @@ public sealed class SingBoxService : SupervisedService
     private long _resumeGraceUntilTicks;
     private bool _resumeNeedsVerify;
     private bool _resumeDnsSuppressNoted;
+    private bool _networkWasDown;
+    private long _networkReturnGraceUntilTicks;
+    private bool _networkReturnDnsSuppressNoted;
     private int _dnsAllFailStreak;
     private int _dnsDownRecheckTicks;
 
@@ -989,11 +1018,29 @@ public sealed class SingBoxService : SupervisedService
 
     private bool InResumeGrace => _resumeGraceUntilTicks != 0 && TickCount64() < _resumeGraceUntilTicks;
 
+    private bool InNetworkReturnGrace => _networkReturnGraceUntilTicks != 0 && TickCount64() < _networkReturnGraceUntilTicks;
+
+    private bool HasPendingNetworkReturnGrace => _networkReturnGraceUntilTicks != 0;
+
+    private int EffectiveDnsAllFailThreshold => Math.Max(1, DnsAllFailThreshold);
+
     private bool ShouldRunFastDnsCheck(bool inResumeGrace) =>
         !_directDnsMeasured
-        || _dnsAllFailStreak == 1
+        || (_dnsAllFailStreak > 0 && _dnsAllFailStreak < EffectiveDnsAllFailThreshold)
         || (_resumeNeedsVerify && inResumeGrace)
+        || HasPendingNetworkReturnGrace
+        || (_networkWasDown && NetworkUp())
         || (DnsDown && (++_dnsDownRecheckTicks % 2 == 0));
+
+    public override void OnNetworkReturned()
+    {
+        _networkWasDown = false;
+        _dnsAllFailStreak = 0;
+        _networkReturnDnsSuppressNoted = false;
+        _networkReturnGraceUntilTicks = NetworkReturnGrace > TimeSpan.Zero
+            ? TickCount64() + (long)NetworkReturnGrace.TotalMilliseconds
+            : 0;
+    }
 
     public override async Task OnSystemResumeAsync(CancellationToken cancellationToken)
     {
@@ -1004,6 +1051,9 @@ public sealed class SingBoxService : SupervisedService
             : 0;
         _resumeNeedsVerify = true;
         _resumeDnsSuppressNoted = false;
+        _networkWasDown = false;
+        _networkReturnGraceUntilTicks = 0;
+        _networkReturnDnsSuppressNoted = false;
         _dnsAllFailStreak = 0;
         _dnsDownRecheckTicks = 0;
         _directDnsAnswers = 0;
@@ -1030,6 +1080,7 @@ public sealed class SingBoxService : SupervisedService
             _spareOk = false;
             _dnsBlockedByFirewall = false;
             _dnsNoInternet = false;
+            _dnsForeignTunnel = null;
             _lastPrimaryDnsFailure = null;
             _lastSpareDnsFailure = null;
             _directDnsMeasured = false;
@@ -1169,8 +1220,22 @@ public sealed class SingBoxService : SupervisedService
     /// <returns><c>true</c>, если хотя бы одна прямая ступень DNS (основной DoH, TCP или запасной) ответила в этом замере.</returns>
     private async Task<bool> MeasureDirectDnsAsync(CancellationToken cancellationToken)
     {
-        if (IsSuspended || !NetworkUp())
+        if (IsSuspended)
             return false;
+
+        if (!NetworkUp())
+        {
+            // Физический адаптер пропал: не переносим прежний промах через обрыв кабеля/Wi-Fi
+            // и открываем короткое окно стабилизации после возврата сети (отчёт NZ-BBFAEF, 24.12).
+            _dnsAllFailStreak = 0;
+            _networkWasDown = true;
+            _networkReturnGraceUntilTicks = 0;
+            _networkReturnDnsSuppressNoted = false;
+            return false;
+        }
+
+        if (_networkWasDown)
+            OnNetworkReturned();
 
         _directDns ??= DnsUpstream.FromConfig(_configPath);
 
@@ -1245,8 +1310,11 @@ public sealed class SingBoxService : SupervisedService
             if (tcpOk || spareOk)
             {
                 _dnsAllFailStreak = 0;
+                _networkReturnGraceUntilTicks = 0;
+                _networkReturnDnsSuppressNoted = false;
                 _dnsBlockedByFirewall = false;
                 _dnsNoInternet = false;
+                _dnsForeignTunnel = null;
                 _lastPrimaryDnsFailure = primaryFailure;
                 _lastSpareDnsFailure = spareFailure;
                 _directDnsOk = false;
@@ -1256,52 +1324,80 @@ public sealed class SingBoxService : SupervisedService
             }
 
             // Молчат ВСЕ прямые ступени (основной DoH, TCP и запасной) — частый признак
-            // засыпания Wi-Fi в Modern Standby или минутной просадки сети (инцидент 10.12).
-            // Не объявляем DnsDown с первого промаха и во время окна восстановления после сна:
-            // перепроверим на следующем тике (через 5 с) и зафиксируем отказ на втором подряд.
-            if (!NetworkUp() || InResumeGrace)
+            // засыпания Wi-Fi в Modern Standby, обрыва адаптера или короткой просадки сети
+            // (инцидент 10.12, отчёты NZ-BBFAEF и NZ-0B7883).
+            if (!NetworkUp())
+            {
+                _dnsAllFailStreak = 0;
+                _networkWasDown = true;
+                _networkReturnGraceUntilTicks = 0;
+                _networkReturnDnsSuppressNoted = false;
+                return false;
+            }
+
+            if (InResumeGrace || InNetworkReturnGrace)
             {
                 if (InResumeGrace && !_resumeDnsSuppressNoted)
                 {
                     _resumeDnsSuppressNoted = true;
                     Note("DNS: все прямые ступени молчат в окне пробуждения после сна — DnsDown пока отложен.");
                 }
+                else if (InNetworkReturnGrace && !_networkReturnDnsSuppressNoted)
+                {
+                    _networkReturnDnsSuppressNoted = true;
+                    Note("DNS: все прямые ступени молчат сразу после возврата сети — DnsDown пока отложен.");
+                }
 
                 return false;
             }
 
-            if (_dnsAllFailStreak < 2)
+            // Окно возврата сети истекло — сбрасываем его, чтобы не держать ускоренный опрос вечно.
+            if (_networkReturnGraceUntilTicks != 0)
+            {
+                _networkReturnGraceUntilTicks = 0;
+                _networkReturnDnsSuppressNoted = false;
+            }
+
+            int threshold = EffectiveDnsAllFailThreshold;
+            if (_dnsAllFailStreak < threshold)
                 _dnsAllFailStreak++;
 
-            if (_dnsAllFailStreak < 2)
+            if (_dnsAllFailStreak < threshold)
             {
-                Note("DNS: первый промах всех прямых ступеней — перепроверю через 5 с перед переключением.");
+                Note($"DNS: промах всех прямых ступеней ({_dnsAllFailStreak}/{threshold}) — перепроверю через 5 с перед переключением.");
                 return false;
             }
+
+            bool hasMockedDnsProbes = ProbePrimaryDnsAsync is not null
+                || ProbePrimaryDnsDetailedAsync is not null
+                || ProbePrimaryDnsReasonAsync is not null
+                || ProbeTcpDnsAsync is not null
+                || ProbeSpareDnsAsync is not null
+                || ProbeSpareDnsReasonAsync is not null;
 
             _dnsBlockedByFirewall = primaryBlocked || spareBlocked;
             if (_dnsBlockedByFirewall)
             {
                 _dnsNoInternet = false;
-            }
-            else if (ProbeInternetAsync is not null)
-            {
-                _dnsNoInternet = !await ProbeInternetAsync(cancellationToken).ConfigureAwait(false);
-            }
-            else if (ProbePrimaryDnsAsync is null
-                && ProbePrimaryDnsDetailedAsync is null
-                && ProbePrimaryDnsReasonAsync is null
-                && ProbeTcpDnsAsync is null
-                && ProbeSpareDnsAsync is null
-                && ProbeSpareDnsReasonAsync is null)
-            {
-                // Перед объявлением DnsDown убеждаемся, что на машине вообще есть прямой выход
-                // в интернет (иначе это обрыв сети/Wi-Fi, а не поломка выбранного резолвера — NZ-DA0B43, 24.12).
-                _dnsNoInternet = !await DnsUpstream.IsDirectInternetReachableAsync(cancellationToken).ConfigureAwait(false);
+                _dnsForeignTunnel = null;
             }
             else
             {
-                _dnsNoInternet = false;
+                if (ProbeInternetAsync is not null)
+                    _dnsNoInternet = !await ProbeInternetAsync(cancellationToken).ConfigureAwait(false);
+                else if (!hasMockedDnsProbes)
+                    // Перед объявлением DnsDown убеждаемся, что на машине вообще есть прямой выход
+                    // в интернет (иначе это обрыв сети/Wi-Fi, а не поломка выбранного резолвера — NZ-DA0B43, 24.12).
+                    _dnsNoInternet = !await DnsUpstream.IsDirectInternetReachableAsync(cancellationToken).ConfigureAwait(false);
+                else
+                    _dnsNoInternet = false;
+
+                if (IsSuspended)
+                    return false;
+
+                _dnsForeignTunnel = _dnsNoInternet
+                    ? null
+                    : DetectForeignTunnelForDns(hasMockedDnsProbes);
             }
 
             if (IsSuspended)
@@ -1317,8 +1413,11 @@ public sealed class SingBoxService : SupervisedService
 
         _dnsAllFailStreak = 0;
         _resumeDnsSuppressNoted = false;
+        _networkReturnGraceUntilTicks = 0;
+        _networkReturnDnsSuppressNoted = false;
         _dnsBlockedByFirewall = false;
         _dnsNoInternet = false;
+        _dnsForeignTunnel = null;
         _lastPrimaryDnsFailure = null;
         _lastSpareDnsFailure = null;
 
@@ -1500,7 +1599,24 @@ public sealed class SingBoxService : SupervisedService
             return prefix + $"резолвер {Primary} снова отвечает — имена спрашиваются у него{modeTag}.";
 
         var detail = FormatDnsFailureSuffix(step);
-        return prefix + DnsLadder.Notice(step, Primary, SpareWords, _dnsBlockedByFirewall, _dnsNoInternet) + detail + modeTag + ".";
+        return prefix + DnsLadder.Notice(step, Primary, SpareWords, _dnsBlockedByFirewall, _dnsNoInternet, _dnsForeignTunnel) + detail + modeTag + ".";
+    }
+
+    private string? DetectForeignTunnelForDns(bool hasMockedDnsProbes)
+    {
+        if (ProbeForeignTunnels is null && hasMockedDnsProbes)
+            return null;
+
+        try
+        {
+            var probe = ProbeForeignTunnels ?? Core.Diagnostics.OtherVpnScan.Tunnels;
+            var tunnels = probe(CurrentOurTunnelName()) ?? [];
+            return tunnels.Count > 0 ? FormatForeignTunnels(tunnels) : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     private string FormatDnsFailureSuffix(DnsLadder.Step step)
@@ -1525,7 +1641,7 @@ public sealed class SingBoxService : SupervisedService
     /// </summary>
     private void ShowDns(DnsLadder.Step step)
     {
-        DnsNotice = DnsLadder.Notice(step, Primary, SpareWords, _dnsBlockedByFirewall, _dnsNoInternet);
+        DnsNotice = DnsLadder.Notice(step, Primary, SpareWords, _dnsBlockedByFirewall, _dnsNoInternet, _dnsForeignTunnel);
         DnsDown = step == DnsLadder.Step.None;
 
         if (!DnsDown)
@@ -2035,10 +2151,14 @@ public sealed class SingBoxService : SupervisedService
         _lastDnsDownNotice = null;
         _resumeGraceUntilTicks = 0;
         _resumeNeedsVerify = false;
+        _networkWasDown = false;
+        _networkReturnGraceUntilTicks = 0;
+        _networkReturnDnsSuppressNoted = false;
         _dnsAllFailStreak = 0;
         _dnsDownRecheckTicks = 0;
         _dnsBlockedByFirewall = false;
         _dnsNoInternet = false;
+        _dnsForeignTunnel = null;
         _lastPrimaryDnsFailure = null;
         _lastSpareDnsFailure = null;
         DnsNotice = null;
@@ -2070,7 +2190,7 @@ public sealed class SingBoxService : SupervisedService
     /// Маркер в <see cref="SupervisedService.LastError"/> при <c>NZ-START-TIMEOUT</c>,
     /// когда рядом поднят чужой VPN-туннель (отчёт NZ-6AB1F0, 20.12).
     /// </summary>
-    internal const string ForeignTunnelConflictMarker = "поднят чужой туннель";
+    internal const string ForeignTunnelConflictMarker = DnsLadder.ForeignTunnelMarker;
 
     /// <summary>Проверка поднятых чужих VPN-туннелей при таймауте старта (переопределяется в тестах).</summary>
     internal Func<string, IReadOnlyList<Core.Diagnostics.OtherTunnel>>? ProbeForeignTunnels { get; set; }

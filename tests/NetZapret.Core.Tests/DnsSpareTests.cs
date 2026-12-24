@@ -219,6 +219,44 @@ public sealed class DnsSpareTests
     }
 
     /// <summary>
+    /// Отчёт NZ-0B7883 (25.12): при отказе DNS рядом с поднятым чужим VPN-туннелем
+    /// DnsLadder называет чужой туннель, Doctor не предлагает менять резолвер, а
+    /// ProblemDetector не поднимает всплывающий тост отчёта.
+    /// </summary>
+    [Fact]
+    public void ForeignTunnelDnsDownExplainsConflictAndSkipsReportToast()
+    {
+        var notice = DnsLadder.Notice(
+            DnsLadder.Step.None,
+            "Alibaba (223.5.5.5)",
+            "Google (8.8.4.4)",
+            foreignTunnel: "Tailscale (Tailscale Tunnel)");
+
+        Assert.NotNull(notice);
+        Assert.Contains(DnsLadder.ForeignTunnelMarker, notice);
+        Assert.Contains("Tailscale", notice);
+        Assert.DoesNotContain("выберите другой", notice, StringComparison.OrdinalIgnoreCase);
+
+        var state = new SupervisorState
+        {
+            SupervisorProcessId = Environment.ProcessId,
+            StartedAt = DateTimeOffset.Now,
+            Services =
+            [
+                new ServiceState { Name = DnsEngine.ServiceName, Health = ServiceHealth.Healthy, DnsNotice = notice, DnsDown = true },
+            ],
+        };
+
+        var check = Doctor.EngineDns(state);
+        Assert.NotNull(check);
+        Assert.Equal(DoctorLevel.Bad, check.Level);
+        Assert.False(check.OfferReport);
+        Assert.DoesNotContain("Выберите другой резолвер", check.Text);
+
+        Assert.Null(ProblemDetector.DetectFromState(state, supervisorAlive: true));
+    }
+
+    /// <summary>
     /// Ошибка проверки X.509-сертификата (подмена сертификата провайдером, роутером или
     /// антивирусом — отчёт NZ-2C3C98, 14.12) классифицируется как CERT, отдельно от TLS DROP.
     /// </summary>

@@ -66,13 +66,14 @@ public static class ProblemDetector
             return FromCrashingService(crashing);
 
         // Резолвер движка перестал отвечать полностью (кроме локальной блокировки брандмауэром /
-        // сторонним VPN вроде Cloudflare WARP [NZ-FW-BLOCKED] и полного обрыва прямого интернета
-        // [NZ-NO-INTERNET] — отчёты NZ-CB0469, NZ-DA0B43).
+        // сторонним VPN вроде Cloudflare WARP [NZ-FW-BLOCKED], полного обрыва прямого интернета
+        // [NZ-NO-INTERNET] и поднятого рядом чужого VPN-туннеля — отчёты NZ-CB0469, NZ-DA0B43, NZ-0B7883).
         var dnsDown = ordered.FirstOrDefault(s =>
             s.DnsDown
             && (s.DnsNotice is null
                 || (!s.DnsNotice.Contains(DnsLadder.FirewallBlockedCode, StringComparison.OrdinalIgnoreCase)
-                    && !s.DnsNotice.Contains(DnsLadder.NoInternetCode, StringComparison.OrdinalIgnoreCase))));
+                    && !s.DnsNotice.Contains(DnsLadder.NoInternetCode, StringComparison.OrdinalIgnoreCase)
+                    && !s.DnsNotice.Contains(DnsLadder.ForeignTunnelMarker, StringComparison.OrdinalIgnoreCase))));
         if (dnsDown is not null)
         {
             var scrubbedDns = dnsDown.DnsNotice is null ? null : LogSecrets.Scrub(dnsDown.DnsNotice);
