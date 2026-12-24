@@ -1751,15 +1751,21 @@ public static class WinwsOptimizer
             return false;
 
         int slash = token.IndexOf('/');
+        var addrPart = slash < 0 ? token : token[..slash];
+
+        if (!IPAddress.TryParse(addrPart, out var addr))
+            return false;
+
+        // Отсекаем сокращённые IPv4 вроде «42» или «1.2.3»: .NET превращает их в 0.0.0.42,
+        // а winws2 отвергает с «bad ip or subnet» и оставляет --ipset-ip= пустым.
+        if (addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && addrPart.Count(c => c == '.') != 3)
+            return false;
 
         if (slash < 0)
-            return IPAddress.TryParse(token, out _);
+            return true;
 
-        if (!IPAddress.TryParse(token[..slash], out var addr)
-            || !int.TryParse(token[(slash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out int bits))
-        {
+        if (!int.TryParse(token[(slash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out int bits))
             return false;
-        }
 
         int max = addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? 128 : 32;
         return bits >= 0 && bits <= max;

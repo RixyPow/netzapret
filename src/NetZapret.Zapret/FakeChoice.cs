@@ -384,28 +384,30 @@ public static class FakeChoice
             return 0;
 
         var declare = new List<string>();
-        // Учитываем уже объявленные в строке --blob=, чтобы не создать коллизию имён
-        // (например, если пресет или надстройка уже объявили nz_fake_<name> для другого файла).
+        // Учитываем все уже объявленные в строке --blob= (включая hex/inline без '@'),
+        // чтобы не выпустить дубль имени — winws2 завершается с ошибкой «duplicate blob name».
+        var declaredNames = DeclaredNames(arguments);
         var fileByName = new Dictionary<string, string>(Declarations(arguments), StringComparer.OrdinalIgnoreCase);
         var nameByFile = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
         int replaced = 0;
         int start = 0;
 
         while (start < arguments.Count)
         {
-            int end = arguments.IndexOf("--new", start);
+            int end = arguments.FindIndex(start, a => a.Equals("--new", StringComparison.OrdinalIgnoreCase));
 
             if (end < 0)
                 end = arguments.Count;
 
             var name = arguments.Skip(start).Take(end - start)
-                .FirstOrDefault(a => a.StartsWith("--name=", StringComparison.Ordinal))?["--name=".Length..];
+                .FirstOrDefault(a => a.StartsWith("--name=", StringComparison.OrdinalIgnoreCase))?["--name=".Length..];
 
             int slot = 0;
 
             for (int i = start; i < end && name is not null; i++)
             {
-                if (!arguments[i].StartsWith("--lua-desync=", StringComparison.Ordinal)
+                if (!arguments[i].StartsWith("--lua-desync=", StringComparison.OrdinalIgnoreCase)
                     || BlobOf(arguments[i]["--lua-desync=".Length..]) is null)
                 {
                     continue;
@@ -440,20 +442,34 @@ public static class FakeChoice
                 }
                 else if (!nameByFile.TryGetValue(swap.Blob, out blob!))
                 {
-                    // Защита от коллизии имён вроде fake-1.bin и fake_1.bin: оба дают одно
-                    // очищенное имя, поэтому при совпадении с другим файлом дописываем суффикс.
-                    var candidate = NameFor(swap.Blob);
+                    // Защита от коллизии имён вроде fake-1.bin и fake_1.bin, а также с уже
+                    // объявленными в пресете hex/inline --blob= под тем же именем.
+                    // Если тот же самый файл уже объявлен именно под этим nz_fake_-именем,
+                    // переиспользуем его без повторного --blob= (иначе winws2 падает с duplicate blob name).
+                    var baseName = NameFor(swap.Blob);
+                    var candidate = baseName;
                     int suffix = 2;
-                    while (fileByName.TryGetValue(candidate, out var other)
-                        && !string.Equals(other, swap.Blob, StringComparison.OrdinalIgnoreCase))
+                    bool alreadyDeclaredSameFile = false;
+
+                    while (declaredNames.Contains(candidate))
                     {
-                        candidate = $"{NameFor(swap.Blob)}_{suffix++}";
+                        if (fileByName.TryGetValue(candidate, out var existingFile)
+                            && string.Equals(existingFile, swap.Blob, StringComparison.OrdinalIgnoreCase))
+                        {
+                            alreadyDeclaredSameFile = true;
+                            break;
+                        }
+
+                        candidate = $"{baseName}_{suffix++}";
                     }
 
                     blob = candidate;
+                    declaredNames.Add(blob);
                     fileByName[blob] = swap.Blob;
                     nameByFile[swap.Blob] = blob;
-                    declare.Add($"--blob={blob}:@bin/{swap.Blob}");
+
+                    if (!alreadyDeclaredSameFile)
+                        declare.Add($"--blob={blob}:@bin/{swap.Blob}");
                 }
 
                 arguments[i] = "--lua-desync=" + WithBlob(arguments[i]["--lua-desync=".Length..], blob);
@@ -488,15 +504,39 @@ public static class FakeChoice
     /// <summary>Объявления <c>--blob=имя:@файл</c>: имя → имя файла.</summary>
     private static Dictionary<string, string> Declarations(IEnumerable<string> globals)
     {
-        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var arg in globals.Where(a => a.StartsWith("--blob=", StringComparison.Ordinal)))
+        foreach (var arg in globals.Where(a => a.StartsWith("--blob=", StringComparison.OrdinalIgnoreCase)))
         {
             var body = arg["--blob=".Length..];
             int colon = body.IndexOf(':');
 
             if (colon > 0 && body.Length > colon + 1 && body[colon + 1] == '@')
-                result.TryAdd(body[..colon], Path.GetFileName(body[(colon + 2)..]));
+            {
+                var target = body[(colon + 2)..];
+                if (!target.Contains(':'))
+                    result.TryAdd(body[..colon].Trim(), Path.GetFileName(target.Replace('\\', '/')));
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>Все объявленные имена <c>--blob=</c> (включая встроенные hex и файлы со смещением).</summary>
+    private static HashSet<string> DeclaredNames(IEnumerable<string> globals)
+    {
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var arg in globals.Where(a => a.StartsWith("--blob=", StringComparison.OrdinalIgnoreCase)))
+        {
+            var body = arg["--blob=".Length..];
+            int colon = body.IndexOf(':');
+            if (colon > 0)
+            {
+                var name = body[..colon].Trim();
+                if (name.Length > 0)
+                    result.Add(name);
+            }
         }
 
         return result;

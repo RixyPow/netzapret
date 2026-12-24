@@ -356,11 +356,12 @@ public static class DnsSurvey
         if (string.IsNullOrWhiteSpace(address))
             return null;
 
+        var clean = address.Trim().Trim('[', ']');
         var all = All;
 
-        return all.FirstOrDefault(p => p.Choosable && string.Equals(p.TlsAddress, address, StringComparison.Ordinal))
-            ?? all.FirstOrDefault(p => p.Choosable && DnsProviderAddresses.Matches(p, address))
-            ?? all.FirstOrDefault(p => p.Choosable && p.Udp.Contains(address, StringComparer.OrdinalIgnoreCase));
+        return all.FirstOrDefault(p => p.Choosable && string.Equals(p.TlsAddress, clean, StringComparison.OrdinalIgnoreCase))
+            ?? all.FirstOrDefault(p => p.Choosable && DnsProviderAddresses.Matches(p, clean))
+            ?? all.FirstOrDefault(p => p.Choosable && p.Udp.Contains(clean, StringComparer.OrdinalIgnoreCase));
     }
 
     /// <summary>

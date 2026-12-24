@@ -1455,7 +1455,13 @@ public sealed class SingBoxConfigCompiler
             }
         }
 
-        bootstrap = bootstrap || anyProfileNeedsBootstrap;
+        // При throughTunnel (включая ProxyStrict + Split-DNS) прямые failover-ступени запрещены:
+        // иначе сторож переключит clash_mode на dns-spare/dns-tcp и пустит DNS мимо VPN.
+        bool dnsTcpStep = !throughTunnel && options.DnsTcpStep;
+        bool dnsSpareStep = !throughTunnel && options.DnsSpareStep;
+        bool spareNeedsResolve = dnsSpareStep && !IPAddress.TryParse(options.DnsSpare!.TlsAddress, out _);
+
+        bootstrap = bootstrap || anyProfileNeedsBootstrap || spareNeedsResolve;
 
         bool localZonesUseRouter = options.HandleLocalZones && options.RouteLocalZonesToRouter && options.HasLocalZonesRouter;
         bool emitRouterServer = (localZonesUseRouter || anyRuleNeedsRouter) && options.HasLocalZonesRouter;
@@ -1487,11 +1493,6 @@ public sealed class SingBoxConfigCompiler
             servers.Add(fake);
         }
 
-        // При throughTunnel (включая ProxyStrict + Split-DNS) прямые failover-ступени запрещены:
-        // иначе сторож переключит clash_mode на dns-spare/dns-tcp и пустит DNS мимо VPN.
-        bool dnsTcpStep = !throughTunnel && options.DnsTcpStep;
-        bool dnsSpareStep = !throughTunnel && options.DnsSpareStep;
-
         // Ступень «по TCP» (только при явном разрешении AllowPlaintextTcpFallback или прежнем DnsViaAuto).
         if (dnsTcpStep)
         {
@@ -1513,6 +1514,9 @@ public sealed class SingBoxConfigCompiler
                 ["server"] = options.DnsSpare!.TlsAddress,
                 ["tls"] = new JsonObject { ["server_name"] = options.DnsSpare.TlsName },
             };
+
+            if (spareNeedsResolve)
+                spare["domain_resolver"] = BootstrapTag;
 
             if (options.DnsSpare.DohPath is { } path && path != "/dns-query")
                 spare["path"] = path;
@@ -3636,7 +3640,9 @@ public sealed class SingBoxConfigCompiler
                 // Смена портов (PortHopping). server_port рядом движок терпит
                 // (check и запуск, 24.10) и при смене не берёт; интервал —
                 // его же 30 секунд, своего в ссылках не пишут.
-                if (server.HopPorts is { } hopPorts)
+                // Нормализуем защитно: ненормализованный диапазон «20000-20050» или
+                // мусорная запись иначе валят весь конфиг sing-box («bad port range»).
+                if (PortHopping.Normalize(server.HopPorts) is { } hopPorts)
                 {
                     var ports = new JsonArray();
                     foreach (var range in PortHopping.Ranges(hopPorts))

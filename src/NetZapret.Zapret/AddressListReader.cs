@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 
 namespace NetZapret.Zapret;
@@ -188,26 +189,34 @@ public static class AddressListReader
     {
         var text = value.Trim();
 
-        if (text.Length == 0)
+        if (text.Length == 0 || text.Contains('%'))
             return null;
 
         int slash = text.IndexOf('/');
+        var addrPart = slash < 0 ? text : text[..slash];
+
+        if (!IPAddress.TryParse(addrPart, out var addr))
+            return null;
+
+        // Отсекаем сокращённые IPv4 вроде «42» или «1.2.3» (как в AddressOwners / WinwsOptimizer).
+        if (addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && addrPart.Count(c => c == '.') != 3)
+            return null;
+
+        int max = addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? 128 : 32;
 
         if (slash >= 0)
         {
-            if (!IPAddress.TryParse(text[..slash], out var addr) || !int.TryParse(text[(slash + 1)..], out int prefix))
+            if (!int.TryParse(text[(slash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out int prefix)
+                || prefix < 0 || prefix > max)
+            {
                 return null;
+            }
 
-            int max = addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? 128 : 32;
-            return prefix >= 0 && prefix <= max ? text : null;
+            return $"{addr}/{prefix}";
         }
-
-        if (!IPAddress.TryParse(text, out var address))
-            return null;
 
         // route_address принимает только префиксы, а в списках Zapret
         // встречаются голые адреса.
-        int bits = address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? 128 : 32;
-        return $"{address}/{bits}";
+        return $"{addr}/{max}";
     }
 }

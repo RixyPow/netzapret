@@ -89,6 +89,45 @@ internal static class PresetAddonHelpers
         return alias;
     }
 
+    /// <summary>
+    /// Добавляет объявление <c>--blob=&lt;alias&gt;:...</c> либо заменяет уже существующее с тем же именем
+    /// (убирая возможные дубли, иначе <c>winws2.exe</c> завершается с «duplicate blob name»).
+    /// </summary>
+    public static bool UpsertBlobDeclaration(List<string> globals, string alias, string declaration)
+    {
+        var prefix = $"--blob={alias}:";
+        int existing = -1;
+
+        for (int i = 0; i < globals.Count; i++)
+        {
+            if (globals[i].StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                existing = i;
+                break;
+            }
+        }
+
+        if (existing < 0)
+        {
+            globals.Add(declaration);
+            return true;
+        }
+
+        bool changed = !string.Equals(globals[existing], declaration, StringComparison.Ordinal);
+        globals[existing] = declaration;
+
+        for (int i = globals.Count - 1; i > existing; i--)
+        {
+            if (globals[i].StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                globals.RemoveAt(i);
+                changed = true;
+            }
+        }
+
+        return changed;
+    }
+
     public static IReadOnlyList<string>? ResolveSteps(
         string? recipeId,
         ZapretPreset preset,

@@ -482,7 +482,10 @@ public static class DnsPath
                 FromLiveConfig: true);
         }
 
-        if (tag == SingBoxOptions.DnsRouterTag || type == "udp" && detour is null && tag.Contains("router", StringComparison.OrdinalIgnoreCase))
+        if (tag == SingBoxOptions.DnsRouterTag
+            || (type == "udp" && detour is null
+                && (tag.Contains("router", StringComparison.OrdinalIgnoreCase)
+                    || !string.IsNullOrWhiteSpace((string?)server?["bind_interface"]))))
         {
             return new DnsResolutionInfo(
                 DnsResolutionKind.Router,

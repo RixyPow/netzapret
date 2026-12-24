@@ -304,6 +304,7 @@ public static class TunnelCapture
             || parts[0].Contains('%')
             || !IPAddress.TryParse(parts[0], out var address)
             || address.AddressFamily != AddressFamily.InterNetwork
+            || parts[0].Count(c => c == '.') != 3
             || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int bits)
             || bits is < 8 or > 32)
         {
@@ -358,6 +359,9 @@ public static class TunnelCapture
         var parts = cidr.Trim().Split('/');
 
         if (parts.Length > 2 || parts[0].Contains('%') || !IPAddress.TryParse(parts[0], out var address))
+            return null;
+
+        if (address.AddressFamily == AddressFamily.InterNetwork && parts[0].Count(c => c == '.') != 3)
             return null;
 
         int width = address.AddressFamily switch

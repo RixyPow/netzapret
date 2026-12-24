@@ -238,16 +238,15 @@ public static class YoutubeAddon
                     if (!IsVideoQuicSection(sections[i]))
                         continue;
 
-                    var updated = ReplaceFakeBlob(sections[i], quicBlob);
+                    var updated = ReplaceFakeBlob(sections[i], quicBlob, out bool referencesTarget);
                     if (!ReferenceEquals(updated, sections[i]))
-                    {
                         sections[i] = updated;
+                    if (referencesTarget)
                         quicBlobUsed = true;
-                    }
                 }
 
-                if (quicBlobUsed && quicBlobDecl is not null && !globals.Contains(quicBlobDecl))
-                    globals.Add(quicBlobDecl);
+                if (quicBlobUsed && quicBlobDecl is not null)
+                    PresetAddonHelpers.UpsertBlobDeclaration(globals, QuicBlobAlias, quicBlobDecl);
             }
 
             if (tune.QuicUpgrade)
@@ -575,9 +574,10 @@ public static class YoutubeAddon
         IReadOnlySet<string> declaredBlobs) =>
         PresetAddonHelpers.ResolveSteps(recipeId, preset, providers, declaredBlobs);
 
-    private static ZapretSection ReplaceFakeBlob(ZapretSection section, string blobName)
+    private static ZapretSection ReplaceFakeBlob(ZapretSection section, string blobName, out bool referencesTarget)
     {
         bool changed = false;
+        referencesTarget = false;
         var raw = new List<string>(section.RawArguments.Count);
         var recipes = new List<string>(section.DesyncRecipes.Count);
 
@@ -594,6 +594,7 @@ public static class YoutubeAddon
                     parts.Insert(1, "blob=" + blobName);
 
                 var updated = string.Join(':', parts);
+                referencesTarget = true;
                 if (!string.Equals(updated, step, StringComparison.Ordinal))
                     changed = true;
                 raw.Add("--lua-desync=" + updated);

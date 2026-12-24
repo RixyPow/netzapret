@@ -204,18 +204,20 @@ public static class DiscordAddon
                 if (!IsVoiceL7Section(sections[i]) && !IsVoiceIpFallbackSection(sections[i]))
                     continue;
 
-                var updated = ReplaceFakeBlob(sections[i], voiceBlob);
+                var updated = ReplaceFakeBlob(sections[i], voiceBlob, out bool referencesTarget);
                 if (!ReferenceEquals(updated, sections[i]))
                 {
                     sections[i] = updated;
-                    voiceBlobUsed = true;
                     changed = true;
                 }
+
+                if (referencesTarget)
+                    voiceBlobUsed = true;
             }
         }
 
-        if (voiceBlobUsed && voiceBlobDecl is not null && !globals.Contains(voiceBlobDecl))
-            globals.Add(voiceBlobDecl);
+        if (voiceBlobUsed && voiceBlobDecl is not null && PresetAddonHelpers.UpsertBlobDeclaration(globals, VoiceBlobAlias, voiceBlobDecl))
+            changed = true;
 
         return changed
             ? preset with { GlobalArguments = globals, Sections = sections }
@@ -513,11 +515,12 @@ public static class DiscordAddon
         return section with { RawArguments = raw };
     }
 
-    private static ZapretSection ReplaceFakeBlob(ZapretSection section, string blob)
+    private static ZapretSection ReplaceFakeBlob(ZapretSection section, string blob, out bool referencesTarget)
     {
         var raw = section.RawArguments.ToList();
         var recipes = section.DesyncRecipes.ToList();
         bool changed = false;
+        referencesTarget = false;
         int recipeIndex = 0;
 
         for (int i = 0; i < raw.Count; i++)
@@ -531,6 +534,7 @@ public static class DiscordAddon
                 var updatedStep = string.Join(':', step.Split(':').Select((p, idx) =>
                     idx > 0 && p.StartsWith("blob=", StringComparison.Ordinal) ? "blob=" + blob : p));
 
+                referencesTarget = true;
                 if (updatedStep != step)
                 {
                     raw[i] = "--lua-desync=" + updatedStep;
