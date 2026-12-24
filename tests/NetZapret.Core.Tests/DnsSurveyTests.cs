@@ -249,6 +249,27 @@ public sealed class DnsSurveyTests
         Assert.False(handler.UseProxy);
     }
 
+    [Fact]
+    public void MagicDns_is_registered_in_catalog_and_intermediaries()
+    {
+        var provider = Assert.Single(DnsSurvey.Providers, p => p.Name == "MagicDNS");
+        Assert.True(provider.Choosable);
+        Assert.Equal(DnsGroup.Intermediary, provider.Group);
+        Assert.Empty(provider.Udp);
+        Assert.Equal("217.144.190.216", provider.TlsAddress);
+        Assert.Equal("dns.magicdns.ru", provider.TlsName);
+        Assert.Equal("/dns-query", provider.DohPath);
+        Assert.True(provider.AddressesByName);
+        Assert.True(DnsProviderAddresses.Matches(provider, "217.144.190.216"));
+        Assert.True(DnsProviderAddresses.Matches(provider, "109.120.187.249"));
+
+        var intermediary = IntermediaryDns.ByKey("magicdns");
+        Assert.NotNull(intermediary);
+        Assert.Equal("MagicDNS", intermediary.Name);
+        Assert.Equal("dns.magicdns.ru", intermediary.DohName);
+        Assert.Equal(["217.144.190.216", "109.120.187.249"], intermediary.Fallback);
+    }
+
     /// <summary>
     /// Отчёт NZ-D670AC (23.12): <c>WSAEADDRNOTAVAIL (10049)</c> при сбитой привязке интерфейса
     /// или сетевом фильтре антивируса (Dr.Web WFP) не должен маскироваться под сетевой <c>SYN DROP</c>.

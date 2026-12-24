@@ -276,41 +276,48 @@ public static class DnsSurvey
             Note: "китайский, без фильтрации", Group: DnsGroup.Open,
             UdpV6: ["2400:3200::1", "2400:3200:baba::1"]),
 
-        // Посредники («Для ИИ» в Zapret GUI 21.1.7.314 — все девять серверов с обновлением по имени DoH).
-        new("Zapret DNS", [], "104.21.15.208", "dns.zapret.moe",
+        // Посредники («Для ИИ» в Zapret GUI 22.0.1.95 — все девять серверов с обновлением по имени DoH;
+        // стартовые IP сверены живыми A-записями и DoH-пробами 24.12).
+        new("Zapret DNS", [], "188.114.97.1", "dns.zapret.moe",
             Note: "сервер проекта Zapret, нейросети и Spotify — через его прокси",
             Group: DnsGroup.Intermediary,
             Services: ["chatgpt.com", "claude.ai", "gemini.google.com", "open.spotify.com", "grok.com", "twitch.tv"],
             AddressesByName: true,
-            FormerAddresses: ["172.67.164.60", "144.31.82.230", "83.217.211.149", "38.180.241.191"]),
-        new("Comss.one", ["141.133.183.77", "141.133.184.24"], "141.133.183.77", "dns.comss.one",
+            FormerAddresses: ["188.114.96.1", "104.21.15.208", "172.67.164.60", "144.31.82.230", "83.217.211.149", "38.180.241.191"]),
+        new("Comss.one", ["94.250.253.55", "91.107.124.176"], "94.250.253.55", "dns.comss.one",
             Note: "нейросети, без рекламы", Group: DnsGroup.Intermediary,
-            AddressesByName: true, FormerAddresses: ["141.133.184.24", "83.220.169.155", "212.109.195.93", "155.212.172.101"]),
+            AddressesByName: true, FormerAddresses: ["91.107.124.176", "45.8.146.108", "141.133.183.77", "141.133.184.24", "83.220.169.155", "212.109.195.93", "155.212.172.101"]),
         new("AstraCat", ["135.106.217.200", "135.106.197.22"], "135.106.217.200", "dns.astracat.network",
             Note: "ChatGPT, без рекламы", Group: DnsGroup.Intermediary,
             AddressesByName: true, FormerAddresses: ["135.106.197.22"]),
-        new("GeoHide", ["37.230.192.51", "193.233.112.88"], "37.230.192.51", "geohide.ru",
+        new("GeoHide", ["143.20.64.192", "5.83.158.212"], "143.20.64.192", "geohide.ru",
             Note: "ChatGPT, Grok, Notion", Group: DnsGroup.Intermediary,
-            AddressesByName: true, FormerAddresses: ["193.233.112.67", "193.233.112.68", "193.233.112.88"]),
-        new("GeoHide EU", ["5.175.161.3", "5.175.161.40"], "5.175.161.40", "eu.geohide.ru",
+            AddressesByName: true, FormerAddresses: ["5.83.158.212", "37.230.192.51", "193.233.112.67", "193.233.112.68", "193.233.112.88"]),
+        new("GeoHide EU", ["37.221.93.128", "45.131.64.204"], "37.221.93.128", "eu.geohide.ru",
             Note: "ChatGPT, узлы в Европе", Group: DnsGroup.Intermediary,
-            AddressesByName: true, FormerAddresses: ["5.175.161.3", "37.221.93.128", "37.221.93.141", "45.13.237.213"]),
+            AddressesByName: true, FormerAddresses: ["45.131.64.204", "5.175.161.40", "5.175.161.3", "37.221.93.141", "45.13.237.213"]),
         new("GeoHide US", ["192.255.159.240", "192.255.159.241"], "192.255.159.240", "us.geohide.ru",
             Note: "ChatGPT, узлы в США", Group: DnsGroup.Intermediary,
-            AddressesByName: true, FormerAddresses: ["192.255.159.241"]),
+            AddressesByName: true, FormerAddresses: ["192.255.159.241", "192.3.233.253"]),
         new("Malw.link", ["179.254.166.171", "164.5.224.81"], "179.254.166.171", "dns.malw.link",
             Note: "нейросети и сайты", Group: DnsGroup.Intermediary,
             AddressesByName: true, FormerAddresses: ["164.5.224.81"],
             UdpV6: ["2a12:bec4:1bb0:27dd::2", "2a13:82c0:0:d::3"]),
-        // Bezmezhau: DoH отвечает на втором адресе (31.58.216.201), а 143.20.64.55 — по DoT/UDP (замер 26.11).
-        new("Bezmezhau", ["31.58.216.201", "143.20.64.55"], "31.58.216.201", "dns.bezmezhau.com",
+        // Bezmezhau: 24.12 в A-записи и по DoH отвечает 143.20.64.55 (238 мс); 31.58.216.201 молчит по DoH.
+        new("Bezmezhau", ["143.20.64.55", "31.58.216.201"], "143.20.64.55", "dns.bezmezhau.com",
             Note: "ChatGPT и Claude", Group: DnsGroup.Intermediary,
-            AddressesByName: true, FormerAddresses: ["143.20.64.55"]),
-        // DNS-AI: обычный DNS наружу не отдаёт (encrypted_only); DoH на 194.87.196.13 и 45.151.102.219.
-        new("DNS-AI", [], "194.87.196.13", "dns.dns-ai.ru",
+            AddressesByName: true, FormerAddresses: ["31.58.216.201"]),
+        // DNS-AI: обычный DNS наружу не отдаёт (encrypted_only); актуальная A-запись 24.12 — 45.15.184.29.
+        new("DNS-AI", [], "45.15.184.29", "dns.dns-ai.ru",
             Note: "нейросети, без рекламы", Group: DnsGroup.Intermediary,
-            AddressesByName: true, FormerAddresses: ["45.151.102.219", "192.144.59.14", "186.246.49.127"],
+            AddressesByName: true, FormerAddresses: ["194.87.196.13", "45.151.102.219", "192.144.59.14", "186.246.49.127"],
             UdpV6: ["2a0d:8480:0:67c::14", "2a0a:2b41:0:500d::53"]),
+        // MagicDNS (замер 24.12): порт 53 отключён (encrypted_only); DoH (:443) и DoT (:853)
+        // отвечают на обоих узлах dns.magicdns.ru (217.144.190.216 и 109.120.187.249) с валидным
+        // сертификатом на dns.magicdns.ru; проксирует ~60 сервисов ИИ и Spotify, режет рекламу (AdGuard).
+        new("MagicDNS", [], "217.144.190.216", "dns.magicdns.ru",
+            Note: "нейросети, Spotify, без рекламы", Group: DnsGroup.Intermediary,
+            AddressesByName: true, FormerAddresses: ["109.120.187.249"]),
 
         // Только для обзора открытого DNS (без DoH или не годятся в апстрим туннеля).
         new("DNS.Watch", ["84.200.69.80", "84.200.70.40"],

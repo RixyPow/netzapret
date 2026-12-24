@@ -125,6 +125,7 @@ public static class IntermediaryDns
         new("Comss DNS", "comss", "dns.comss.one", ["141.133.183.77", "141.133.184.24", "155.212.172.101", "212.109.221.20", "212.109.195.93"]),
         new("Malw.link", "malw", "dns.malw.link", ["179.254.166.171", "164.5.224.81"]),
         new("DNS-AI", "dns-ai", "dns.dns-ai.ru", ["194.87.196.13", "45.151.102.219"]),
+        new("MagicDNS", "magicdns", "dns.magicdns.ru", ["217.144.190.216", "109.120.187.249"]),
         new("AstraCat", "astracat", "dns.astracat.network", ["135.106.217.200", "135.106.197.22"]),
         new("GeoHide", "geohide", "geohide.ru", ["37.230.192.51", "193.233.112.88"]),
         new("GeoHide EU", "geohide-eu", "eu.geohide.ru", ["5.175.161.3", "5.175.161.40", "143.20.64.192"]),
