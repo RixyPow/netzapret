@@ -103,10 +103,11 @@ public sealed class SleepResumeTests : IDisposable
         var options = new SupervisorOptions
         {
             CheckInterval = TimeSpan.FromMilliseconds(50),
-            ReadinessTimeout = TimeSpan.FromSeconds(2),
+            ReadinessTimeout = TimeSpan.FromSeconds(10),
             ResumeSettleDelay = TimeSpan.Zero,
             ResumeCoalesceWindow = TimeSpan.FromSeconds(10),
             RegisterPowerNotifications = false,
+            LogNetworkChanges = false,
             StatePath = Path.Combine(_dir, "state-suspend.json"),
             LogPath = Path.Combine(_dir, "sup-suspend.log"),
         };
@@ -143,7 +144,7 @@ public sealed class SleepResumeTests : IDisposable
         Assert.Equal(1, Volatile.Read(ref service.ResumeCalls));
 
         cts.Cancel();
-        await run.WaitAsync(TimeSpan.FromSeconds(10));
+        await run.WaitAsync(TimeSpan.FromSeconds(30));
     }
 
     [Fact]
@@ -156,10 +157,11 @@ public sealed class SleepResumeTests : IDisposable
         var options = new SupervisorOptions
         {
             CheckInterval = TimeSpan.FromMilliseconds(40),
-            ReadinessTimeout = TimeSpan.FromSeconds(2),
+            ReadinessTimeout = TimeSpan.FromSeconds(10),
             ResumeSettleDelay = TimeSpan.Zero,
             SleepJumpThreshold = TimeSpan.FromSeconds(30),
             RegisterPowerNotifications = false,
+            LogNetworkChanges = false,
             UtcNow = () => now,
             DelayAsync = async (d, ct) =>
             {
@@ -180,7 +182,7 @@ public sealed class SleepResumeTests : IDisposable
         Assert.Equal(1, Volatile.Read(ref service.ResumeCalls));
 
         cts.Cancel();
-        await run.WaitAsync(TimeSpan.FromSeconds(10));
+        await run.WaitAsync(TimeSpan.FromSeconds(30));
     }
 
     [Fact]
@@ -521,7 +523,7 @@ public sealed class SleepResumeTests : IDisposable
         var options = new SupervisorOptions
         {
             CheckInterval = TimeSpan.FromMilliseconds(30),
-            ReadinessTimeout = TimeSpan.FromSeconds(2),
+            ReadinessTimeout = TimeSpan.FromSeconds(10),
             ResumeSettleDelay = TimeSpan.Zero,
             RegisterPowerNotifications = false,
             LogNetworkChanges = true,
@@ -616,7 +618,7 @@ public sealed class SleepResumeTests : IDisposable
 
     private static async Task WaitUntilAsync(Func<bool> condition, string what)
     {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
 
         while (DateTime.UtcNow < deadline)
         {

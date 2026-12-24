@@ -346,7 +346,7 @@ public sealed class ProcessSupervisor : IDisposable
                             handledSuspendGen = power.SuspendGeneration;
                             lastResumeHandledUtc = _options.UtcNow();
                             handledNetGen = Volatile.Read(ref networkEventGen);
-                            if (_options.LogNetworkChanges)
+                            if (_options.LogNetworkChanges && !cancellationToken.IsCancellationRequested)
                                 lastNetwork = SafeReadPrimaryNetwork();
                         }
                         else
@@ -649,7 +649,7 @@ public sealed class ProcessSupervisor : IDisposable
             }
         }
 
-        if (power.IsSuspended)
+        if (power.IsSuspended || cancellationToken.IsCancellationRequested)
             return false;
 
         await CheckAllAsync(power, cancellationToken);
@@ -969,6 +969,8 @@ public sealed class ProcessSupervisor : IDisposable
             Func<TimeSpan, CancellationToken, Task>? customDelay,
             CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             Task waitTask;
             long observedGen;
             lock (_gate)
