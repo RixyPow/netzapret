@@ -411,14 +411,14 @@ public sealed class AuditSwarmGuiTests
                     Pump(30);
 
                     toggle.Invoke(bar, [bar, new RoutedEventArgs()]);
-                    Pump(320);
+                    PumpUntil(() => !surface.HasAnimatedProperties && Math.Abs(surface.Opacity - 1.0) < 0.01, timeoutMs: 2000);
 
                     // Устаревший Completed закрытия не должен захлопнуть заново открытый Popover.
                     Assert.True(bar.IsPopoverOpen);
                     Assert.Equal(1.0, surface.Opacity, precision: 2);
 
                     bar.ClosePopover();
-                    Pump(240);
+                    PumpUntil(() => !bar.IsPopoverOpen, timeoutMs: 2000);
                     window.Hide();
                 }
                 finally
@@ -621,7 +621,7 @@ public sealed class AuditSwarmGuiTests
                 main.ApplyRail(compact: true, animate: true);
                 Pump(40);
                 main.ApplyRail(compact: false, animate: true);
-                Pump(320);
+                PumpUntil(() => Math.Abs(main.RailBorder.Width - 236) < 0.1 && !main.RailBorder.HasAnimatedProperties, timeoutMs: 2000);
 
                 Assert.Equal(236, main.RailBorder.Width, precision: 1);
                 Assert.Equal(Visibility.Visible, main.LogoText.Visibility);
@@ -635,13 +635,13 @@ public sealed class AuditSwarmGuiTests
                 closePalette.Invoke(main, null);
                 Pump(25);
                 openPalette.Invoke(main, null);
-                Pump(220);
+                PumpUntil(() => !main.PaletteBox.HasAnimatedProperties && Math.Abs(main.PaletteBox.Opacity - 1.0) < 0.01, timeoutMs: 2000);
 
                 Assert.Equal(Visibility.Visible, main.PaletteLayer.Visibility);
                 Assert.Equal(1.0, main.PaletteBox.Opacity, precision: 2);
 
                 closePalette.Invoke(main, null);
-                Pump(180);
+                PumpUntil(() => main.PaletteLayer.Visibility == Visibility.Collapsed, timeoutMs: 2000);
                 Assert.Equal(Visibility.Collapsed, main.PaletteLayer.Visibility);
 
                 // Скрытие окна в трей немедленно останавливает опрос _pendingPoll.

@@ -204,7 +204,7 @@ public sealed class AuditWave3GuiTests
                 onKey.Invoke(main, [main.PaletteInput, enterArgs]);
                 Assert.Equal(0, calls);
 
-                Pump(160);
+                WaitUntil(() => main.PaletteLayer.Visibility == Visibility.Collapsed, maxMs: 2000);
                 Assert.Equal(Visibility.Collapsed, main.PaletteLayer.Visibility);
             }
             finally
@@ -887,7 +887,7 @@ public sealed class AuditWave3GuiTests
                 Assert.True(doctor.SearchPending);
 
                 host.Content = doctor;
-                Pump(60);
+                WaitUntil(() => !doctor.SearchPending, maxMs: 2000);
                 Assert.False(doctor.SearchPending);
 
                 // RoutesView: раздел прячется, а не пересоздаётся; отбор применяется при возврате.
@@ -902,7 +902,7 @@ public sealed class AuditWave3GuiTests
                 Assert.True(routes.SearchPending);
 
                 host.Content = routes;
-                Pump(60);
+                WaitUntil(() => !routes.SearchPending, maxMs: 2000);
                 Assert.False(routes.SearchPending);
             }
             finally
