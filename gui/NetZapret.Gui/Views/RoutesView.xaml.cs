@@ -3648,6 +3648,7 @@ public partial class RoutesView : UserControl, IConfigRefreshable
             }
 
             string note = string.Empty;
+            int pinnedCount = 0;
 
             if (special is RouteSpecial.ServicePin or RouteSpecial.RelayPin)
             {
@@ -3661,6 +3662,7 @@ public partial class RoutesView : UserControl, IConfigRefreshable
                 }
 
                 _ = HostsEditor.FlushDnsAsync();
+                pinnedCount = result?.Pinned ?? 0;
                 note = result is null ? " Пинов не поставлено — в записи нет адресов." : $" В hosts имён: {result.Pinned} в нашем блоке.";
             }
 
@@ -3677,6 +3679,9 @@ public partial class RoutesView : UserControl, IConfigRefreshable
             file = UserRulesFile.Load();
             file.SetSpecial(match, value, special, recipe, pin, hosts ?? (special == RouteSpecial.RelayPin ? old?.PinHosts : null), before: within);
             file.Save();
+
+            Journal.Write("маршруты", $"«{row.Title}»: поставлен {RouteSpecials.Describe(special, pin)}"
+                + (pinnedCount > 0 ? $", в hosts имён {pinnedCount}" : string.Empty));
 
             if (!IsLoaded)
                 return;

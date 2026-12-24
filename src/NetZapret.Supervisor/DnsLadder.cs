@@ -50,6 +50,9 @@ public static class DnsLadder
     /// <summary>Код ошибки в тексте <see cref="Notice"/>, когда исходящий DNS заблокирован WFP/брандмауэром.</summary>
     public const string FirewallBlockedCode = "NZ-FW-BLOCKED";
 
+    /// <summary>Код в тексте <see cref="Notice"/>, когда на машине пропал прямой выход в интернет целиком.</summary>
+    public const string NoInternetCode = "NZ-NO-INTERNET";
+
     /// <summary>
     /// Что сказать на «Главной» и в «Диагностике»; <c>null</c> — всё в порядке.
     /// </summary>
@@ -59,7 +62,16 @@ public static class DnsLadder
     /// <c>true</c>, если проба получила <c>WSAEACCES / 10013</c> (отчёт NZ-CB0469, 12.12:
     /// Cloudflare WARP / WFP / брандмауэр режут исходящие подключения к резолверу).
     /// </param>
-    public static string? Notice(Step step, string primary, string? spare, bool blockedByFirewall = false) => step switch
+    /// <param name="noInternet">
+    /// <c>true</c>, если контрольные узлы (Яндекс, 1.1.1.1, 8.8.8.8) не ответили по TCP мимо туннеля —
+    /// отпал прямой интернет целиком, а не конкретный DNS-резолвер (отчёт NZ-DA0B43, 24.12).
+    /// </param>
+    public static string? Notice(
+        Step step,
+        string primary,
+        string? spare,
+        bool blockedByFirewall = false,
+        bool noInternet = false) => step switch
     {
         Step.Direct => null,
         Step.Tcp => $"резолвер {primary} не отвечает по DoH — имена спрашиваются у него же по TCP",
@@ -68,6 +80,10 @@ public static class DnsLadder
         _ when blockedByFirewall =>
             $"[{FirewallBlockedCode}] исходящие запросы DNS ({primary}) блокирует брандмауэр, антивирус или сторонний VPN "
             + "(например, Cloudflare WARP) — отключите чужой VPN и проверьте исключения",
+        _ when noInternet =>
+            $"[{NoInternetCode}] нет прямого выхода в интернет (контрольные серверы не отвечают) — "
+            + $"резолверы DNS ({primary}{(spare is null ? string.Empty : $", {spare}")}) недоступны; "
+            + "проверьте подключение к сети, Wi-Fi или сторонний файрвол/VPN",
         _ => $"резолвер {primary} не отвечает" + (spare is null ? string.Empty : $", запасной {spare} тоже")
             + " — имена не разрешаются, сайты открываются с задержкой или не открываются",
     };

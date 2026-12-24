@@ -180,6 +180,45 @@ public sealed class DnsSpareTests
     }
 
     /// <summary>
+    /// Отчёт NZ-DA0B43 (24.12): при полном обрыве прямого интернета на ПК (контрольные узлы
+    /// не отвечают по TCP) DnsLadder выдаёт [NZ-NO-INTERNET], Doctor не советует менять резолвер,
+    /// а ProblemDetector не дёргает всплывающее предложение отправить отчёт.
+    /// </summary>
+    [Fact]
+    public void NoInternetDnsDownExplainsOutageAndSkipsReportToast()
+    {
+        var notice = DnsLadder.Notice(
+            DnsLadder.Step.None,
+            "Cloudflare (1.1.1.1)",
+            "Google (8.8.4.4)",
+            blockedByFirewall: false,
+            noInternet: true);
+
+        Assert.NotNull(notice);
+        Assert.Contains(DnsLadder.NoInternetCode, notice);
+        Assert.Contains("прямого выхода в интернет", notice);
+        Assert.DoesNotContain("выберите другой", notice, StringComparison.OrdinalIgnoreCase);
+
+        var state = new SupervisorState
+        {
+            SupervisorProcessId = Environment.ProcessId,
+            StartedAt = DateTimeOffset.Now,
+            Services =
+            [
+                new ServiceState { Name = DnsEngine.ServiceName, Health = ServiceHealth.Healthy, DnsNotice = notice, DnsDown = true },
+            ],
+        };
+
+        var check = Doctor.EngineDns(state);
+        Assert.NotNull(check);
+        Assert.Equal(DoctorLevel.Bad, check.Level);
+        Assert.False(check.OfferReport);
+        Assert.DoesNotContain("Выберите другой резолвер", check.Text);
+
+        Assert.Null(ProblemDetector.DetectFromState(state, supervisorAlive: true));
+    }
+
+    /// <summary>
     /// Ошибка проверки X.509-сертификата (подмена сертификата провайдером, роутером или
     /// антивирусом — отчёт NZ-2C3C98, 14.12) классифицируется как CERT, отдельно от TLS DROP.
     /// </summary>

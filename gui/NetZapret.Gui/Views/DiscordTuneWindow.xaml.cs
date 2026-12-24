@@ -631,11 +631,14 @@ public partial class DiscordTuneWindow : Window
             {
                 ShowSteps(4);
                 bool touchedVoice = tune.VoiceIpFallback || !string.IsNullOrWhiteSpace(tune.VoiceFakeBlob);
+                bool udpRegressed = before.Udp is { Responded: true } && after.Udp is { Responded: false, RouteReachable: false };
                 Status.Text = stepCleanup.Any && after.HealthyCount < after.MeasuredCount
                     ? "Помехи сняты и настройка применена, но часть служб Discord ещё не ответила — нажмите «Перемерить», чтобы подобрать рецепт уже по чистой сети."
-                    : touchedVoice && after.Udp is not { Responded: true }
-                        ? "Готово: TCP-части не хуже, настройка остаётся. Проверьте заход в голосовой канал Discord (при необходимости перезапустите клиент Discord); если голос не завёлся — откройте автонастройку снова или нажмите «Откатить»."
-                        : "Готово: стало не хуже — настройка остаётся.";
+                    : udpRegressed
+                        ? "TCP-части стали лучше, но проба UDP перестала отвечать — проверьте голос в Discord; если не работает, нажмите «Откатить»."
+                        : touchedVoice && after.Udp is not { Responded: true }
+                            ? "Готово: TCP-части не хуже, настройка остаётся. Проверьте заход в голосовой канал Discord (при необходимости перезапустите клиент Discord); если голос не завёлся — откройте автонастройку снова или нажмите «Откатить»."
+                            : "Готово: стало не хуже — настройка остаётся.";
                 SetDoneState(true);
                 return;
             }

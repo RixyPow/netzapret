@@ -649,6 +649,85 @@ public sealed class ProblemDetectorTests
         Assert.Contains("Произошёл сбой", normalPres.DialogText);
     }
 
+    /// <summary>
+    /// Отчёт NZ-8EA4C6 (24.12): пересылка IPv4 (<c>IPv4 forwarding</c>) на основном адаптере
+    /// ломает привязку интерфейса у <c>sing-box</c>. Проверяем распознавание в <c>EngineErrors</c>,
+    /// фильтрацию не-туннельных адаптеров в <c>NetworkSnapshot</c> и красную строку <c>Doctor</c>
+    /// без всплывающего предложения прислать отчёт.
+    /// </summary>
+    [Fact]
+    public void Ipv4ForwardingOnDefaultAdapterIsDiagnosedInEngineErrorsNetworkSnapshotAndDoctor()
+    {
+        const string warn = "WARN[0000] inbound/tun[tun-in]: IPv4 forwarding is enabled on Ethernet, "
+            + "which makes Windows ignore interface binding and route outbound connections back into the TUN; "
+            + "if it is enabled by Mobile Hotspot or Internet Connection Sharing, share the TUN interface instead";
+
+        var findings = EngineErrors.ScanReport(null, null, [("sing-box.log", warn)]);
+        var finding = Assert.Single(findings, f => f.Code == "NZ-SB-IPV4-FWD");
+        Assert.Contains("Мобильного хотспота", finding.Advice);
+
+        var routes = new[]
+        {
+            new NetworkSnapshot.ForwardRouteRow(
+                System.Net.Sockets.AddressFamily.InterNetwork,
+                System.Net.IPAddress.Any,
+                0,
+                System.Net.IPAddress.Parse("192.168.1.1"),
+                InterfaceIndex: 10,
+                Metric: 200),
+            new NetworkSnapshot.ForwardRouteRow(
+                System.Net.Sockets.AddressFamily.InterNetwork,
+                System.Net.IPAddress.Any,
+                0,
+                System.Net.IPAddress.Any,
+                InterfaceIndex: 20,
+                Metric: 0),
+        };
+        var adapters = new Dictionary<uint, NetworkSnapshot.AdapterInfo>
+        {
+            [10] = new("Ethernet", "Realtek PCIe Ethernet Controller",
+                System.Net.NetworkInformation.NetworkInterfaceType.Ethernet,
+                System.Net.NetworkInformation.OperationalStatus.Up),
+            [20] = new("netzapret0", "sing-tun Tunnel",
+                System.Net.NetworkInformation.NetworkInterfaceType.Tunnel,
+                System.Net.NetworkInformation.OperationalStatus.Up),
+        };
+
+        // У TUN netzapret0 forwarding включён штатно — попадает только физический Ethernet.
+        var badAdapters = NetworkSnapshot.FindIpv4ForwardingDefaultAdapters(routes, new HashSet<uint> { 10, 20 }, adapters);
+        Assert.Equal(["Ethernet"], badAdapters);
+
+        // Если forwarding включён только у TUN — проблем нет.
+        Assert.Empty(NetworkSnapshot.FindIpv4ForwardingDefaultAdapters(routes, new HashSet<uint> { 20 }, adapters));
+
+        // Doctor предупреждает в «Гибриде» и в «Десинке» с DNS-движком, без тоста отчёта;
+        // в «Десинке» без DNS-движка (TUN нет) молчит.
+        var hybrid = new NetZapret.Core.AppSettings
+        {
+            Mode = NetZapret.Core.Rules.OperatingMode.Selective,
+            DesyncEnabled = true,
+            TunnelEnabled = true,
+            WarpEnabled = true,
+        };
+        var check = Doctor.CheckIpv4Forwarding(hybrid, badAdapters);
+        Assert.NotNull(check);
+        Assert.Equal(DoctorLevel.Bad, check.Level);
+        Assert.False(check.OfferReport);
+        Assert.Contains("Ethernet", check.Text);
+        Assert.Contains("Мобильный хотспот", check.Text);
+        Assert.Null(ProblemDetector.FromDoctor([new("Другие VPN-клиенты", [check])]));
+
+        var desyncNoDns = new NetZapret.Core.AppSettings
+        {
+            Mode = NetZapret.Core.Rules.OperatingMode.DesyncOnly,
+            DesyncEnabled = true,
+            TunnelEnabled = false,
+            DnsEngineInDesync = false,
+            DnsVia = NetZapret.Core.DnsRoute.Direct,
+        };
+        Assert.Null(Doctor.CheckIpv4Forwarding(desyncNoDns, badAdapters));
+    }
+
     private static SupervisorState State(params ServiceState[] services) => new()
     {
         SupervisorProcessId = Environment.ProcessId,

@@ -330,10 +330,13 @@ public static class DiscordNodes
     {
         var log = ReadLogInsights(appData, root);
         var (foreignHosts, foreignFromFlowseal) = FindForeignDiscordHosts(hostsPath);
+        var ownPinnedHosts = FindOwnPinnedDiscordHosts(hostsPath);
 
         // Если в журнале Discord есть реальный RTC-сервер последнего звонка (например, weu.discord.media:443
-        // на Google Cloud), проверяем именно его вместо синтетического finland1234.discord.media на Cloudflare.
-        var specs = BuildSpecs(log.LatestRtc);
+        // на Google Cloud), проверяем именно его вместо синтетического finland1234.discord.media на Cloudflare —
+        // но только если этот хост не прибит в нашем блоке hosts (иначе пин discord-voice на finland10000..14147
+        // маскирует блокировку остальных регионов *.discord.media:443 — отчёт NZ-8EA4C6, 24.12).
+        var specs = BuildSpecs(log.LatestRtc, ownPinnedHosts);
 
         // Через физический адаптер, как VideoNodes: проба мимо обхода (порты пробы)
         // не должна уходить в TUN, иначе sing-box переоткроет её со своего порта.
@@ -872,13 +875,35 @@ public static class DiscordNodes
         }
     }
 
+    private static HashSet<string> FindOwnPinnedDiscordHosts(string? hostsPath)
+    {
+        try
+        {
+            return HostsEditor.Pins(hostsPath).Keys
+                .Where(IsDiscordHost)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
     /// <summary>
     /// Подставляет реальный управляющий RTC-сервер из журнала Discord в соответствующий слот (443 или 2083);
-    /// второй порт остаётся запасным через <c>discord.media</c>.
+    /// второй порт остаётся запасным через <c>discord.media</c>. Если реальный хост уже прибит в нашем
+    /// блоке <c>hosts</c> (например, пином сервиса <c>discord-voice</c> для <c>finland10000..14147</c>),
+    /// оставляем неприбитый <c>discord.media</c>, чтобы честно проверить остальные регионы голоса
+    /// (отчёт NZ-8EA4C6, 24.12).
     /// </summary>
-    internal static IReadOnlyList<TargetSpec> BuildSpecs(DiscordVoiceLearn.RtcEndpoint? latestRtc)
+    internal static IReadOnlyList<TargetSpec> BuildSpecs(
+        DiscordVoiceLearn.RtcEndpoint? latestRtc,
+        IReadOnlySet<string>? ownPinnedHosts = null)
     {
         if (latestRtc is null)
+            return Specs;
+
+        if (ownPinnedHosts is not null && ownPinnedHosts.Contains(latestRtc.Host))
             return Specs;
 
         bool on2083 = latestRtc.Port == 2083;

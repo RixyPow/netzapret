@@ -131,12 +131,19 @@ public static class NetworkSnapshot
 
     private static IEnumerable<string> Adapters()
     {
+        var ipv4Forwarding = ReadIpv4ForwardingInterfaces();
+
         foreach (var nic in NetworkInterface.GetAllNetworkInterfaces()
                      .Where(n => n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
                      .OrderByDescending(n => n.OperationalStatus == OperationalStatus.Up))
         {
             var dns = string.Empty;
             var ipv6 = string.Empty;
+            var forwarding = string.Empty;
+
+            // TUN чужого клиента — то, из-за чего спорят за маршруты: Wintun,
+            // TAP, «sing-tun», «SocksTunnel» у Happ.
+            bool tunnel = OtherVpnScan.IsTunnel(nic.Description, nic.NetworkInterfaceType);
 
             try
             {
@@ -148,6 +155,19 @@ public static class NetworkSnapshot
 
                 if (nic.OperationalStatus == OperationalStatus.Up)
                 {
+                    if (!tunnel && ipv4Forwarding is { Count: > 0 })
+                    {
+                        try
+                        {
+                            int ipv4Index = props.GetIPv4Properties().Index;
+                            if (ipv4Index >= 0 && ipv4Forwarding.Contains((uint)ipv4Index))
+                                forwarding = " · IPv4 forwarding";
+                        }
+                        catch (NetworkInformationException)
+                        {
+                        }
+                    }
+
                     bool hasGlobalV6 = false;
                     bool hasUlaV6 = false;
 
@@ -177,17 +197,13 @@ public static class NetworkSnapshot
             {
             }
 
-            // TUN чужого клиента — то, из-за чего спорят за маршруты: Wintun,
-            // TAP, «sing-tun», «SocksTunnel» у Happ.
-            bool tunnel = OtherVpnScan.IsTunnel(nic.Description, nic.NetworkInterfaceType);
-
             // Выключенный обычный адаптер — Wi-Fi Direct, Bluetooth — ни о чём
             // не говорит; выключенный туннель говорит о клиенте, что его завёл.
             if (nic.OperationalStatus != OperationalStatus.Up && !tunnel)
                 continue;
 
             yield return $"{nic.Name} — {nic.Description} · {Status(nic.OperationalStatus)}"
-                + (tunnel ? " · туннель" : string.Empty) + ipv6 + dns;
+                + (tunnel ? " · туннель" : string.Empty) + forwarding + ipv6 + dns;
         }
     }
 
@@ -687,6 +703,130 @@ public static class NetworkSnapshot
         }
 
         return string.Join(';', parts);
+    }
+
+    internal readonly record struct AdapterInfo(
+        string Name,
+        string Description,
+        NetworkInterfaceType Type,
+        OperationalStatus Status);
+
+    /// <summary>
+    /// Возвращает индексы IPv4-интерфейсов Windows, у которых включена пересылка IPv4
+    /// (<c>MIB_IPINTERFACE_ROW.ForwardingEnabled</c>, чтение через <c>GetIpInterfaceTable</c>).
+    /// </summary>
+    internal static HashSet<uint>? ReadIpv4ForwardingInterfaces()
+    {
+        if (!OperatingSystem.IsWindows() || IntPtr.Size != 8)
+            return null;
+
+        try
+        {
+            if (GetIpInterfaceTable(AfInet, out var tablePtr) != 0 || tablePtr == IntPtr.Zero)
+                return null;
+
+            try
+            {
+                uint count = (uint)Marshal.ReadInt32(tablePtr, 0);
+                var result = new HashSet<uint>();
+
+                // На x64 за uint NumEntries идут 4 байта выравнивания; sizeof(MIB_IPINTERFACE_ROW) = 168,
+                // Family = +0 (ushort), InterfaceIndex = +16 (uint), ForwardingEnabled = +41 (byte).
+                // Проверено 24.12 на Windows x64 против Get-NetIPInterface -AddressFamily IPv4 (13 из 13).
+                const int TableOffset = 8;
+                const int RowSize = 168;
+
+                uint limit = Math.Min(count, 1024u);
+                for (uint i = 0; i < limit; i++)
+                {
+                    var rowPtr = IntPtr.Add(tablePtr, TableOffset + (int)i * RowSize);
+                    ushort family = (ushort)Marshal.ReadInt16(rowPtr, 0);
+                    if (family != AfInet)
+                        continue;
+
+                    if (Marshal.ReadByte(rowPtr, 41) != 0)
+                        result.Add((uint)Marshal.ReadInt32(rowPtr, 16));
+                }
+
+                return result;
+            }
+            finally
+            {
+                FreeMibTable(tablePtr);
+            }
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Находит активные не-туннельные адаптеры с маршрутом по умолчанию <c>0.0.0.0/0</c>,
+    /// на которых включена пересылка IPv4 (отчёт NZ-8EA4C6, 24.12: из-за неё Windows
+    /// игнорирует привязку интерфейса и заворачивает исходящие соединения <c>sing-box</c> обратно в TUN).
+    /// </summary>
+    internal static IReadOnlyList<string> FindIpv4ForwardingDefaultAdapters()
+    {
+        var forwarding = ReadIpv4ForwardingInterfaces();
+        if (forwarding is null || forwarding.Count == 0)
+            return [];
+
+        var routes = ReadForwardTable();
+        if (routes is null || routes.Count == 0)
+            return [];
+
+        var adapters = new Dictionary<uint, AdapterInfo>();
+        foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            try
+            {
+                int idx = nic.GetIPProperties().GetIPv4Properties().Index;
+                if (idx >= 0)
+                    adapters[(uint)idx] = new AdapterInfo(nic.Name, nic.Description, nic.NetworkInterfaceType, nic.OperationalStatus);
+            }
+            catch (NetworkInformationException)
+            {
+            }
+        }
+
+        return FindIpv4ForwardingDefaultAdapters(routes, forwarding, adapters);
+    }
+
+    internal static IReadOnlyList<string> FindIpv4ForwardingDefaultAdapters(
+        IReadOnlyList<ForwardRouteRow> routes,
+        IReadOnlySet<uint> forwardingIndices,
+        IReadOnlyDictionary<uint, AdapterInfo> adapters)
+    {
+        if (routes.Count == 0 || forwardingIndices.Count == 0 || adapters.Count == 0)
+            return [];
+
+        var found = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var row in routes
+                     .Where(r => r.Family == AddressFamily.InterNetwork
+                         && r.PrefixLength == 0
+                         && r.Destination.Equals(IPAddress.Any))
+                     .OrderBy(r => r.Metric))
+        {
+            if (!forwardingIndices.Contains(row.InterfaceIndex))
+                continue;
+
+            if (!adapters.TryGetValue(row.InterfaceIndex, out var adapter))
+                continue;
+
+            if (adapter.Status != OperationalStatus.Up || adapter.Type == NetworkInterfaceType.Loopback)
+                continue;
+
+            if (OtherVpnScan.IsTunnel(adapter.Description, adapter.Type))
+                continue;
+
+            if (seen.Add(adapter.Name))
+                found.Add(adapter.Name);
+        }
+
+        return found;
     }
 
     internal readonly record struct ForwardRouteRow(
@@ -2136,6 +2276,9 @@ public static class NetworkSnapshot
 
     [DllImport("iphlpapi.dll")]
     private static extern uint GetIpForwardTable2(ushort family, out IntPtr table);
+
+    [DllImport("iphlpapi.dll")]
+    private static extern uint GetIpInterfaceTable(ushort family, out IntPtr table);
 
     [DllImport("iphlpapi.dll")]
     private static extern void FreeMibTable(IntPtr memory);

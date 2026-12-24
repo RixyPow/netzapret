@@ -940,6 +940,9 @@ public sealed class SingBoxService : SupervisedService
     /// <summary>Последний полный отказ прямых DNS-проб вызван WSAEACCES / 10013 (брандмауэр / WFP / Cloudflare WARP).</summary>
     private bool _dnsBlockedByFirewall;
 
+    /// <summary>При полном отказе прямых DNS-проб контрольные узлы интернета тоже не ответили по TCP (отчёт NZ-DA0B43, 24.12).</summary>
+    private bool _dnsNoInternet;
+
     /// <summary>Короткая причина последнего провала прямой пробы основного и запасного DNS (для журнала sing-box).</summary>
     private string? _lastPrimaryDnsFailure;
     private string? _lastSpareDnsFailure;
@@ -947,8 +950,8 @@ public sealed class SingBoxService : SupervisedService
     /// <summary>Какой режим Clash API стоит в движке; <c>null</c> — не ставили, в конфиге режим по умолчанию.</summary>
     private string? _dnsMode;
 
-    /// <summary>Сказано ли в журнал, что имена не разрешаются вовсе: говорится раз, а не каждые 30 с.</summary>
-    private bool _dnsDownNoted;
+    /// <summary>Какой текст DnsDown уже записан в журнал: пишется раз на причину, а не каждые 30 с.</summary>
+    private string? _lastDnsDownNotice;
 
     /// <summary>Проверены ли в этом запуске режим Clash и переключатель пути DNS (<see cref="ResetDnsLeversAsync"/>).</summary>
     private bool _dnsLeversChecked;
@@ -969,6 +972,7 @@ public sealed class SingBoxService : SupervisedService
     internal Func<CancellationToken, Task<bool>>? ProbeTcpDnsAsync { get; init; }
     internal Func<CancellationToken, Task<bool>>? ProbeSpareDnsAsync { get; init; }
     internal Func<CancellationToken, Task<DnsUpstream.DirectProbeResult>>? ProbeSpareDnsReasonAsync { get; init; }
+    internal Func<CancellationToken, Task<bool>>? ProbeInternetAsync { get; init; }
     internal Func<int, CancellationToken, Task<bool>>? ProbeTrafficAsync { get; init; }
 
     internal void MarkWarmForTest() => _warm = true;
@@ -1005,7 +1009,7 @@ public sealed class SingBoxService : SupervisedService
         _directDnsAnswers = 0;
         _upstreamNoted = false;
         _offlineNoted = false;
-        _dnsDownNoted = false;
+        _lastDnsDownNotice = null;
         _watch.Forget();
 
         foreach (var pool in _pools)
@@ -1025,6 +1029,7 @@ public sealed class SingBoxService : SupervisedService
             _directTcpOk = false;
             _spareOk = false;
             _dnsBlockedByFirewall = false;
+            _dnsNoInternet = false;
             _lastPrimaryDnsFailure = null;
             _lastSpareDnsFailure = null;
             _directDnsMeasured = false;
@@ -1241,6 +1246,7 @@ public sealed class SingBoxService : SupervisedService
             {
                 _dnsAllFailStreak = 0;
                 _dnsBlockedByFirewall = false;
+                _dnsNoInternet = false;
                 _lastPrimaryDnsFailure = primaryFailure;
                 _lastSpareDnsFailure = spareFailure;
                 _directDnsOk = false;
@@ -1274,6 +1280,33 @@ public sealed class SingBoxService : SupervisedService
             }
 
             _dnsBlockedByFirewall = primaryBlocked || spareBlocked;
+            if (_dnsBlockedByFirewall)
+            {
+                _dnsNoInternet = false;
+            }
+            else if (ProbeInternetAsync is not null)
+            {
+                _dnsNoInternet = !await ProbeInternetAsync(cancellationToken).ConfigureAwait(false);
+            }
+            else if (ProbePrimaryDnsAsync is null
+                && ProbePrimaryDnsDetailedAsync is null
+                && ProbePrimaryDnsReasonAsync is null
+                && ProbeTcpDnsAsync is null
+                && ProbeSpareDnsAsync is null
+                && ProbeSpareDnsReasonAsync is null)
+            {
+                // Перед объявлением DnsDown убеждаемся, что на машине вообще есть прямой выход
+                // в интернет (иначе это обрыв сети/Wi-Fi, а не поломка выбранного резолвера — NZ-DA0B43, 24.12).
+                _dnsNoInternet = !await DnsUpstream.IsDirectInternetReachableAsync(cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                _dnsNoInternet = false;
+            }
+
+            if (IsSuspended)
+                return false;
+
             _lastPrimaryDnsFailure = primaryFailure;
             _lastSpareDnsFailure = spareFailure;
             _directDnsOk = false;
@@ -1285,6 +1318,7 @@ public sealed class SingBoxService : SupervisedService
         _dnsAllFailStreak = 0;
         _resumeDnsSuppressNoted = false;
         _dnsBlockedByFirewall = false;
+        _dnsNoInternet = false;
         _lastPrimaryDnsFailure = null;
         _lastSpareDnsFailure = null;
 
@@ -1466,7 +1500,7 @@ public sealed class SingBoxService : SupervisedService
             return prefix + $"резолвер {Primary} снова отвечает — имена спрашиваются у него{modeTag}.";
 
         var detail = FormatDnsFailureSuffix(step);
-        return prefix + DnsLadder.Notice(step, Primary, SpareWords, _dnsBlockedByFirewall) + detail + modeTag + ".";
+        return prefix + DnsLadder.Notice(step, Primary, SpareWords, _dnsBlockedByFirewall, _dnsNoInternet) + detail + modeTag + ".";
     }
 
     private string FormatDnsFailureSuffix(DnsLadder.Step step)
@@ -1491,16 +1525,16 @@ public sealed class SingBoxService : SupervisedService
     /// </summary>
     private void ShowDns(DnsLadder.Step step)
     {
-        DnsNotice = DnsLadder.Notice(step, Primary, SpareWords, _dnsBlockedByFirewall);
+        DnsNotice = DnsLadder.Notice(step, Primary, SpareWords, _dnsBlockedByFirewall, _dnsNoInternet);
         DnsDown = step == DnsLadder.Step.None;
 
         if (!DnsDown)
             _dnsDownRecheckTicks = 0;
 
-        if (DnsDown && !_dnsDownNoted)
+        if (DnsDown && !string.Equals(_lastDnsDownNotice, DnsNotice, StringComparison.Ordinal))
             Note(DnsNote(step));
 
-        _dnsDownNoted = DnsDown;
+        _lastDnsDownNotice = DnsDown ? DnsNotice : null;
     }
 
     /// <summary>Решения сторожа: когда искать замену и когда возвращать закреплённый выход.</summary>
@@ -1998,12 +2032,13 @@ public sealed class SingBoxService : SupervisedService
         _spareOk = false;
         _dnsMode = null;
         _dnsLastOk = false;
-        _dnsDownNoted = false;
+        _lastDnsDownNotice = null;
         _resumeGraceUntilTicks = 0;
         _resumeNeedsVerify = false;
         _dnsAllFailStreak = 0;
         _dnsDownRecheckTicks = 0;
         _dnsBlockedByFirewall = false;
+        _dnsNoInternet = false;
         _lastPrimaryDnsFailure = null;
         _lastSpareDnsFailure = null;
         DnsNotice = null;

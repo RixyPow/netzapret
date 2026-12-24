@@ -711,6 +711,68 @@ public sealed class SleepResumeTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// Отчёт NZ-DA0B43 (24.12): когда на 2-м подряд провале всех прямых DNS-ступеней
+    /// контрольная проба прямого интернета тоже молчит, <see cref="SingBoxService"/>
+    /// выставляет <c>[NZ-NO-INTERNET]</c>; если позже интернет вернулся, а оба DNS-резолвера
+    /// по-прежнему недоступны, уведомление обновляется на обычный отказ резолверов, а при
+    /// первом ответе DNS <c>DnsDown</c> снимается сразу.
+    /// </summary>
+    [Fact]
+    public async Task SingBoxService_NoDirectInternetSetsNoInternetNoticeAndTransitionsCleanly()
+    {
+        const string secret = "dns-no-net-secret";
+        await using var clash = StartClashMock(secret);
+        var config = WriteDnsConfig(clash.Port, secret);
+        var logPath = Path.Combine(_dir, "singbox-no-net.log");
+
+        bool primaryOk = false;
+        bool internetOk = false;
+
+        using (var service = new SingBoxService("sing-box.exe", config, healthPort: clash.Port, dnsOnly: true, trafficCheckEvery: 6)
+        {
+            OutputLogPath = logPath,
+            NetworkUp = () => true,
+            ProbePrimaryDnsAsync = _ => Task.FromResult(primaryOk),
+            ProbeTcpDnsAsync = _ => Task.FromResult(false),
+            ProbeSpareDnsAsync = _ => Task.FromResult(false),
+            ProbeInternetAsync = _ => Task.FromResult(internetOk),
+        })
+        {
+            // 1-й промах — ждём перепроверку.
+            await service.CheckFunctionalAsync(CancellationToken.None);
+            Assert.False(service.DnsDown);
+
+            // 2-й промах при пропавшем прямом интернете → DnsDown + [NZ-NO-INTERNET].
+            await service.CheckFunctionalAsync(CancellationToken.None);
+            Assert.True(service.DnsDown);
+            Assert.NotNull(service.DnsNotice);
+            Assert.Contains(DnsLadder.NoInternetCode, service.DnsNotice, StringComparison.Ordinal);
+
+            // Прямой интернет вернулся, но оба DNS-резолвера по-прежнему молчат →
+            // текст обновляется на обычный отказ резолверов (без NZ-NO-INTERNET).
+            internetOk = true;
+            for (int i = 0; i < 4 && service.DnsNotice!.Contains(DnsLadder.NoInternetCode, StringComparison.Ordinal); i++)
+                await service.CheckFunctionalAsync(CancellationToken.None);
+
+            Assert.True(service.DnsDown);
+            Assert.DoesNotContain(DnsLadder.NoInternetCode, service.DnsNotice!, StringComparison.Ordinal);
+            Assert.Contains("1.1.1.2", service.DnsNotice!, StringComparison.Ordinal);
+
+            // Первый ответ DNS снимает DnsDown.
+            primaryOk = true;
+            for (int i = 0; i < 4 && service.DnsDown; i++)
+                await service.CheckFunctionalAsync(CancellationToken.None);
+
+            Assert.False(service.DnsDown);
+            Assert.Null(service.DnsNotice);
+        }
+
+        var log = File.ReadAllText(logPath);
+        Assert.Contains(DnsLadder.NoInternetCode, log);
+        Assert.Contains("запасной Google (8.8.4.4) тоже", log);
+    }
+
     private sealed class ResumeFakeService : SupervisedService
     {
         private volatile int _answer = (int)ServiceCheck.Healthy;

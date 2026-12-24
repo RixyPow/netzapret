@@ -1,4 +1,7 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
+using NetZapret.Core;
 
 namespace NetZapret.Proxy;
 
@@ -246,6 +249,47 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
         {
             return null;
         }
+    }
+
+    private static readonly IPAddress[] DirectInternetCanaries =
+    [
+        IPAddress.Parse("77.88.55.242"), // Яндекс (не режется по IP в РФ)
+        IPAddress.Parse("77.88.8.8"),    // Яндекс DNS DoH (443)
+        IPAddress.Parse("1.1.1.1"),      // Cloudflare
+        IPAddress.Parse("8.8.8.8"),      // Google
+    ];
+
+    /// <summary>
+    /// Быстрая проверка наличия прямого выхода в интернет мимо TUN и десинка (TCP:443 на 4 контрольных IP,
+    /// достаточно любого 1 ответа за 2,5 с). Отличает реальную поломку резолвера от полного обрыва прямой сети
+    /// на компьютере (отчёт NZ-DA0B43, 24.12).
+    /// </summary>
+    public static async Task<bool> IsDirectInternetReachableAsync(CancellationToken cancellationToken)
+    {
+        using var adapter = ProbePorts.Through(PhysicalNetwork.Interface());
+        using var ports = ProbePorts.Use();
+        using var stopOthers = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        async Task<bool> TryOneAsync(IPAddress ip)
+        {
+            try
+            {
+                using var client = ProbePorts.Client(ip.AddressFamily);
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(stopOthers.Token);
+                limit.CancelAfter(TimeSpan.FromMilliseconds(2500));
+                await client.ConnectAsync(ip, 443, limit.Token).ConfigureAwait(false);
+                stopOthers.Cancel();
+                return true;
+            }
+            catch (Exception ex) when (ex is SocketException or OperationCanceledException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return false;
+            }
+        }
+
+        var results = await Task.WhenAll(DirectInternetCanaries.Select(TryOneAsync)).ConfigureAwait(false);
+        return results.Any(ok => ok);
     }
 
     /// <summary>Результат прямой пробы резолвера с короткой причиной отказа для журнала.</summary>

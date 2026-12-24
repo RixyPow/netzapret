@@ -149,6 +149,13 @@ public sealed record DiscordTunerContext
     /// <summary>Есть ли права администратора на правку системного файла <c>hosts</c>.</summary>
     public bool CanWriteHosts { get; init; } = true;
 
+    /// <summary>
+    /// Включён ли на части «Голос» (<c>config/lists/discord-media.txt</c>) готовый пин сервиса
+    /// <c>discord-voice</c> (решение Flowseal, покрывает только <c>finland10000–14147.discord.media</c> —
+    /// отчёт NZ-8EA4C6, 24.12: свои финские войсы работали, а чужие серверы в других регионах падали).
+    /// </summary>
+    public bool VoiceServicePinActive { get; init; }
+
     /// <summary>Ручные подмены подделок (<see cref="FakeSwap"/>) для текущего пресета.</summary>
     public IReadOnlyList<FakeSwap> PresetFakeSwaps { get; init; } = [];
 }
@@ -622,6 +629,22 @@ public static class DiscordTuner
                 $"на списке discord-media.txt вручную стоит рецепт «{ctx.VoiceControlManualRecipe}» — он встаёт выше голосовой секции пресета (discord.media) и может рвать звонки и демонстрации экрана (1006); сбросим на «Как в пресете» (с возможностью отката)",
                 On: true,
                 Tone: DiscordChoiceTone.Accent);
+        }
+
+        // 5в. Готовый пин сервиса «discord-voice» (Flowseal) покрывает только finland10000–14147.discord.media:
+        // при проблемах с голосом на чужих серверах (другие регионы: Rotterdam, Frankfurt, Warsaw) честно
+        // объясняем ограничение пина (отчёт NZ-8EA4C6, 24.12).
+        if (ctx.VoiceServicePinActive
+            && !ctx.VoiceRoutedToVpn
+            && (hasVoiceControlWarningBasis || report.Log.NoRouteCount > 0))
+        {
+            var pinHint = !string.IsNullOrWhiteSpace(voiceControlRecipeId)
+                ? "в «Маршрутах» стоит пин сервиса discord-voice — он покрывает только узлы finland10000–14147.discord.media; для чужих серверов других регионов сейчас подобран TCP-рецепт, а при необходимости можно снять пин в «Маршрутах» → Discord → «Голос»"
+                : "в «Маршрутах» стоит пин сервиса discord-voice (Flowseal) — он прибивает в hosts только узлы finland10000–14147.discord.media, а чужие голосовые серверы других регионов (Rotterdam, Frankfurt, Warsaw и др.) идут мимо него; чтобы голос работал на всех серверах, снимите пин с части «Голос» и переведите «Голос» и «Звук голоса (адреса)» на «через VPN» (либо повторите автонастройку без пина)";
+            Say("Пин «Голос Discord»", "только Финляндия",
+                pinHint,
+                On: false,
+                Tone: DiscordChoiceTone.Warn);
         }
 
         // 6. QUIC (UDP 443) к картинкам/CDN Discord.

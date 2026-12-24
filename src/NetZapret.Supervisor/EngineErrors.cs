@@ -439,6 +439,10 @@ public static class EngineErrors
             "Брандмауэр или WFP заблокировал исходящее соединение (WSAEACCES / 10013)",
             "Windows, брандмауэр, антивирус или другой VPN-сервис (например, Cloudflare WARP) запретили исходящее подключение движка — "
                 + "проверьте правила брандмауэра Windows, отключите сторонние VPN-службы и исключения антивируса"),
+        "NZ-NO-INTERNET" => (
+            "Нет прямого выхода в интернет (контрольные серверы не отвечают)",
+            "контрольные узлы (Яндекс, 1.1.1.1, 8.8.8.8) не ответили по TCP мимо туннеля — "
+                + "проверьте подключение к сети, Wi-Fi или сторонний файрвол/VPN"),
         "NZ-SOCK-ADDR" => (
             "Windows отклонила адрес или привязку сокета (WSAEADDRNOTAVAIL / 10049)",
             "исходящее соединение движка отклонено системой ещё до отправки в сеть — часто так делает сетевой фильтр "
@@ -451,6 +455,11 @@ public static class EngineErrors
             "sing-box: адрес адаптера TUN (172.19.0.1/30) уже занят другим VPN-клиентом",
             "адрес адаптера TUN уже занят другим VPN (например, Happ, v2rayN или Hiddify) — "
                 + "отключите другой VPN-клиент и запустите движки снова"),
+        "NZ-SB-IPV4-FWD" => (
+            "sing-box: на сетевом адаптере включена пересылка IPv4 (IPv4 forwarding)",
+            "на основном сетевом адаптере Windows включена пересылка IPv4 (обычно из-за «Мобильного хотспота» или "
+                + "«Общего доступа к интернету» ICS) — Windows игнорирует привязку интерфейса и заворачивает трафик "
+                + "sing-box обратно в TUN. Отключите «Мобильный хотспот» / ICS в Windows и перезапустите движки"),
         "NZ-WFP-INUSE" => (
             "WFP / BFE: Windows отклоняет правила фильтрации (0x8032000A)",
             "подсистема фильтрации Windows (WFP / служба BFE) залипла и не даёт применять правила "
@@ -936,6 +945,12 @@ public static class EngineErrors
         if (logNameLower.StartsWith("sing-box", StringComparison.Ordinal)
             || string.Equals(logNameLower, Proxy.DnsEngine.ServiceName, StringComparison.OrdinalIgnoreCase))
         {
+            if (line.Contains("IPv4 forwarding is enabled", StringComparison.OrdinalIgnoreCase))
+            {
+                var (t, a) = DescribeKnownCode("NZ-SB-IPV4-FWD");
+                return new EngineErrorMatch("NZ-SB-IPV4-FWD", t, a, Permanent: false);
+            }
+
             if (IsOutboundSocketError(line) && ContainsAny(line, "forbidden by its access permissions", "os error 10013"))
                 return OutboundBlockedMatch("sing-box");
 
@@ -1171,6 +1186,7 @@ public static class EngineErrors
 
     private static bool MayMatchSingBoxLine(ReadOnlySpan<char> line) =>
         line.IndexOf("FATAL", StringComparison.OrdinalIgnoreCase) >= 0
+        || line.IndexOf("IPv4 forwarding is enabled", StringComparison.OrdinalIgnoreCase) >= 0
         || line.IndexOf("10013", StringComparison.Ordinal) >= 0
         || line.IndexOf("10049", StringComparison.Ordinal) >= 0
         || line.IndexOf("permissions", StringComparison.OrdinalIgnoreCase) >= 0

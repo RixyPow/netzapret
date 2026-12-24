@@ -1753,6 +1753,83 @@ public sealed class DiscordTuneTests
         }
     }
 
+    [Fact]
+    public void BuildSpecsSkipsOwnPinnedRtcHostToProbeOtherRegions()
+    {
+        var pinned = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "finland14079.discord.media",
+        };
+
+        // Прибитый нашим пином discord-voice финский сервер не должен заслонять проверку неприбитых регионов.
+        var specsPinned = DiscordNodes.BuildSpecs(
+            new DiscordVoiceLearn.RtcEndpoint("finland14079.discord.media", 443, "2026-12-24 14:04:00"),
+            pinned);
+        var vc443Pinned = specsPinned.Single(s => s.Kind == DiscordPartKind.VoiceControl443);
+        Assert.Equal(DiscordVoiceProbe.ControlHost, vc443Pinned.DnsHost);
+        Assert.Equal(DiscordVoiceProbe.ControlSni, vc443Pinned.Sni);
+        Assert.False(vc443Pinned.FromLog);
+
+        // Неприбитый региональный RTC-сервер из журнала по-прежнему используется.
+        var specsFree = DiscordNodes.BuildSpecs(
+            new DiscordVoiceLearn.RtcEndpoint("rotterdam123.discord.media", 443, "2026-12-24 14:04:00"),
+            pinned);
+        var vc443Free = specsFree.Single(s => s.Kind == DiscordPartKind.VoiceControl443);
+        Assert.Equal("rotterdam123.discord.media", vc443Free.DnsHost);
+        Assert.True(vc443Free.FromLog);
+    }
+
+    [Fact]
+    public void VoiceServicePinWarnsAboutFinlandOnlyScopeWhenVoiceProblemReported()
+    {
+        var report = HealthyReport(overrides:
+        [
+            Target(DiscordPartKind.VoiceControl443, healthy: false, tcpOk: true),
+            Target(DiscordPartKind.VoiceControl2083, healthy: true, tcpOk: true),
+        ]);
+
+        var ctxWithPin = V14Context() with { VoiceServicePinActive = true };
+        var decision = DiscordTuner.Decide(report, DiscordSymptoms.VoiceConnect, context: ctxWithPin);
+
+        Assert.Contains(decision.Choices, c =>
+            c.What == "Пин «Голос Discord»"
+            && c.Verdict == "только Финляндия"
+            && c.Tone == DiscordChoiceTone.Warn
+            && c.Why.Contains("finland10000", StringComparison.OrdinalIgnoreCase));
+
+        // Когда голос уже идёт через VPN — предупреждение о пине десинка не шумит.
+        var vpnDecision = DiscordTuner.Decide(
+            report,
+            DiscordSymptoms.VoiceConnect,
+            context: ctxWithPin with { VoiceRoutedToVpn = true });
+        Assert.DoesNotContain(vpnDecision.Choices, c => c.What == "Пин «Голос Discord»");
+    }
+
+    [Fact]
+    public void CompareRollsBackWhenUdpRegressesWithoutTcpGain()
+    {
+        var udpOk = new VoiceUdpResult("34.0.245.15:50007", Responded: true, RouteReachable: true, ElapsedMs: 70, "ответ IP Discovery за 70 мс");
+        var udpSilent = new VoiceUdpResult("34.0.245.15:50007", Responded: false, RouteReachable: false, ElapsedMs: 3000, "тишина");
+        var udpPortClosed = new VoiceUdpResult("34.0.245.15:50007", Responded: false, RouteReachable: true, ElapsedMs: 45, "порт закрыт сервером");
+
+        // TCP не стал лучше (9/9 → 9/9), а рабочий UDP замолчал — откат.
+        var beforeAllOk = HealthyReport(udp: udpOk);
+        var afterUdpDead = HealthyReport(udp: udpSilent);
+        var (worseDead, saidDead) = DiscordTuneRun.Compare(beforeAllOk, afterUdpDead);
+        Assert.True(worseDead);
+        Assert.Contains("UDP: было ок (70 мс), стало молчит", saidDead);
+
+        // ICMP Port Unreachable (маршрут UDP жив, старый порт звонка просто закрылся) — не откат.
+        var (worseClosed, _) = DiscordTuneRun.Compare(beforeAllOk, HealthyReport(udp: udpPortClosed));
+        Assert.False(worseClosed);
+
+        // Если TCP вырос (например, 8/9 → 9/9), откат не сбрасывает починку TCP, но просадка UDP видна в сводке.
+        var beforeOneBad = HealthyReport(udp: udpOk, overrides: [Target(DiscordPartKind.Updates, healthy: false, tcpOk: true)]);
+        var (worseTcpImproved, saidImproved) = DiscordTuneRun.Compare(beforeOneBad, afterUdpDead);
+        Assert.False(worseTcpImproved);
+        Assert.Contains("UDP: было ок (70 мс), стало молчит", saidImproved);
+    }
+
     private static int IndexOf(ZapretPreset preset, string name) =>
         preset.Sections.ToList().FindIndex(s => string.Equals(s.Name, name, StringComparison.Ordinal));
 

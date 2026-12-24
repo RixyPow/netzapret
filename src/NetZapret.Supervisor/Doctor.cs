@@ -319,10 +319,11 @@ public static class Doctor
         }
 
         var said = char.ToUpper(service.DnsNotice![0]) + service.DnsNotice[1..] + ".";
-        bool fwBlocked = service.DnsNotice.Contains(DnsLadder.FirewallBlockedCode, StringComparison.OrdinalIgnoreCase);
+        bool externalDnsCause = service.DnsNotice.Contains(DnsLadder.FirewallBlockedCode, StringComparison.OrdinalIgnoreCase)
+            || service.DnsNotice.Contains(DnsLadder.NoInternetCode, StringComparison.OrdinalIgnoreCase);
 
         return service.DnsDown
-            ? UserBad(fwBlocked ? said : said + " Выберите другой резолвер на вкладке DNS и перезапустите движки.")
+            ? UserBad(externalDnsCause ? said : said + " Выберите другой резолвер на вкладке DNS и перезапустите движки.")
             : Warn(said + " Вернётся сам, когда резолвер ответит; чтобы не зависеть от него — другой на вкладке DNS.");
     }
 
@@ -730,7 +731,38 @@ public static class Doctor
         {
         }
 
+        // Пересылка IPv4 на основном адаптере (Мобильный хотспот / ICS в Windows) ломает привязку
+        // интерфейса у sing-box и зацикливает исходящий трафик обратно в TUN (отчёт NZ-8EA4C6, 24.12).
+        try
+        {
+            if (CheckIpv4Forwarding(settings, NetworkSnapshot.FindIpv4ForwardingDefaultAdapters()) is { } fwdBad)
+                lines.Add(fwdBad);
+        }
+        catch (Exception)
+        {
+        }
+
         return lines;
+    }
+
+    /// <summary>
+    /// Предупреждает о включённой пересылке IPv4 (<c>IPv4 forwarding</c>) на основном адаптере
+    /// Windows при режимах, поднимающих TUN (<c>sing-box</c>): Windows игнорирует привязку
+    /// интерфейса и заворачивает исходящие соединения движка обратно в туннель (отчёт NZ-8EA4C6, 24.12).
+    /// </summary>
+    internal static DoctorCheck? CheckIpv4Forwarding(AppSettings settings, IReadOnlyList<string> forwardingAdapters)
+    {
+        if ((!settings.NeedsProxy && !settings.NeedsDnsEngine) || forwardingAdapters.Count == 0)
+            return null;
+
+        var sample = string.Join(", ", forwardingAdapters.Take(3))
+            + (forwardingAdapters.Count > 3 ? $" и ещё {forwardingAdapters.Count - 3}" : string.Empty);
+
+        return UserBad(
+            $"На основном сетевом адаптере включена пересылка IPv4 (IPv4 forwarding): {sample}. "
+            + "Из-за этого Windows игнорирует привязку интерфейса и заворачивает исходящий трафик туннеля обратно в TUN — "
+            + "серверы VPN и DNS могут падать по таймауту. Обычно это включает «Мобильный хотспот» или "
+            + "«Общий доступ к подключению к интернету» (ICS) в Windows: отключите их и перезапустите движки.");
     }
 
     /// <summary>

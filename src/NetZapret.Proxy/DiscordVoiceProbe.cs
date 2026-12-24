@@ -224,55 +224,80 @@ public static class DiscordVoiceProbe
         }
     }
 
-    /// <summary>Проба одного UDP-адреса пакетом Discord IP Discovery (74 Б).</summary>
+    /// <summary>
+    /// Проба одного UDP-адреса пакетом Discord IP Discovery (74 Б).
+    /// При полной тишине повторяет один раз с новым сокетом (по 1,5 с на попытку),
+    /// чтобы разовая потеря пакета или холодный старт <c>winws2</c> сразу после перезапуска
+    /// не давали ложный «UDP молчит» (отчёт NZ-8EA4C6, 24.12).
+    /// </summary>
     internal static async Task<VoiceUdpResult> ProbeUdpAsync(
         IPAddress target,
         int port,
         CancellationToken cancellationToken,
-        CancellationToken? outer = null)
+        CancellationToken? outer = null,
+        int maxAttempts = 2)
     {
         var userCancel = outer ?? cancellationToken;
         var label = $"{target}:{port}";
-        using var step = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        step.CancelAfter(StepTimeout);
+        int attempts = Math.Max(1, maxAttempts);
+        var perAttempt = attempts == 1 ? StepTimeout : TimeSpan.FromMilliseconds(1500);
+        VoiceUdpResult? last = null;
 
-        var sw = Stopwatch.StartNew();
-        try
+        for (int attempt = 0; attempt < attempts; attempt++)
         {
-            using var udp = new UdpClient(target.AddressFamily);
-            if (Core.ProbePorts.BoundAdapter is { } adapter)
-                Core.PhysicalNetwork.BindSocket(udp.Client, adapter);
-            udp.Connect(target, port);
+            using var step = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            step.CancelAfter(perAttempt);
 
-            var request = BuildIpDiscoveryRequest();
-            await udp.SendAsync(request, step.Token).ConfigureAwait(false);
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                using var udp = new UdpClient(target.AddressFamily);
+                if (Core.ProbePorts.BoundAdapter is { } adapter)
+                    Core.PhysicalNetwork.BindSocket(udp.Client, adapter);
+                udp.Connect(target, port);
 
-            var received = await udp.ReceiveAsync(step.Token).ConfigureAwait(false);
-            sw.Stop();
-            int ms = (int)sw.ElapsedMilliseconds;
+                var request = BuildIpDiscoveryRequest();
+                await udp.SendAsync(request, step.Token).ConfigureAwait(false);
 
-            if (IsIpDiscoveryResponse(received.Buffer))
-                return new VoiceUdpResult(label, Responded: true, RouteReachable: true, ms, $"ответ IP Discovery за {ms} мс");
+                var received = await udp.ReceiveAsync(step.Token).ConfigureAwait(false);
+                sw.Stop();
+                int ms = (int)sw.ElapsedMilliseconds;
 
-            return new VoiceUdpResult(label, Responded: true, RouteReachable: true, ms, $"ответ UDP ({received.Buffer.Length} Б) за {ms} мс");
+                if (IsIpDiscoveryResponse(received.Buffer))
+                    return new VoiceUdpResult(label, Responded: true, RouteReachable: true, ms, $"ответ IP Discovery за {ms} мс");
+
+                return new VoiceUdpResult(label, Responded: true, RouteReachable: true, ms, $"ответ UDP ({received.Buffer.Length} Б) за {ms} мс");
+            }
+            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionReset)
+            {
+                sw.Stop();
+                int ms = (int)sw.ElapsedMilliseconds;
+                // ICMP Port Unreachable означает, что UDP-пакет дошёл до узла, но старый динамический порт уже закрыт.
+                return new VoiceUdpResult(label, Responded: false, RouteReachable: true, ms, $"порт закрыт сервером (маршрут UDP жив, {ms} мс)");
+            }
+            catch (OperationCanceledException) when (!userCancel.IsCancellationRequested)
+            {
+                sw.Stop();
+                int done = attempt + 1;
+                last = new VoiceUdpResult(
+                    label,
+                    Responded: false,
+                    RouteReachable: false,
+                    (int)sw.ElapsedMilliseconds,
+                    done > 1
+                        ? $"тишина (таймаут, {Core.Ru.Count(done, "попытка", "попытки", "попыток")} — UDP не доходит или порт молчит)"
+                        : "тишина (таймаут — UDP не доходит или порт молчит)");
+                if (cancellationToken.IsCancellationRequested)
+                    return last;
+            }
+            catch (Exception ex) when (!userCancel.IsCancellationRequested)
+            {
+                sw.Stop();
+                return new VoiceUdpResult(label, Responded: false, RouteReachable: false, (int)sw.ElapsedMilliseconds, "ошибка: " + ex.GetBaseException().Message);
+            }
         }
-        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionReset)
-        {
-            sw.Stop();
-            int ms = (int)sw.ElapsedMilliseconds;
-            // ICMP Port Unreachable означает, что UDP-пакет дошёл до узла, но старый динамический порт уже закрыт.
-            return new VoiceUdpResult(label, Responded: false, RouteReachable: true, ms, $"порт закрыт сервером (маршрут UDP жив, {ms} мс)");
-        }
-        catch (OperationCanceledException) when (!userCancel.IsCancellationRequested)
-        {
-            sw.Stop();
-            return new VoiceUdpResult(label, Responded: false, RouteReachable: false, (int)sw.ElapsedMilliseconds, "тишина (таймаут 2,5 с — UDP не доходит или порт молчит)");
-        }
-        catch (Exception ex) when (!userCancel.IsCancellationRequested)
-        {
-            sw.Stop();
-            return new VoiceUdpResult(label, Responded: false, RouteReachable: false, (int)sw.ElapsedMilliseconds, "ошибка: " + ex.GetBaseException().Message);
-        }
+
+        return last!;
     }
 
     internal static async Task<VoiceControlResult> ProbeTlsPortAsync(

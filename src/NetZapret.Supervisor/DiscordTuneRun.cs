@@ -162,6 +162,13 @@ public static class DiscordTuneRun
             && !string.IsNullOrWhiteSpace(e.Recipe));
         string? voiceControlManualRecipe = voiceMediaEntry?.Recipe?.Trim();
 
+        bool voiceServicePinActive = rules.Any(e =>
+            e.Enabled && !e.Off
+            && e.Match == MatchKind.HostList
+            && e.Matches("config/lists/discord-media.txt")
+            && e.Special == RouteSpecial.ServicePin
+            && string.Equals(e.Pin, "discord-voice", StringComparison.OrdinalIgnoreCase));
+
         var presetFakeSwaps = string.IsNullOrWhiteSpace(settings.PresetName)
             ? []
             : settings.FakeSwaps
@@ -211,6 +218,7 @@ public static class DiscordTuneRun
             UnfixableShieldDomains = unfixableShield,
             GameFilterEnabled = settings.GameFilter,
             VoiceControlManualRecipe = voiceControlManualRecipe,
+            VoiceServicePinActive = voiceServicePinActive,
             VpnRoutedDomains = vpnRoutedDomains,
             CanWriteHosts = Environment.IsPrivilegedProcess,
             PresetFakeSwaps = presetFakeSwaps,
@@ -733,14 +741,23 @@ public static class DiscordTuneRun
                 fixedBroken++;
         }
 
+        bool udpBroken = before.Udp is { Responded: true }
+            && after.Udp is { Responded: false, RouteReachable: false };
+
         // Перезамер без десинка — голая сеть, откатывать по нему нельзя.
+        // Если TCP-части не стали лучше, а работавшая до правки проба UDP перестала отвечать —
+        // считаем правку регрессией и откатываем (отчёт NZ-8EA4C6, 24.12).
         bool worse = before.Desync && after.Desync
-            && (brokenWorking > 0 && fixedBroken == 0 || after.HealthyCount < before.HealthyCount);
+            && (brokenWorking > 0 && fixedBroken == 0
+                || after.HealthyCount < before.HealthyCount
+                || (udpBroken && after.HealthyCount <= before.HealthyCount));
 
         var summary = $"TCP/TLS: было {before.HealthyCount} из {before.MeasuredCount}, стало {after.HealthyCount} из {after.MeasuredCount}";
         if (before.QuicTries > 0 || after.QuicTries > 0)
             summary += $"; QUIC: было {before.QuicOk} из {before.QuicTries}, стало {after.QuicOk} из {after.QuicTries}";
-        if (after.Udp is not null)
+        if (udpBroken)
+            summary += $"; UDP: было ок ({before.Udp!.ElapsedMs} мс), стало молчит";
+        else if (after.Udp is not null)
             summary += $"; UDP: {(after.Udp.Responded ? $"ок ({after.Udp.ElapsedMs} мс)" : after.Udp.RouteReachable ? "порт закрыт" : "молчит")}";
         if (brokenWorking > 0)
             summary += $"; сломалось ранее работавших частей: {brokenWorking}";
