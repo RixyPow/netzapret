@@ -1855,7 +1855,8 @@ public static class HostsEditor
             var name = Path.GetFileName(path);
             var ours = new System.Text.RegularExpressions.Regex(
                 "^" + System.Text.RegularExpressions.Regex.Escape(name) + @"\.netzapret-(\d{8}-\d{6})(?:-(\d+))?\.bak$",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+                TimeSpan.FromMilliseconds(500));
 
             // Сортируем по (метка времени, номер суффикса), где отсутствие суффикса = 1:
             // лексикографически «-2.bak» стояло бы раньше «.bak» (ASCII '-' < '.') и

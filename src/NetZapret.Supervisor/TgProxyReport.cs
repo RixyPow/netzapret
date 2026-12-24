@@ -39,7 +39,8 @@ public static class TgProxyReport
 {
     private static readonly Regex DcToken = new(
         @"\b(?<dc>DC\d+m?)\b",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly TimeSpan ProbeBudget = TimeSpan.FromSeconds(4);
 
@@ -97,7 +98,7 @@ public static class TgProxyReport
             sb.AppendLine();
 
             if (!string.IsNullOrWhiteSpace(svc.LastErrorCode) || !string.IsNullOrWhiteSpace(svc.LastError))
-                sb.AppendLine($"  последняя ошибка: [{svc.LastErrorCode ?? "?"}] {svc.LastError}");
+                sb.AppendLine($"  последняя ошибка: [{svc.LastErrorCode ?? "?"}] {(svc.LastError is null ? string.Empty : LogSecrets.Scrub(svc.LastError))}");
         }
 
         sb.AppendLine();
@@ -227,15 +228,27 @@ public static class TgProxyReport
 
             if (isErr || isWarn)
             {
-                // Вычищаем секреты ДО обрезки на 180 символах, чтобы не разрезать secret= или ключ пополам.
-                var scrubbed = LogSecrets.Scrub(line);
+                // Вычищаем секреты и %USERPROFILE% ДО обрезки на 180 символах, чтобы не разрезать secret=/путь пополам.
+                var scrubbed = SupportReport.Redact(line, []);
                 var trimmed = scrubbed.Length > 180 ? scrubbed[..180] + "…" : scrubbed;
                 if (sampleErrors.Count >= 4)
                     sampleErrors.RemoveAt(0);
                 sampleErrors.Add(trimmed);
             }
 
-            var m = DcToken.Match(line);
+            if (!line.Contains("DC", StringComparison.Ordinal))
+                continue;
+
+            Match m;
+            try
+            {
+                m = DcToken.Match(line);
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                continue;
+            }
+
             if (!m.Success)
                 continue;
 

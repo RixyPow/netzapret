@@ -93,7 +93,10 @@ public static class CustomDnsResolvers
     private static readonly List<CustomDnsResolver> Items = [];
     private static readonly HashSet<string> DnsEngineMods = new(StringComparer.OrdinalIgnoreCase);
 
-    private static readonly Regex ValidLocalId = new(@"^[a-z0-9][a-z0-9\-_]{0,47}$", RegexOptions.Compiled);
+    private static readonly Regex ValidLocalId = new(
+        @"^[a-z0-9][a-z0-9\-_]{0,47}$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(500));
 
     /// <summary>Поддерживаемые типы DNS-апстримов <c>sing-box</c>.</summary>
     public static readonly IReadOnlySet<string> SupportedTypes = new HashSet<string>(StringComparer.Ordinal)

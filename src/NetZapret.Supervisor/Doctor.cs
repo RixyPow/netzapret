@@ -1613,7 +1613,11 @@ public static class Doctor
 
             foreach (var b in bypass)
             {
-                var provider = string.IsNullOrEmpty(b.Provider) ? "" : $" ({b.Provider})";
+                // Скрываем личный путь/токен DoH (NextDNS / ControlD / AdGuard), оставляя хост провайдера.
+                var safeProvider = string.IsNullOrWhiteSpace(b.Provider)
+                    ? string.Empty
+                    : NetworkSnapshot.SanitizeDohTemplate(b.Provider);
+                var provider = string.IsNullOrEmpty(safeProvider) ? "" : $" ({safeProvider})";
 
                 lines.Add(Warn($"{b.Browser} резолвит имена сам, через свой DNS{provider}. "
                     + "Такой браузер обходит и файл hosts, и туннель: пины на него не действуют, "

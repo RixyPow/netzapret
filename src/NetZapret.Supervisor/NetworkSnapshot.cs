@@ -508,13 +508,39 @@ public static class NetworkSnapshot
             return [];
 
         var result = new List<string>();
-        var blocks = output.Replace("\r\n", "\n").Split("\n\n", StringSplitOptions.RemoveEmptyEntries);
+        var span = output.AsSpan();
+        int len = span.Length;
+        int pos = 0;
 
-        foreach (var block in blocks)
+        while (pos < len)
         {
-            if (!block.Contains("Wintun", StringComparison.OrdinalIgnoreCase)
-                && !block.Contains("sing-tun", StringComparison.OrdinalIgnoreCase)
-                && !block.Contains("netzapret", StringComparison.OrdinalIgnoreCase))
+            int blockStart = pos;
+            int blockEnd = len;
+
+            while (pos < len)
+            {
+                int nl = span[pos..].IndexOf('\n');
+                int lineEnd = nl >= 0 ? pos + nl : len;
+                var line = span.Slice(pos, lineEnd - pos);
+                if (!line.IsEmpty && line[^1] == '\r')
+                    line = line[..^1];
+
+                pos = nl >= 0 ? lineEnd + 1 : len;
+
+                if (line.IsEmpty)
+                {
+                    blockEnd = lineEnd;
+                    break;
+                }
+            }
+
+            var block = span.Slice(blockStart, blockEnd - blockStart);
+            if (block.IsEmpty)
+                continue;
+
+            if (block.IndexOf("Wintun", StringComparison.OrdinalIgnoreCase) < 0
+                && block.IndexOf("sing-tun", StringComparison.OrdinalIgnoreCase) < 0
+                && block.IndexOf("netzapret", StringComparison.OrdinalIgnoreCase) < 0)
             {
                 continue;
             }
@@ -524,36 +550,44 @@ public static class NetworkSnapshot
             string? problem = null;
             string? problemStatus = null;
 
-            foreach (var rawLine in block.Split('\n'))
+            int linePos = 0;
+            while (linePos < block.Length)
             {
+                int nl = block[linePos..].IndexOf('\n');
+                var rawLine = nl >= 0 ? block.Slice(linePos, nl) : block[linePos..];
+                linePos = nl >= 0 ? linePos + nl + 1 : block.Length;
+
+                if (!rawLine.IsEmpty && rawLine[^1] == '\r')
+                    rawLine = rawLine[..^1];
+
                 int colon = rawLine.IndexOf(':');
                 if (colon <= 0)
                     continue;
 
                 var key = rawLine[..colon].Trim();
                 var val = rawLine[(colon + 1)..].Trim();
-                if (val.Length == 0)
+                if (val.IsEmpty)
                     continue;
 
-                if (key.Contains("Description", StringComparison.OrdinalIgnoreCase)
-                    || key.Contains("Описание", StringComparison.OrdinalIgnoreCase))
+                if (key.IndexOf("Description", StringComparison.OrdinalIgnoreCase) >= 0
+                    || key.IndexOf("Описание", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
-                    desc ??= val;
+                    desc ??= val.ToString();
                 }
                 else if (key.Equals("Status", StringComparison.OrdinalIgnoreCase)
                     || key.Equals("Состояние", StringComparison.OrdinalIgnoreCase))
                 {
-                    status ??= val;
+                    status ??= val.ToString();
                 }
-                else if (key.Contains("Problem Code", StringComparison.OrdinalIgnoreCase)
-                    || key.Contains("Код проблемы", StringComparison.OrdinalIgnoreCase))
+                else if (key.IndexOf("Problem Code", StringComparison.OrdinalIgnoreCase) >= 0
+                    || key.IndexOf("Код проблемы", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
-                    problem ??= val;
+                    problem ??= val.ToString();
                 }
-                else if (key.Contains("Problem Status", StringComparison.OrdinalIgnoreCase)
-                    || key.Contains("Состояние проблемы", StringComparison.OrdinalIgnoreCase))
+                else if (key.IndexOf("Problem Status", StringComparison.OrdinalIgnoreCase) >= 0
+                    || key.IndexOf("Состояние проблемы", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
-                    problemStatus ??= val;
+                    problemStatus ??= val.ToString();
                 }
             }
 
@@ -1074,6 +1108,7 @@ public static class NetworkSnapshot
     /// <summary>
     /// Убирает пользовательский путь и параметры запроса из шаблона DoH (могут содержать личный ID
     /// NextDNS / ControlD / AdGuard), оставляя схему, хост и стандартный путь <c>/dns-query</c>.
+    /// Поддерживает несколько шаблонов через пробел (формат политики Chrome / Edge).
     /// </summary>
     public static string SanitizeDohTemplate(string template)
     {
@@ -1081,7 +1116,27 @@ public static class NetworkSnapshot
             return string.Empty;
 
         var trimmed = template.Trim();
-        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)
+        if (trimmed.IndexOfAny([' ', '\t', '\r', '\n']) >= 0)
+        {
+            var items = trimmed.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < items.Length; i++)
+                items[i] = SanitizeSingleDohTemplate(items[i]);
+
+            return string.Join(' ', items);
+        }
+
+        return SanitizeSingleDohTemplate(trimmed);
+    }
+
+    private static string SanitizeSingleDohTemplate(string trimmed)
+    {
+        // Шаблон RFC 8484 может содержать суффикс "{?dns}" — убираем его перед разбором URI.
+        var candidate = trimmed;
+        int templateVar = candidate.IndexOf('{');
+        if (templateVar >= 0)
+            candidate = candidate[..templateVar];
+
+        if (Uri.TryCreate(candidate, UriKind.Absolute, out var uri)
             && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp))
         {
             var authority = uri.IsDefaultPort ? uri.IdnHost : $"{uri.IdnHost}:{uri.Port}";
@@ -1096,7 +1151,7 @@ public static class NetworkSnapshot
                 : $"{uri.Scheme}://{authority}/…";
         }
 
-        return StripProxyCredentials(trimmed);
+        return LogSecrets.Scrub(StripProxyCredentials(trimmed));
     }
 
     internal static string DescribeDohFlags(ulong flags)

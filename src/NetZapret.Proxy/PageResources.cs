@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Http;
-using System.Text.RegularExpressions;
 using NetZapret.Core.Connections;
 
 namespace NetZapret.Proxy;
@@ -108,7 +107,7 @@ public sealed record PageResourcesReport(
 /// счётчики и рекламные сети отсеиваются заранее, чтобы не предлагать
 /// пользователю «чинить» трекеры.
 /// </remarks>
-public static partial class PageResources
+public static class PageResources
 {
     /// <summary>Сколько сторонних доменов проверять за один прогон.</summary>
     public const int DefaultLimit = 12;
@@ -150,23 +149,12 @@ public static partial class PageResources
             return new([], 0, 0);
 
         var barePage = StripWww(cleanPageHost.ToLowerInvariant());
-
-        // Вырезаем HTML-комментарии (в т. ч. условные <!--[if lt IE 9]>), чтобы
-        // старые отключённые скрипты и CDN не съедали слоты и не звали чинить мёртвые домены.
-        string cleanHtml;
-        try
-        {
-            cleanHtml = HtmlComments().Replace(html, " ");
-        }
-        catch (RegexMatchTimeoutException)
-        {
-            cleanHtml = html;
-        }
+        var barePageSite = WatchEntry.SiteOf(barePage);
 
         var byKey = new Dictionary<string, (string Host, PageResourceKind Kind, int Count, string? SampleUrl)>(StringComparer.OrdinalIgnoreCase);
         var trackerKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        void Collect(string raw, PageResourceKind kind)
+        void Collect(ReadOnlySpan<char> raw, PageResourceKind kind)
         {
             var parsed = ExtractUri(baseUri, raw);
             if (parsed is null)
@@ -178,23 +166,27 @@ public static partial class PageResources
             if (StripWww(host).Equals(barePage, StringComparison.OrdinalIgnoreCase))
                 return;
 
+            var key = DedupKey(host, barePageSite);
+
             if (IsTracker(host))
             {
-                trackerKeys.Add(DedupKey(host, barePage));
+                trackerKeys.Add(key);
                 return;
             }
 
-            var key = DedupKey(host, barePage);
-
             if (byKey.TryGetValue(key, out var prev))
             {
-                var betterKind = kind < prev.Kind ? kind : prev.Kind;
+                bool higherPriority = kind < prev.Kind;
+                var betterKind = higherPriority ? kind : prev.Kind;
                 // Если ранее был только preconnect без SampleUrl (например i1.ytimg.com),
                 // а на другом шарде той же зоны нашёлся реальный файл (i2.ytimg.com/...),
                 // переходим на шард с файлом — иначе допроверка 403 CDN не сработает.
+                // При более важном типе ресурса (например Script вместо Media) обновляем
+                // шард и пример URL, сохраняя приоритет как при многопроходном разборе.
                 var chosenHost = prev.Host;
                 var keptSample = prev.SampleUrl;
-                if (keptSample is null && sampleUrl is not null)
+                if ((keptSample is null && sampleUrl is not null)
+                    || (higherPriority && (sampleUrl is not null || keptSample is null)))
                 {
                     chosenHost = host;
                     keptSample = sampleUrl;
@@ -208,53 +200,58 @@ public static partial class PageResources
             }
         }
 
-        try
+        // Однопроходный линейный разбор HTML (O(N), с пропуском комментариев <!-- ... -->).
+        HtmlTagScanner.Scan(html, skipComments: true, onlyScriptsAndLinks: false, (tagKind, attrs) =>
         {
-            // 1. Скрипты.
-            foreach (Match m in ScriptSrc().Matches(cleanHtml))
-                Collect(m.Groups[1].Value, PageResourceKind.Script);
-
-            // 2. <link rel=... href=...> — стили, предзагрузка модулей, preconnect.
-            foreach (Match m in LinkTag().Matches(cleanHtml))
+            switch (tagKind)
             {
-                var tag = m.Value;
-                var href = HrefAttr().Match(tag);
-                if (!href.Success)
-                    continue;
+                case HtmlTagScanner.TagKind.Script:
+                    if (!attrs.Src.IsEmpty)
+                        Collect(attrs.Src, PageResourceKind.Script);
+                    break;
 
-                if (ModulePreloadRel().IsMatch(tag))
-                    Collect(href.Groups[1].Value, PageResourceKind.Script);
-                else if (StylesheetRel().IsMatch(tag))
-                    Collect(href.Groups[1].Value, PageResourceKind.Style);
-                else if (PreloadOrConnectRel().IsMatch(tag))
-                    Collect(href.Groups[1].Value, PageResourceKind.Hint);
+                case HtmlTagScanner.TagKind.Link:
+                    if (!attrs.Href.IsEmpty && !attrs.Rel.IsEmpty)
+                    {
+                        if (HtmlTagScanner.HasRelToken(attrs.Rel, "modulepreload"))
+                            Collect(attrs.Href, PageResourceKind.Script);
+                        else if (HtmlTagScanner.HasRelToken(attrs.Rel, "stylesheet"))
+                            Collect(attrs.Href, PageResourceKind.Style);
+                        else if (HtmlTagScanner.HasRelToken(attrs.Rel, "preload")
+                            || HtmlTagScanner.HasRelToken(attrs.Rel, "preconnect")
+                            || HtmlTagScanner.HasRelToken(attrs.Rel, "dns-prefetch"))
+                        {
+                            Collect(attrs.Href, PageResourceKind.Hint);
+                        }
+                    }
+                    break;
+
+                case HtmlTagScanner.TagKind.Iframe:
+                    if (!attrs.Src.IsEmpty)
+                        Collect(attrs.Src, PageResourceKind.Frame);
+                    break;
+
+                case HtmlTagScanner.TagKind.Img:
+                case HtmlTagScanner.TagKind.Source:
+                    if (!attrs.Src.IsEmpty)
+                        Collect(attrs.Src, PageResourceKind.Media);
+                    if (!attrs.SrcSet.IsEmpty)
+                        CollectSrcSet(attrs.SrcSet, Collect);
+                    break;
+
+                case HtmlTagScanner.TagKind.Video:
+                    if (!attrs.Src.IsEmpty)
+                        Collect(attrs.Src, PageResourceKind.Media);
+                    if (!attrs.Poster.IsEmpty)
+                        Collect(attrs.Poster, PageResourceKind.Media);
+                    break;
+
+                case HtmlTagScanner.TagKind.Audio:
+                    if (!attrs.Src.IsEmpty)
+                        Collect(attrs.Src, PageResourceKind.Media);
+                    break;
             }
-
-            // 3. Фреймы (плееры, капчи, виджеты).
-            foreach (Match m in IframeSrc().Matches(cleanHtml))
-                Collect(m.Groups[1].Value, PageResourceKind.Frame);
-
-            // 4. Медиа: img/source/video/audio (src, srcset, poster).
-            foreach (Match m in MediaSrc().Matches(cleanHtml))
-                Collect(m.Groups[1].Value, PageResourceKind.Media);
-
-            foreach (Match m in MediaPoster().Matches(cleanHtml))
-                Collect(m.Groups[1].Value, PageResourceKind.Media);
-
-            foreach (Match m in SrcSetAttr().Matches(cleanHtml))
-            {
-                foreach (var part in m.Groups[1].Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                {
-                    var url = part.Split(' ', '\t', '\r', '\n')[0];
-                    if (url.Length > 0)
-                        Collect(url, PageResourceKind.Media);
-                }
-            }
-        }
-        catch (RegexMatchTimeoutException)
-        {
-            // Аномальная разметка с катастрофическим откатом — возвращаем уже найденные ресурсы.
-        }
+        });
 
         AddSteamAkamaiMirrors(byKey);
 
@@ -420,20 +417,45 @@ public static partial class PageResources
     /// <summary>Относится ли домен к известным счётчикам, рекламе и телеметрии.</summary>
     public static bool IsTracker(string host)
     {
-        var h = host.Trim().ToLowerInvariant().TrimEnd('.');
-        if (h.Length == 0)
+        if (string.IsNullOrWhiteSpace(host))
             return false;
 
-        foreach (var suffix in TrackerDomains)
+        var span = host.AsSpan().Trim().TrimEnd('.');
+        if (span.IsEmpty)
+            return false;
+
+        var normalized = span.Length == host.Length ? host : span.ToString();
+        if (TrackerDomainSet.Contains(normalized))
+            return true;
+
+        for (int dot = normalized.IndexOf('.'); dot >= 0; dot = normalized.IndexOf('.', dot + 1))
         {
-            if (h.Equals(suffix, StringComparison.OrdinalIgnoreCase)
-                || h.EndsWith("." + suffix, StringComparison.OrdinalIgnoreCase))
-            {
+            if (dot + 1 < normalized.Length && TrackerDomainSet.Contains(normalized[(dot + 1)..]))
                 return true;
-            }
         }
 
         return false;
+    }
+
+    private delegate void CollectSpanDelegate(ReadOnlySpan<char> raw, PageResourceKind kind);
+
+    private static void CollectSrcSet(ReadOnlySpan<char> srcSet, CollectSpanDelegate collect)
+    {
+        var rest = srcSet;
+        while (!rest.IsEmpty)
+        {
+            int comma = rest.IndexOf(',');
+            var part = (comma >= 0 ? rest[..comma] : rest).Trim();
+            rest = comma >= 0 ? rest[(comma + 1)..] : default;
+
+            if (part.IsEmpty)
+                continue;
+
+            int ws = part.IndexOfAny([' ', '\t', '\r', '\n']);
+            var url = ws >= 0 ? part[..ws] : part;
+            if (!url.IsEmpty)
+                collect(url, PageResourceKind.Media);
+        }
     }
 
     private static async Task<(string? Html, string? FinalHost, string? Error)> FetchHtmlAsync(
@@ -686,20 +708,31 @@ public static partial class PageResources
             || html.Contains("DDoS-Guard", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static (string Host, string? SampleUrl)? ExtractUri(Uri baseUri, string raw)
+    private static (string Host, string? SampleUrl)? ExtractUri(Uri baseUri, ReadOnlySpan<char> raw)
     {
-        var text = WebUtility.HtmlDecode(raw.Trim());
-
-        if (text.Length == 0
-            || text.StartsWith('#')
-            || text.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
-            || text.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase)
-            || text.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase)
-            || text.StartsWith("blob:", StringComparison.OrdinalIgnoreCase)
-            || text.StartsWith("about:", StringComparison.OrdinalIgnoreCase))
+        var trimmedSpan = raw.Trim();
+        if (trimmedSpan.IsEmpty
+            || trimmedSpan[0] == '#'
+            || trimmedSpan.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+            || trimmedSpan.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase)
+            || trimmedSpan.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase)
+            || trimmedSpan.StartsWith("blob:", StringComparison.OrdinalIgnoreCase)
+            || trimmedSpan.StartsWith("about:", StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }
+
+        // Относительные пути внутри того же хоста (например "/assets/app.js") гарантированно
+        // ведут на сам pageHost — отсекаем их без создания Uri.
+        if (trimmedSpan[0] == '/' && (trimmedSpan.Length == 1 || trimmedSpan[1] != '/'))
+            return null;
+
+        string text = trimmedSpan.IndexOf('&') >= 0
+            ? WebUtility.HtmlDecode(trimmedSpan.ToString())
+            : trimmedSpan.ToString();
+
+        if (text.Length == 0)
+            return null;
 
         if (text.StartsWith("//", StringComparison.Ordinal))
             text = "https:" + text;
@@ -727,11 +760,11 @@ public static partial class PageResources
     /// i1/i2/i3.ytimg.com проверялись один раз), но общие облачные хостинги
     /// и поддомены самого сайта (cdn.site.com) остаются отдельными хостами.
     /// </summary>
-    private static string DedupKey(string host, string barePage)
+    private static string DedupKey(string host, string barePageSite)
     {
         var site = WatchEntry.SiteOf(host);
 
-        if (site.Equals(WatchEntry.SiteOf(barePage), StringComparison.OrdinalIgnoreCase))
+        if (site.Equals(barePageSite, StringComparison.OrdinalIgnoreCase))
             return host;
 
         if (SharedHosts.Contains(site))
@@ -763,8 +796,8 @@ public static partial class PageResources
     };
 
     /// <summary>Заведомые трекеры, счётчики и рекламные сети — чинить их пользователю незачем.</summary>
-    private static readonly string[] TrackerDomains =
-    [
+    private static readonly HashSet<string> TrackerDomainSet = new(StringComparer.OrdinalIgnoreCase)
+    {
         "google-analytics.com",
         "googletagmanager.com",
         "googlesyndication.com",
@@ -831,7 +864,7 @@ public static partial class PageResources
         "datadoghq.com",
         "bugsnag.com",
         "analytics.tiktok.com",
-    ];
+    };
 
     internal static SocketsHttpHandler CreateSafeHandler(TimeSpan connectTimeout) =>
         new()
@@ -986,37 +1019,4 @@ public static partial class PageResources
             return response;
         }
     }
-
-    [GeneratedRegex(@"<!--.*?-->", RegexOptions.Singleline, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex HtmlComments();
-
-    [GeneratedRegex(@"<script\b[^>]*?\ssrc\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase | RegexOptions.Singleline, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex ScriptSrc();
-
-    [GeneratedRegex(@"<link\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.Singleline, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex LinkTag();
-
-    [GeneratedRegex(@"\srel\s*=\s*[""']?[^""'>]*\bstylesheet\b", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex StylesheetRel();
-
-    [GeneratedRegex(@"\srel\s*=\s*[""']?[^""'>]*\bmodulepreload\b", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex ModulePreloadRel();
-
-    [GeneratedRegex(@"\srel\s*=\s*[""']?[^""'>]*\b(?:preload|preconnect|dns-prefetch)\b", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex PreloadOrConnectRel();
-
-    [GeneratedRegex(@"\shref\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex HrefAttr();
-
-    [GeneratedRegex(@"<iframe\b[^>]*?\ssrc\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase | RegexOptions.Singleline, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex IframeSrc();
-
-    [GeneratedRegex(@"<(?:img|source|video|audio)\b[^>]*?\ssrc\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase | RegexOptions.Singleline, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex MediaSrc();
-
-    [GeneratedRegex(@"<video\b[^>]*?\sposter\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase | RegexOptions.Singleline, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex MediaPoster();
-
-    [GeneratedRegex(@"<(?:img|source)\b[^>]*?\ssrcset\s*=\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase | RegexOptions.Singleline, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex SrcSetAttr();
 }

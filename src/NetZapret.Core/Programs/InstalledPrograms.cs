@@ -55,7 +55,8 @@ public static class InstalledPrograms
 
     private static readonly Regex VdfPair = new(
         "\"((?:[^\"\\\\]|\\\\.)+)\"\\s+\"((?:[^\"\\\\]|\\\\.)*)\"",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly HashSet<string> JunkDirs = new(StringComparer.OrdinalIgnoreCase)
     {

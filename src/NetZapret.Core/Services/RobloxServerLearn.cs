@@ -81,7 +81,8 @@ public static class RobloxServerLearn
     // журнал владельца 21.10.
     private static readonly Regex Server = new(
         @"(?:Connection accepted from|! Joining game '[^']*' place \d+ at) (\d{1,3}(?:\.\d{1,3}){3})\b",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(500));
 
     /// <summary>Публичные адреса серверов из текста журнала, по порядку и без повторов.</summary>
     public static IReadOnlyList<IPAddress> Addresses(string log) =>

@@ -143,10 +143,23 @@ public sealed class RoutingRule
     /// </remarks>
     public IReadOnlyList<string> HostListDomains { get; private set; } = Array.Empty<string>();
 
+    private int _mutationVersion;
+
+    /// <summary>Счётчик догрузок списков этого правила: по нему <see cref="RuleEngine"/> перестраивает свой индекс.</summary>
+    internal int MutationVersion => Volatile.Read(ref _mutationVersion);
+
     private IReadOnlyList<GlobMatcher>? _hostGlobs;
 
-    /// <summary>Зоны списка без звёздочек внутри — для поиска по множеству.</summary>
-    private HashSet<string>? _hostZones;
+    /// <summary>Зоны списка без звёздочек внутри — для span-поиска без аллокаций.</summary>
+    private DomainTrie? _hostZones;
+
+    internal GlobMatcher? CompiledGlob => _glob;
+
+    internal DomainTrie? HostZoneTrie => _hostZones;
+
+    internal IReadOnlyList<GlobMatcher>? HostGlobs => _hostGlobs;
+
+    internal bool HasHostCidrs => _hostCidrs is not null;
 
     /// <summary>
     /// Готовит правило к использованию и валидирует <see cref="Value"/>.
@@ -255,7 +268,7 @@ public sealed class RoutingRule
 
                 if (!string.IsNullOrEmpty(host) && _hostGlobs is not null)
                 {
-                    if (_hostZones is not null && InZones(_hostZones, host, hostSuffixes))
+                    if (_hostZones is not null && _hostZones.ContainsCovering(host.AsSpan()))
                     {
                         reason = $"domain {host} в списке {Value}";
                         return true;
@@ -314,6 +327,7 @@ public sealed class RoutingRule
 
         IpSetCidrs = cidrs;
         _cidrSet = cidrs.Count > 0 ? CompiledCidrs.GetValue(cidrs, CompiledCidrSet.Compile) : CompiledCidrSet.Empty;
+        Interlocked.Increment(ref _mutationVersion);
     }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IReadOnlyList<string>, CompiledCidrSet> CompiledCidrs = new();
@@ -338,6 +352,7 @@ public sealed class RoutingRule
 
         HostListCidrs = cidrs;
         _hostCidrs = cidrs.Count > 0 ? CompiledCidrs.GetValue(cidrs, CompiledCidrSet.Compile) : null;
+        Interlocked.Increment(ref _mutationVersion);
     }
 
     /// <summary>
@@ -365,23 +380,18 @@ public sealed class RoutingRule
         var compiled = CompiledLists.GetValue(domains, CompileList);
         _hostZones = compiled.Zones;
         _hostGlobs = compiled.Globs;
+        Interlocked.Increment(ref _mutationVersion);
     }
 
-    private sealed record CompiledList(HashSet<string> Zones, IReadOnlyList<GlobMatcher> Globs);
+    private sealed record CompiledList(DomainTrie Zones, IReadOnlyList<GlobMatcher> Globs);
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IReadOnlyList<string>, CompiledList> CompiledLists = new();
 
     private static CompiledList CompileList(IReadOnlyList<string> domains)
     {
-        // Обычная запись — зона без звёздочек внутри — ищется по множеству,
-        // а не своим выражением. Прежде у каждой записи было своё Regex,
-        // и имя прогонялось через все подряд: замер 24.09 — открытие
-        // «Маршрутов» стоило 650 мс в потоке окна, из них около 370 мс
-        // уходило на сотню таких оценок, то есть 3,7 мс на одно имя.
-        // Смысл тот же: «*.зона» покрывает и саму зону, и любой поддомен,
-        // без учёта регистра. Записи со звёздочкой или «?» внутри остаются
-        // выражениями — множеством их не выразить.
-        var zones = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Обычная запись — зона без звёздочек внутри — ищется по DomainTrie без аллокаций,
+        // а не своим выражением. Записи со звёздочкой или «?» внутри остаются GlobMatcher.
+        var zones = new DomainTrie(domains.Count);
         var globs = new List<GlobMatcher>();
 
         foreach (var entry in domains)
@@ -394,7 +404,7 @@ public sealed class RoutingRule
             var zone = trimmed.StartsWith("*.", StringComparison.Ordinal) ? trimmed[2..] : trimmed;
 
             if (zone.Length > 0 && zone.IndexOfAny(['*', '?']) < 0)
-                zones.Add(zone);
+                zones.TryAdd(zone);
             else
                 globs.Add(GlobMatcher.Compile(trimmed.StartsWith("*.", StringComparison.Ordinal) ? trimmed : "*." + trimmed));
         }
@@ -405,53 +415,6 @@ public sealed class RoutingRule
     /// <summary>Снимает завершающие точки FQDN («example.com.» → «example.com») без лишних аллокаций в обычном случае.</summary>
     internal static string? NormalizeHost(string? host) =>
         host is not null && host.EndsWith('.') ? host.TrimEnd('.') : host;
-
-    /// <summary>Хвосты имени для повторного поиска по множеству зон без лишних выделений на каждое правило.</summary>
-    internal static string[] BuildHostSuffixes(string host)
-    {
-        int dots = 0;
-
-        for (int i = 0; i < host.Length; i++)
-        {
-            if (host[i] == '.')
-                dots++;
-        }
-
-        var suffixes = new string[dots + 1];
-        suffixes[0] = host;
-        int idx = 1;
-
-        for (int dot = host.IndexOf('.'); dot >= 0; dot = host.IndexOf('.', dot + 1))
-            suffixes[idx++] = host[(dot + 1)..];
-
-        return suffixes;
-    }
-
-    /// <summary>Само имя или любой его хвост после точки — в множестве зон.</summary>
-    private static bool InZones(HashSet<string> zones, string host, string[]? hostSuffixes)
-    {
-        if (hostSuffixes is not null)
-        {
-            for (int i = 0; i < hostSuffixes.Length; i++)
-            {
-                if (zones.Contains(hostSuffixes[i]))
-                    return true;
-            }
-
-            return false;
-        }
-
-        if (zones.Contains(host))
-            return true;
-
-        for (int dot = host.IndexOf('.'); dot >= 0; dot = host.IndexOf('.', dot + 1))
-        {
-            if (zones.Contains(host[(dot + 1)..]))
-                return true;
-        }
-
-        return false;
-    }
 
     /// <summary>Слитый отсортированный набор подсетей: бинарный поиск O(log N) для IPv4 и линейный для IPv6.</summary>
     private sealed class CompiledCidrSet

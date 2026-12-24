@@ -124,7 +124,10 @@ public static class DnsProfiles
         "tcp",
     };
 
-    private static readonly Regex ValidIdPattern = new(@"^[a-z0-9][a-z0-9\-_]{0,31}$", RegexOptions.Compiled);
+    private static readonly Regex ValidIdPattern = new(
+        @"^[a-z0-9][a-z0-9\-_]{0,31}$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(500));
 
     /// <summary>Является ли ключ встроенным (<c>direct</c>, <c>tunnel</c>, <c>router</c>).</summary>
     public static bool IsBuiltIn(string? id) =>

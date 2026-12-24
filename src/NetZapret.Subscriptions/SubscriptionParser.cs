@@ -299,8 +299,8 @@ public static class SubscriptionParser
         int schemeEnd = line.IndexOf("://", StringComparison.Ordinal);
         var scheme = schemeEnd > 0 ? line[..schemeEnd] : "?";
 
-        // Любая ссылка со схемой или '@' может содержать пароль даже при длине ≤ 24 симв.
-        if (schemeEnd > 0 || line.Contains('@'))
+        // Любая ссылка со схемой, '@', '=' или ':' может содержать учётку/токен даже при длине ≤ 24 симв.
+        if (schemeEnd > 0 || line.IndexOfAny(['@', '=', ':']) >= 0)
             return $"{scheme}://… ({line.Length} симв.)";
 
         return line.Length <= 24 ? line : $"{scheme}://… ({line.Length} симв.)";

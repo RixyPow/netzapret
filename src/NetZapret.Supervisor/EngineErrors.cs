@@ -63,9 +63,17 @@ public static class EngineErrors
         return (raw & LuaJitExceptionMask) == LuaJitExceptionPrefix && (raw & 0xFFu) <= 5u;
     }
 
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(500);
+
     private static readonly Regex ExitCodeInLog = new(
         @"процесс завершился с кодом (?<code>-?\d+)",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex Error5InUpdateLog = new(
+        @"\bERROR\s+5\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
 
     /// <summary>Форматирует код выхода процесса; для отрицательных NTSTATUS/HRESULT добавляет hex.</summary>
     public static string FormatExitCode(int code) =>
@@ -326,7 +334,8 @@ public static class EngineErrors
 
     private static readonly Regex BindPortInLine = new(
         @"(?:bind|listen(?:\s+\w+)?)\s+(?:\[[^\]]+\]|[\d\.]+|localhost|\*):(?<port>\d{1,5})\b",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
 
     /// <summary>Извлекает локальный порт из строки ошибки вроде <c>cannot bind 127.0.0.1:1443</c>.</summary>
     public static int? TryExtractBindPort(string? line)
@@ -334,10 +343,17 @@ public static class EngineErrors
         if (string.IsNullOrWhiteSpace(line))
             return null;
 
-        var m = BindPortInLine.Match(line);
-        return m.Success && int.TryParse(m.Groups["port"].Value, out int port) && port is > 0 and <= 65535
-            ? port
-            : null;
+        try
+        {
+            var m = BindPortInLine.Match(line);
+            return m.Success && int.TryParse(m.Groups["port"].Value, out int port) && port is > 0 and <= 65535
+                ? port
+                : null;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Распознаёт общие причины выхода прочих служб (dnscrypt, tg-ws-proxy, моды).</summary>
@@ -456,19 +472,23 @@ public static class EngineErrors
 
     private static readonly Regex DatedLogTimestamp = new(
         @"^(?<y>\d{4})[-./](?<m>\d{2})[-./](?<d>\d{2})(?<sep>[T ])(?<t>\d{2}:\d{2}:\d{2})(?:\.\d+)?(?<utc>Z)?(?:\s|$)",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
 
     private static readonly Regex SupervisorBannerTimestamp = new(
         @"^\[супервизор\] === запуск .+?\(PID \d+, (?<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\) ===$",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
 
     private static readonly Regex SupervisorNoteTimestamp = new(
         @"^\[супервизор (?<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] ",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
 
     private static readonly Regex SingBoxElapsedSeconds = new(
         @"^(?:FATAL|ERROR|WARN)\[(?<sec>\d+)\]",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
 
     /// <summary>
     /// Собирает список найденных кодов ошибок по состоянию надзора и выдержкам журналов отчёта.
@@ -578,39 +598,34 @@ public static class EngineErrors
             DateTime? currentTimestamp = null;
             DateTime? currentBannerTimestamp = null;
 
-            var rawLines = text.Split('\n');
-            int lastLaunchLine = isRotated ? -1 : FindLastLaunchLine(lower, rawLines);
-
-            for (int i = 0; i < rawLines.Length; i++)
+            if (isGuiLog)
             {
-                var line = rawLines[i].Trim();
-                if (line.Length == 0)
+                var rawLines = text.Split('\n');
+                for (int i = 0; i < rawLines.Length; i++)
                 {
-                    inGuiEntry = false;
-                    continue;
-                }
-
-                if (TryParseBannerTimestamp(line, out var bannerTs))
-                {
-                    currentBannerTimestamp = bannerTs;
-                    currentTimestamp = bannerTs;
-                    if (filterByFreshness)
-                        skipOldEntry = bannerTs < logCutoff;
-                }
-                else if (TryParseDatedLogTimestamp(line, out var entryTime))
-                {
-                    currentTimestamp = entryTime;
-                    if (isGuiLog)
+                    var line = rawLines[i].Trim();
+                    if (line.Length == 0)
+                    {
                         inGuiEntry = false;
-                    if (filterByFreshness)
+                        continue;
+                    }
+
+                    if (TryParseBannerTimestamp(line, out var bannerTs))
+                    {
+                        currentBannerTimestamp = bannerTs;
+                        currentTimestamp = bannerTs;
+                        skipOldEntry = bannerTs < logCutoff;
+                    }
+                    else if (TryParseDatedLogTimestamp(line, out var entryTime))
+                    {
+                        currentTimestamp = entryTime;
+                        inGuiEntry = false;
                         skipOldEntry = entryTime < logCutoff;
-                }
+                    }
 
-                if (filterByFreshness && skipOldEntry)
-                    continue;
+                    if (skipOldEntry)
+                        continue;
 
-                if (isGuiLog)
-                {
                     // Одна многострочная запись в gui.log (со стеком и «--->» внутренними исключениями)
                     // должна считаться одним сбоем, а не по числу кадров со словом Exception (NZ-8DDC8B, 23.12).
                     if (inGuiEntry)
@@ -621,30 +636,108 @@ public static class EngineErrors
                         inGuiEntry = true;
                         continue;
                     }
+
+                    var match = MatchLogLine(lower, line);
+                    if (match is null)
+                        continue;
+
+                    inGuiEntry = true;
+                    Record(match.Code, match.Title, match.Advice, name, line, currentTimestamp, inLatestRun: !isRotated);
                 }
+
+                continue;
+            }
+
+            // Для крупных журналов (sing-box.log, winws2.log, supervisor.log до 4 МБ) обходим строки
+            // по span без text.Split('\n') и отбрасываем штатные INFO-строки без аллокации подстрок.
+            int lastLaunchOffset = isRotated ? -1 : FindLastLaunchOffset(lower, text);
+            var span = text.AsSpan();
+            int pos = 0;
+
+            while (pos < span.Length)
+            {
+                int lineStart = pos;
+                int nl = span[pos..].IndexOf('\n');
+                var rawSpan = nl >= 0 ? span.Slice(pos, nl) : span[pos..];
+                pos = nl >= 0 ? pos + nl + 1 : span.Length;
+
+                var trimmedSpan = rawSpan.Trim();
+                if (trimmedSpan.IsEmpty)
+                    continue;
+
+                char firstChar = trimmedSpan[0];
+                if (firstChar == '[' || char.IsAsciiDigit(firstChar))
+                {
+                    var tsLine = trimmedSpan.ToString();
+                    if (TryParseBannerTimestamp(tsLine, out var bannerTs))
+                    {
+                        currentBannerTimestamp = bannerTs;
+                        currentTimestamp = bannerTs;
+                        if (filterByFreshness)
+                            skipOldEntry = bannerTs < logCutoff;
+                    }
+                    else if (TryParseDatedLogTimestamp(tsLine, out var entryTime))
+                    {
+                        currentTimestamp = entryTime;
+                        if (filterByFreshness)
+                            skipOldEntry = entryTime < logCutoff;
+                    }
+
+                    if (filterByFreshness && skipOldEntry)
+                        continue;
+
+                    if (isUpdateFailed && firstUpdateFailedLine is null)
+                        firstUpdateFailedLine = tsLine;
+
+                    if (isSingBox && !MayMatchSingBoxLine(trimmedSpan))
+                        continue;
+
+                    var match = MatchLogLine(lower, tsLine);
+                    if (match is null)
+                        continue;
+
+                    if (isUpdateFailed)
+                        foundSpecificInUpdateFailed = true;
+
+                    DateTime? lineSeen = currentTimestamp;
+                    if (isSingBox && currentBannerTimestamp is { } bts
+                        && TryParseSingBoxElapsed(tsLine, out long elapsedSec))
+                    {
+                        lineSeen = bts.AddSeconds(elapsedSec);
+                    }
+
+                    bool inLatestRun = !isRotated && (lastLaunchOffset < 0 || lineStart >= lastLaunchOffset);
+                    Record(match.Code, match.Title, match.Advice, name, tsLine, lineSeen, inLatestRun);
+                    continue;
+                }
+
+                if (filterByFreshness && skipOldEntry)
+                    continue;
+
+                if (isSingBox && !MayMatchSingBoxLine(trimmedSpan))
+                    continue;
+
+                var line = trimmedSpan.ToString();
 
                 if (isUpdateFailed && firstUpdateFailedLine is null)
                     firstUpdateFailedLine = line;
 
-                var match = MatchLogLine(lower, line);
-                if (match is null)
+                var matched = MatchLogLine(lower, line);
+                if (matched is null)
                     continue;
-
-                if (isGuiLog)
-                    inGuiEntry = true;
 
                 if (isUpdateFailed)
                     foundSpecificInUpdateFailed = true;
 
-                DateTime? lineSeen = currentTimestamp;
-                if (isSingBox && currentBannerTimestamp is { } bts
-                    && TryParseSingBoxElapsed(line, out long elapsedSec))
+                DateTime? seen = currentTimestamp;
+                if (isSingBox && currentBannerTimestamp is { } bannerTime
+                    && TryParseSingBoxElapsed(line, out long sec))
                 {
-                    lineSeen = bts.AddSeconds(elapsedSec);
+                    seen = bannerTime.AddSeconds(sec);
                 }
 
-                bool inLatestRun = !isRotated && (lastLaunchLine < 0 || i >= lastLaunchLine);
-                Record(match.Code, match.Title, match.Advice, name, line, lineSeen, inLatestRun);
+                bool latest = !isRotated && (lastLaunchOffset < 0 || lineStart >= lastLaunchOffset);
+                Record(matched.Code, matched.Title, matched.Advice, name, line, seen, latest);
             }
 
             if (isUpdateFailed && !foundSpecificInUpdateFailed && firstUpdateFailedLine is not null)
@@ -793,7 +886,7 @@ public static class EngineErrors
                 return new EngineErrorMatch("NZ-UPD-LOCKED", t, a, Permanent: false);
             }
 
-            if (Regex.IsMatch(line, @"\bERROR\s+5\b", RegexOptions.IgnoreCase)
+            if (SafeIsMatch(Error5InUpdateLog, line)
                 || ContainsAny(line, "Access is denied", "Отказано в доступе"))
             {
                 var (t, a) = DescribeKnownCode("NZ-UPD-ACCESS");
@@ -900,8 +993,8 @@ public static class EngineErrors
                 return DiagnoseSingBox(1, line);
             }
 
-            var m = ExitCodeInLog.Match(line);
-            if (m.Success && int.TryParse(m.Groups["code"].Value, out int code))
+            var m = SafeMatch(ExitCodeInLog, line);
+            if (m is { Success: true } && int.TryParse(m.Groups["code"].Value, out int code))
             {
                 if (DiagnoseSystemExit(code) is { } sys)
                     return sys;
@@ -1055,7 +1148,7 @@ public static class EngineErrors
         return false;
     }
 
-    private static int FindLastLaunchLine(string logNameLower, string[] rawLines)
+    private static int FindLastLaunchOffset(string logNameLower, string text)
     {
         bool isSupervisor = logNameLower.StartsWith("supervisor", StringComparison.Ordinal);
         bool isEngine = logNameLower.StartsWith("winws", StringComparison.Ordinal)
@@ -1067,34 +1160,40 @@ public static class EngineErrors
         if (!isSupervisor && !isEngine)
             return -1;
 
-        for (int i = rawLines.Length - 1; i >= 0; i--)
-        {
-            var line = rawLines[i];
-            if (isSupervisor)
-            {
-                if (line.Contains("супервизор запущен, PID ", StringComparison.Ordinal))
-                    return i;
-            }
-            else if (line.Contains(SupervisedService.LaunchMarker, StringComparison.Ordinal))
-            {
-                return i;
-            }
-        }
+        var marker = isSupervisor ? "супервизор запущен, PID " : SupervisedService.LaunchMarker;
+        int at = text.LastIndexOf(marker, StringComparison.Ordinal);
+        if (at < 0)
+            return -1;
 
-        return -1;
+        int lineStart = text.LastIndexOf('\n', at);
+        return lineStart >= 0 ? lineStart + 1 : 0;
     }
+
+    private static bool MayMatchSingBoxLine(ReadOnlySpan<char> line) =>
+        line.IndexOf("FATAL", StringComparison.OrdinalIgnoreCase) >= 0
+        || line.IndexOf("10013", StringComparison.Ordinal) >= 0
+        || line.IndexOf("10049", StringComparison.Ordinal) >= 0
+        || line.IndexOf("permissions", StringComparison.OrdinalIgnoreCase) >= 0
+        || line.IndexOf("valid in its context", StringComparison.OrdinalIgnoreCase) >= 0
+        || line.IndexOf("неверен", StringComparison.OrdinalIgnoreCase) >= 0
+        || line.IndexOf("start service:", StringComparison.OrdinalIgnoreCase) >= 0
+        || line.IndexOf("configure tun", StringComparison.OrdinalIgnoreCase) >= 0
+        || line.IndexOf("still in memory", StringComparison.OrdinalIgnoreCase) >= 0;
 
     private static bool TryParseBannerTimestamp(string line, out DateTime timestamp)
     {
-        var banner = SupervisorBannerTimestamp.Match(line);
-        if (banner.Success && DateTime.TryParseExact(
-            banner.Groups["ts"].Value,
-            "yyyy-MM-dd HH:mm:ss",
-            System.Globalization.CultureInfo.InvariantCulture,
-            System.Globalization.DateTimeStyles.None,
-            out timestamp))
+        if (line.StartsWith("[супервизор] === запуск ", StringComparison.Ordinal))
         {
-            return true;
+            var banner = SafeMatch(SupervisorBannerTimestamp, line);
+            if (banner is { Success: true } && DateTime.TryParseExact(
+                banner.Groups["ts"].Value,
+                "yyyy-MM-dd HH:mm:ss",
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None,
+                out timestamp))
+            {
+                return true;
+            }
         }
 
         timestamp = default;
@@ -1103,9 +1202,12 @@ public static class EngineErrors
 
     private static bool TryParseSingBoxElapsed(string line, out long seconds)
     {
-        var m = SingBoxElapsedSeconds.Match(line);
-        if (m.Success && long.TryParse(m.Groups["sec"].Value, System.Globalization.CultureInfo.InvariantCulture, out seconds))
-            return true;
+        if (line.Length >= 7 && line[0] is 'F' or 'E' or 'W')
+        {
+            var m = SafeMatch(SingBoxElapsedSeconds, line);
+            if (m is { Success: true } && long.TryParse(m.Groups["sec"].Value, System.Globalization.CultureInfo.InvariantCulture, out seconds))
+                return true;
+        }
 
         seconds = 0;
         return false;
@@ -1113,40 +1215,73 @@ public static class EngineErrors
 
     private static bool TryParseDatedLogTimestamp(string line, out DateTime timestamp)
     {
-        var match = DatedLogTimestamp.Match(line);
-        if (match.Success)
+        if (line.Length >= 19 && char.IsAsciiDigit(line[0]))
         {
-            var iso = $"{match.Groups["y"].Value}-{match.Groups["m"].Value}-{match.Groups["d"].Value} {match.Groups["t"].Value}";
-            if (DateTime.TryParseExact(
-                iso,
-                "yyyy-MM-dd HH:mm:ss",
-                System.Globalization.CultureInfo.InvariantCulture,
-                System.Globalization.DateTimeStyles.None,
-                out var parsed))
+            var match = SafeMatch(DatedLogTimestamp, line);
+            if (match is { Success: true })
             {
-                timestamp = match.Groups["utc"].Success
-                    ? DateTime.SpecifyKind(parsed, DateTimeKind.Utc).ToLocalTime()
-                    : parsed;
-                return true;
+                var iso = $"{match.Groups["y"].Value}-{match.Groups["m"].Value}-{match.Groups["d"].Value} {match.Groups["t"].Value}";
+                if (DateTime.TryParseExact(
+                    iso,
+                    "yyyy-MM-dd HH:mm:ss",
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None,
+                    out var parsed))
+                {
+                    timestamp = match.Groups["utc"].Success
+                        ? DateTime.SpecifyKind(parsed, DateTimeKind.Utc).ToLocalTime()
+                        : parsed;
+                    return true;
+                }
             }
         }
 
-        if (TryParseBannerTimestamp(line, out timestamp))
-            return true;
-
-        var note = SupervisorNoteTimestamp.Match(line);
-        if (note.Success && DateTime.TryParseExact(
-            note.Groups["ts"].Value,
-            "yyyy-MM-dd HH:mm:ss",
-            System.Globalization.CultureInfo.InvariantCulture,
-            System.Globalization.DateTimeStyles.None,
-            out timestamp))
+        if (line.Length > 0 && line[0] == '[')
         {
-            return true;
+            if (TryParseBannerTimestamp(line, out timestamp))
+                return true;
+
+            if (line.StartsWith("[супервизор ", StringComparison.Ordinal))
+            {
+                var note = SafeMatch(SupervisorNoteTimestamp, line);
+                if (note is { Success: true } && DateTime.TryParseExact(
+                    note.Groups["ts"].Value,
+                    "yyyy-MM-dd HH:mm:ss",
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None,
+                    out timestamp))
+                {
+                    return true;
+                }
+            }
         }
 
         timestamp = default;
         return false;
+    }
+
+    private static Match? SafeMatch(Regex regex, string input)
+    {
+        try
+        {
+            return regex.Match(input);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return null;
+        }
+    }
+
+    private static bool SafeIsMatch(Regex regex, string input)
+    {
+        try
+        {
+            return regex.IsMatch(input);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
     }
 
     private static bool ContainsAny(string text, params string[] needles)

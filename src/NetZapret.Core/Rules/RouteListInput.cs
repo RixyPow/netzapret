@@ -74,7 +74,10 @@ public static class RouteListInput
     /// <summary>Проверка сети Windows: по ней система решает, есть ли интернет.</summary>
     private static readonly string[] WindowsChecks = ["msftncsi.com", "msftconnecttest.com"];
 
-    private static readonly Regex TelegramProxyName = new(@"^kws\d+\.[a-z0-9-]+\.co\.uk$", RegexOptions.CultureInvariant);
+    private static readonly Regex TelegramProxyName = new(
+        @"^kws\d+\.[a-z0-9-]+\.co\.uk$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(500));
 
     /// <summary>
     /// Части вставленного: строки, запятые, точки с запятой, пробелы. Комментарий

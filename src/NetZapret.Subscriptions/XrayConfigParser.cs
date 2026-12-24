@@ -49,7 +49,7 @@ public static class XrayConfigParser
         }
         catch (JsonException ex)
         {
-            errors.Add("конфиг не разбирается как JSON: " + ex.Message);
+            errors.Add("конфиг не разбирается как JSON: " + PanelError.SanitizeFallback(ex.Message));
             return (servers, errors);
         }
 

@@ -130,11 +130,14 @@ public static class AmneziaSettings
     ];
 
     private static readonly System.Text.RegularExpressions.Regex RangeText = new(
-        @"^\d+(?:\s*-\s*\d+)?$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        @"^\d+(?:\s*-\s*\d+)?$",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly System.Text.RegularExpressions.Regex LooksAmnezia = new(
         @"^(?:[jshi]\d+|jc|jmin|jmax|itime)$",
-        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(500));
 
     /// <param name="get">Значение по имени ключа без учёта регистра, <c>null</c> — нет такого.</param>
     /// <returns>Блок JSON строкой; <c>null</c>, если маскировки нет — обычный WireGuard.</returns>

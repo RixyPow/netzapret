@@ -20,7 +20,7 @@ namespace NetZapret.Core.Rules;
 /// </remarks>
 public sealed class ZoneIndex
 {
-    private readonly Dictionary<string, int> _first = new(StringComparer.OrdinalIgnoreCase);
+    private readonly DomainTrie _first = new();
 
     /// <param name="zonesByRule">Зоны каждого правила — в порядке вычисления.</param>
     public ZoneIndex(IEnumerable<IEnumerable<string>> zonesByRule)
@@ -42,20 +42,6 @@ public sealed class ZoneIndex
     }
 
     /// <summary>Номер первого правила, покрывающего имя; <c>-1</c> — ни одного.</summary>
-    public int First(string name)
-    {
-        int best = Find(name);
-
-        for (int dot = name.IndexOf('.'); dot >= 0; dot = name.IndexOf('.', dot + 1))
-        {
-            int at = Find(name[(dot + 1)..]);
-
-            if (at >= 0 && (best < 0 || at < best))
-                best = at;
-        }
-
-        return best;
-    }
-
-    private int Find(string zone) => _first.TryGetValue(zone, out var at) ? at : -1;
+    public int First(string name) =>
+        string.IsNullOrEmpty(name) ? -1 : _first.FirstCovering(name.AsSpan());
 }

@@ -17,7 +17,10 @@ namespace NetZapret.Subscriptions;
 /// </remarks>
 public static class MihomoConfigParser
 {
-    private static readonly Regex DigitsRegex = new(@"\d+", RegexOptions.Compiled);
+    private static readonly Regex DigitsRegex = new(
+        @"\d+",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(500));
 
     /// <summary>Похоже ли тело на YAML-конфиг mihomo / Clash (корневой раздел <c>proxies:</c>).</summary>
     public static bool LooksLikeConfig(string body)
@@ -54,9 +57,9 @@ public static class MihomoConfigParser
             stream = new YamlStream();
             stream.Load(new StringReader(body));
         }
-        catch (YamlException ex)
+        catch (Exception ex) when (ex is YamlException or InvalidOperationException or ArgumentException or FormatException)
         {
-            errors.Add("конфиг mihomo не разбирается как YAML: " + ex.Message);
+            errors.Add("конфиг mihomo не разбирается как YAML: " + PanelError.SanitizeFallback(ex.Message));
             return (servers, errors);
         }
 

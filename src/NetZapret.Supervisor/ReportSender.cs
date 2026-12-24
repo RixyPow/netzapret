@@ -489,6 +489,6 @@ public static partial class ReportSender
     private static string? NullIfEmpty(string? text) =>
         string.IsNullOrWhiteSpace(text) ? null : text.Trim();
 
-    [GeneratedRegex(@"\bNZ-[A-Z0-9-]{3,32}\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\bNZ-[A-Z0-9-]{3,32}\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 500)]
     private static partial Regex ErrorCodePattern();
 }

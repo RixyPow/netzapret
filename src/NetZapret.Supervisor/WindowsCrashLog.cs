@@ -217,8 +217,8 @@ public static class WindowsCrashLog
             .Take(3)
             .ToList();
 
-        // Вычищаем секреты ДО обрезки на 260 символах, чтобы не разрезать URL/токен из текста исключения пополам.
-        var summary = LogSecrets.Scrub(string.Join(" | ", firstLines));
+        // Вычищаем секреты и %USERPROFILE% ДО обрезки на 260 символах, чтобы не разрезать URL/токен/имя пользователя пополам.
+        var summary = SupportReport.Redact(string.Join(" | ", firstLines), []);
         if (summary.Length > 260)
             summary = summary[..260] + "…";
 

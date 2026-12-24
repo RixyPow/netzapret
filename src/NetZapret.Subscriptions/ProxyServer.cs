@@ -373,8 +373,25 @@ public sealed record ProxyServer
         : StreamTransports.Problem(Transport) ?? TransportRefusal;
 
     /// <summary>«%», за которым не две шестнадцатеричные цифры: такой путь движок не разбирает.</summary>
-    internal static bool HasBrokenEscape(string? path) =>
-        path is not null && System.Text.RegularExpressions.Regex.IsMatch(path, "%(?![0-9A-Fa-f]{2})");
+    internal static bool HasBrokenEscape(string? path)
+    {
+        if (string.IsNullOrEmpty(path))
+            return false;
+
+        var span = path.AsSpan();
+        for (int i = 0; i < span.Length; i++)
+        {
+            if (span[i] != '%')
+                continue;
+
+            if (i + 2 >= span.Length || !char.IsAsciiHexDigit(span[i + 1]) || !char.IsAsciiHexDigit(span[i + 2]))
+                return true;
+
+            i += 2;
+        }
+
+        return false;
+    }
 
     /// <summary>Открытый ключ REALITY: base64 (обычный или url) от 32 байт.</summary>
     internal static bool IsRealityKey(string? key)

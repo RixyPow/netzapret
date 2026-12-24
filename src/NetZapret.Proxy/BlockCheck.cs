@@ -1159,7 +1159,8 @@ public static class BlockCheck
         CancellationToken cancellationToken,
         bool throughTunnel = false,
         int tries = 3,
-        bool checkWithoutDesync = false)
+        bool checkWithoutDesync = false,
+        int? healthPort = null)
     {
         int total = Math.Clamp(tries, 1, 5);
         var reports = new List<TargetReport>(total);
@@ -1169,7 +1170,8 @@ public static class BlockCheck
             if (i > 0)
                 await Task.Delay(250, cancellationToken).ConfigureAwait(false);
 
-            var sample = await CheckAsync(host, service, cancellationToken, throughTunnel, session: null, checkWithoutDesync)
+            var sampleSession = healthPort is not null ? new Session(cancellationToken, healthPort) : null;
+            var sample = await CheckAsync(host, service, cancellationToken, throughTunnel, session: sampleSession, checkWithoutDesync)
                 .ConfigureAwait(false);
             reports.Add(sample);
         }
@@ -3770,7 +3772,7 @@ public static class BlockCheck
             // in your region», Miro — «countries and regions». 451 — отказ
             // по закону, называть ему ничего не нужно.
             var said = status is 403 && kept is not null && header > 0 && kept.Length > header
-                && PageAssets.Decode(kept.ToArray()[header..], chunked, contentEncoding) is { } refusal
+                && PageAssets.Decode(kept.GetBuffer().AsMemory(header, (int)kept.Length - header), chunked, contentEncoding) is { } refusal
                     ? VisibleText(refusal)
                     : null;
 
@@ -3788,7 +3790,7 @@ public static class BlockCheck
             bool wall = rateLimited;
 
             if (kept is not null && header > 0 && kept.Length > header && NeedsAsset(status, refused, moved, total)
-                && PageAssets.Decode(kept.ToArray()[header..], chunked, contentEncoding) is { } html)
+                && PageAssets.Decode(kept.GetBuffer().AsMemory(header, (int)kept.Length - header), chunked, contentEncoding) is { } html)
             {
                 assets = PageAssets.SameSite(host, html);
 
@@ -4038,16 +4040,8 @@ public static class BlockCheck
     /// </remarks>
     internal static int HeaderLength(byte[] buffer, int length)
     {
-        for (int i = 0; i + 3 < length; i++)
-        {
-            if (buffer[i] == '\r' && buffer[i + 1] == '\n'
-                && buffer[i + 2] == '\r' && buffer[i + 3] == '\n')
-            {
-                return i + 4;
-            }
-        }
-
-        return 0;
+        int idx = buffer.AsSpan(0, length).IndexOf("\r\n\r\n"u8);
+        return idx >= 0 ? idx + 4 : 0;
     }
 
     /// <summary>Последний кусок ответа кусками: пустой кусок без хвостовых заголовков.</summary>
@@ -4111,12 +4105,29 @@ public static class BlockCheck
     /// нужна ровно затем, чтобы отличить убитый поток от медленного, а без
     /// обещанного остаётся просто «пришло», как и было.
     /// </remarks>
-    internal static long? ParseContentLength(byte[] buffer, int length) =>
-        HeaderValue(buffer, length, "Content-Length") is { } text
-        && long.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var size)
-        && size >= 0
-            ? size
-            : null;
+    internal static long? ParseContentLength(byte[] buffer, int length)
+    {
+        if (!TryFindFirstHeaderSpan(buffer.AsSpan(0, Math.Min(length, 32 * 1024)), "Content-Length"u8, out var val))
+            return null;
+
+        if (val.IsEmpty)
+            return null;
+
+        long size = 0;
+        for (int i = 0; i < val.Length; i++)
+        {
+            byte b = val[i];
+            if (b is < (byte)'0' or > (byte)'9')
+                return null;
+
+            if (size > (long.MaxValue - 9) / 10)
+                return null;
+
+            size = size * 10 + (b - '0');
+        }
+
+        return size;
+    }
 
     /// <summary>
     /// Ответ — проверка Cloudflare «не робот ли вы», а не отказ сайта.
@@ -4127,7 +4138,8 @@ public static class BlockCheck
     /// Cloudflare ставит его именно на проверку.
     /// </remarks>
     internal static bool IsBotChallenge(byte[] buffer, int length) =>
-        string.Equals(HeaderValue(buffer, length, "cf-mitigated"), "challenge", StringComparison.OrdinalIgnoreCase);
+        TryFindFirstHeaderSpan(buffer.AsSpan(0, Math.Min(length, 32 * 1024)), "cf-mitigated"u8, out var val)
+        && AsciiEqualsIgnoreCase(val, "challenge"u8);
 
     /// <summary>То, что человек увидел бы на странице: без скриптов, стилей и разметки.</summary>
     /// <remarks>
@@ -4135,37 +4147,7 @@ public static class BlockCheck
     /// <c>/cdn-cgi/challenge-platform/…</c>, а в скрипте проверки TMDB есть
     /// «cookies blocked» — по ним вердикт решался бы чужими словами.
     /// </remarks>
-    private static readonly System.Text.RegularExpressions.Regex ScriptStyleTag = new(
-        @"<(script|style)\b[^>]*>.*?</\1\s*>",
-        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline,
-        TimeSpan.FromSeconds(1));
-
-    private static readonly System.Text.RegularExpressions.Regex HtmlTag = new(
-        "<[^>]*>",
-        System.Text.RegularExpressions.RegexOptions.Compiled,
-        TimeSpan.FromSeconds(1));
-
-    private static readonly System.Text.RegularExpressions.Regex MultiWhitespace = new(
-        @"\s+",
-        System.Text.RegularExpressions.RegexOptions.Compiled,
-        TimeSpan.FromSeconds(1));
-
-    internal static string VisibleText(string body)
-    {
-        if (string.IsNullOrEmpty(body))
-            return string.Empty;
-
-        try
-        {
-            var text = ScriptStyleTag.Replace(body, " ");
-            text = HtmlTag.Replace(text, " ");
-            return MultiWhitespace.Replace(WebUtility.HtmlDecode(text), " ").Trim();
-        }
-        catch (System.Text.RegularExpressions.RegexMatchTimeoutException)
-        {
-            return string.Empty;
-        }
-    }
+    internal static string VisibleText(string body) => HtmlTagScanner.VisibleText(body);
 
     /// <summary>
     /// Фраза ответа, где сайт отказывает по стране или региону; <c>null</c> — страну он не назвал.
@@ -4377,12 +4359,17 @@ public static class BlockCheck
 
     internal static IReadOnlyList<string> HeaderValues(byte[] buffer, int length, string name)
     {
-        var head = System.Text.Encoding.ASCII.GetString(buffer, 0, Math.Min(length, 32 * 1024));
-        var values = new List<string>();
+        var head = buffer.AsSpan(0, Math.Min(length, 32 * 1024));
+        List<string>? values = null;
+        int pos = 0;
         bool firstLine = true;
 
-        foreach (var line in head.Split("\r\n"))
+        while (pos < head.Length)
         {
+            int crlf = head[pos..].IndexOf("\r\n"u8);
+            var line = crlf >= 0 ? head.Slice(pos, crlf) : head[pos..];
+            pos = crlf >= 0 ? pos + crlf + 2 : head.Length;
+
             if (firstLine)
             {
                 firstLine = false;
@@ -4390,23 +4377,136 @@ public static class BlockCheck
             }
 
             // Пустая строка — конец заголовков; дальше тело, и искать там нечего.
-            if (line.Length == 0)
+            if (line.IsEmpty)
                 break;
 
-            if (line.Length > name.Length && line[name.Length] == ':'
-                && line.StartsWith(name, StringComparison.OrdinalIgnoreCase))
+            if (line.Length > name.Length && line[name.Length] == (byte)':'
+                && AsciiEqualsIgnoreCase(line[..name.Length], name.AsSpan()))
             {
-                values.Add(line[(name.Length + 1)..].Trim());
+                var trimmed = TrimAsciiWhitespace(line[(name.Length + 1)..]);
+                values ??= new List<string>(2);
+                values.Add(System.Text.Encoding.ASCII.GetString(trimmed));
             }
         }
 
-        return values;
+        return values is null ? [] : values;
     }
 
     internal static string? HeaderValue(byte[] buffer, int length, string name)
     {
-        var values = HeaderValues(buffer, length, name);
-        return values.Count > 0 ? values[0] : null;
+        var head = buffer.AsSpan(0, Math.Min(length, 32 * 1024));
+        int pos = 0;
+        bool firstLine = true;
+
+        while (pos < head.Length)
+        {
+            int crlf = head[pos..].IndexOf("\r\n"u8);
+            var line = crlf >= 0 ? head.Slice(pos, crlf) : head[pos..];
+            pos = crlf >= 0 ? pos + crlf + 2 : head.Length;
+
+            if (firstLine)
+            {
+                firstLine = false;
+                continue;
+            }
+
+            if (line.IsEmpty)
+                break;
+
+            if (line.Length > name.Length && line[name.Length] == (byte)':'
+                && AsciiEqualsIgnoreCase(line[..name.Length], name.AsSpan()))
+            {
+                var trimmed = TrimAsciiWhitespace(line[(name.Length + 1)..]);
+                return System.Text.Encoding.ASCII.GetString(trimmed);
+            }
+        }
+
+        return null;
+    }
+
+    private static bool TryFindFirstHeaderSpan(ReadOnlySpan<byte> head, ReadOnlySpan<byte> nameAscii, out ReadOnlySpan<byte> value)
+    {
+        int pos = 0;
+        bool firstLine = true;
+
+        while (pos < head.Length)
+        {
+            int crlf = head[pos..].IndexOf("\r\n"u8);
+            var line = crlf >= 0 ? head.Slice(pos, crlf) : head[pos..];
+            pos = crlf >= 0 ? pos + crlf + 2 : head.Length;
+
+            if (firstLine)
+            {
+                firstLine = false;
+                continue;
+            }
+
+            if (line.IsEmpty)
+                break;
+
+            if (line.Length > nameAscii.Length && line[nameAscii.Length] == (byte)':'
+                && AsciiEqualsIgnoreCase(line[..nameAscii.Length], nameAscii))
+            {
+                value = TrimAsciiWhitespace(line[(nameAscii.Length + 1)..]);
+                return true;
+            }
+        }
+
+        value = default;
+        return false;
+    }
+
+    private static ReadOnlySpan<byte> TrimAsciiWhitespace(ReadOnlySpan<byte> span)
+    {
+        int start = 0;
+        int end = span.Length - 1;
+        while (start <= end && span[start] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')
+            start++;
+        while (end >= start && span[end] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')
+            end--;
+        return start <= end ? span.Slice(start, end - start + 1) : default;
+    }
+
+    private static bool AsciiEqualsIgnoreCase(ReadOnlySpan<byte> bytes, ReadOnlySpan<char> chars)
+    {
+        if (bytes.Length != chars.Length)
+            return false;
+
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            byte b = bytes[i];
+            char c = chars[i];
+            if (b == c)
+                continue;
+
+            int bl = b is >= (byte)'A' and <= (byte)'Z' ? b + 32 : b;
+            int cl = c is >= 'A' and <= 'Z' ? c + 32 : c;
+            if (bl != cl)
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool AsciiEqualsIgnoreCase(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b)
+    {
+        if (a.Length != b.Length)
+            return false;
+
+        for (int i = 0; i < a.Length; i++)
+        {
+            byte ba = a[i];
+            byte bb = b[i];
+            if (ba == bb)
+                continue;
+
+            int al = ba is >= (byte)'A' and <= (byte)'Z' ? ba + 32 : ba;
+            int bl = bb is >= (byte)'A' and <= (byte)'Z' ? bb + 32 : bb;
+            if (al != bl)
+                return false;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -4567,14 +4667,34 @@ public static class BlockCheck
 
     internal static int? ParseStatus(byte[] buffer, int length)
     {
-        var head = System.Text.Encoding.ASCII.GetString(buffer, 0, Math.Min(length, 64));
+        var head = buffer.AsSpan(0, Math.Min(length, 64));
 
-        if (!head.StartsWith("HTTP/", StringComparison.Ordinal))
+        if (!head.StartsWith("HTTP/"u8))
             return null;
 
-        var parts = head.Split(' ');
+        int firstSpace = head.IndexOf((byte)' ');
+        if (firstSpace < 0 || firstSpace + 1 >= head.Length)
+            return null;
 
-        return parts.Length >= 2 && int.TryParse(parts[1], out var code) ? code : null;
+        var after = head[(firstSpace + 1)..];
+        int end = 0;
+        while (end < after.Length && after[end] is not ((byte)' ' or (byte)'\r' or (byte)'\n'))
+            end++;
+
+        if (end is 0 or > 9)
+            return null;
+
+        int code = 0;
+        for (int i = 0; i < end; i++)
+        {
+            byte b = after[i];
+            if (b is < (byte)'0' or > (byte)'9')
+                return null;
+
+            code = code * 10 + (b - '0');
+        }
+
+        return code;
     }
 
     /// <summary>

@@ -35,41 +35,92 @@ Console.OutputEncoding = new UTF8Encoding(false);
 // считаются от него, и nz из build\ иначе читала бы пустые настройки.
 InstallRoot.MoveTo();
 
-var command = args.FirstOrDefault()?.ToLowerInvariant();
-
-return command switch
+using var appStop = new CancellationTokenSource();
+int cancelPresses = 0;
+ConsoleCancelEventHandler globalCancel = (_, e) =>
 {
-    "status" or "состояние" => Status(),
-    "start" or "запуск" => await Engines(EngineVerb.Start, args.Skip(1).ToList()),
-    "stop" or "остановка" => await Engines(EngineVerb.Stop, args.Skip(1).ToList()),
-    "restart" or "перезапуск" => await Engines(EngineVerb.Restart, args.Skip(1).ToList()),
-    "where" or "куда" => Where(string.Join(' ', args.Skip(1))),
-    "dns" => await Dns(),
-    "dns-mode" or "днс" => DnsMode(args.ElementAtOrDefault(1)),
-    "routes" or "маршруты" => Routes(args.Skip(1).ToArray()),
-    "catalog" or "каталог" => await Catalog(),
-    "zapret-gui" => ZapretGui(args.ElementAtOrDefault(1)),
-    "report" or "отчёт" => Report(),
-    "check" or "проверить" => await CheckSite(args.Skip(1).ToList()),
-    "fix" or "починить" => await Fix(string.Join(' ', args.Skip(1))),
-    "voice" or "голос" => Voice(),
-    "youtube" or "ютуб" => args.ElementAtOrDefault(1) is "tune" or "настроить"
-        ? await YoutubeTune(args.Skip(2).ToList())
-        : await Youtube(),
-    "discord" or "дискорд" => args.ElementAtOrDefault(1) is "tune" or "настроить"
-        ? await DiscordTuneCmd(args.Skip(2).ToList())
-        : await DiscordCheck(),
-    "doctor" or "диагностика" => DoctorCommand(),
-    "watch" or "наблюдение" => await Watch(args.Skip(1).ToList()),
-    null or "help" or "--help" or "-h" => Help(),
-    _ => Unknown(command),
+    if (Interlocked.Increment(ref cancelPresses) == 1)
+    {
+        e.Cancel = true;
+        try { appStop.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
 };
+Console.CancelKeyPress += globalCancel;
+
+var command = args.FirstOrDefault()?.ToLowerInvariant();
+var ct = appStop.Token;
+
+try
+{
+    return command switch
+    {
+        "status" or "состояние" => await StatusAsync(ct),
+        "start" or "запуск" => await Engines(EngineVerb.Start, args.Skip(1).ToList(), ct),
+        "stop" or "остановка" => await Engines(EngineVerb.Stop, args.Skip(1).ToList(), ct),
+        "restart" or "перезапуск" => await Engines(EngineVerb.Restart, args.Skip(1).ToList(), ct),
+        "where" or "куда" => Where(string.Join(' ', args.Skip(1))),
+        "dns" => await Dns(ct),
+        "dns-mode" or "днс" => await DnsModeAsync(args.Skip(1).ToArray(), ct),
+        "routes" or "маршруты" => Routes(args.Skip(1).ToArray()),
+        "catalog" or "каталог" => await Catalog(ct),
+        "zapret-gui" => ZapretGui(args.Skip(1).ToArray()),
+        "report" or "отчёт" => Report(),
+        "check" or "проверить" => await CheckSite(args.Skip(1).ToList(), ct),
+        "fix" or "починить" => await Fix(string.Join(' ', args.Skip(1)), ct),
+        "voice" or "голос" => Voice(),
+        "youtube" or "ютуб" => await DispatchYoutubeAsync(args.Skip(1).ToList(), ct),
+        "discord" or "дискорд" => await DispatchDiscordAsync(args.Skip(1).ToList(), ct),
+        "doctor" or "диагностика" => DoctorCommand(),
+        "watch" or "наблюдение" => await Watch(args.Skip(1).ToList(), ct),
+        null or "help" or "--help" or "-h" => Help(),
+        _ => Unknown(command),
+    };
+}
+catch (OperationCanceledException) when (appStop.IsCancellationRequested)
+{
+    Console.Error.WriteLine("отменено.");
+    return 130;
+}
+catch (Exception ex)
+{
+    Console.Error.WriteLine("ошибка: " + LogSecrets.Scrub(ex.GetBaseException().Message));
+    return 1;
+}
+finally
+{
+    Console.CancelKeyPress -= globalCancel;
+}
+
+Task<int> DispatchYoutubeAsync(List<string> subArgs, CancellationToken token)
+{
+    if (subArgs.Count == 0)
+        return Youtube(token);
+
+    if (subArgs[0].ToLowerInvariant() is "tune" or "настроить")
+        return YoutubeTune(subArgs.Skip(1).ToList(), token);
+
+    Console.Error.WriteLine($"не знаю подкоманду «{LogSecrets.Scrub(subArgs[0])}». Используйте: nz youtube | nz youtube tune [apply|off]");
+    return Task.FromResult(2);
+}
+
+Task<int> DispatchDiscordAsync(List<string> subArgs, CancellationToken token)
+{
+    if (subArgs.Count == 0)
+        return DiscordCheck(token);
+
+    if (subArgs[0].ToLowerInvariant() is "tune" or "настроить")
+        return DiscordTuneCmd(subArgs.Skip(1).ToList(), token);
+
+    Console.Error.WriteLine($"не знаю подкоманду «{LogSecrets.Scrub(subArgs[0])}». Используйте: nz discord | nz discord tune [apply|off] [--updates|--chat|--media|--voice|--unstable]");
+    return Task.FromResult(2);
+}
 
 // Что сейчас поднято — теми же словами, какими судит окно.
 //
 // Иначе два ответа на вопрос «работает ли» разошлись бы, а именно
 // на него отвечают первым делом, когда что-то сломалось.
-int Status()
+async Task<int> StatusAsync(CancellationToken token)
 {
     var state = SupervisorState.Load(SupervisorState.DefaultPath);
     var settings = AppSettings.Load(AppSettings.DefaultPath);
@@ -90,7 +141,7 @@ int Status()
     foreach (var service in state.Services)
     {
         // Те же слова, что в окне и трее (EngineHealth.Status).
-        var line = $"  {service.Name,-10} {EngineHealth.Status(service)}";
+        var line = $"  {service.Name,-10} {LogSecrets.Scrub(EngineHealth.Status(service))}";
 
         if (service.RestartCount > 0)
             line += $", перезапусков {service.RestartCount}";
@@ -103,8 +154,17 @@ int Status()
     if (state.IsSupervisorAlive()
         && state.Services.Any(s => s.Name == "sing-box" && s.Health is ServiceHealth.Healthy or ServiceHealth.Degraded))
     {
-        var (server, automatic) = NetZapret.Proxy.TunnelStatus.CurrentExitAsync(CancellationToken.None)
-            .GetAwaiter().GetResult();
+        string? server = null;
+        bool automatic = true;
+        using var exitTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        exitTimeout.CancelAfter(TimeSpan.FromSeconds(3));
+        try
+        {
+            (server, automatic) = await NetZapret.Proxy.TunnelStatus.CurrentExitAsync(exitTimeout.Token);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+        }
 
         // Закреплён ли сервер, знают только настройки: сторож ставит серверы
         // прямо в селектор и при автоподборе (TunnelStatus.Standing). Замену
@@ -123,7 +183,7 @@ int Status()
     Console.WriteLine();
     Console.WriteLine(EngineHealth.Running(state)
         ? "итог: движки подняты"
-        : "итог: " + EngineHealth.Complaint(state));
+        : "итог: " + LogSecrets.Scrub(EngineHealth.Complaint(state)));
 
     return EngineHealth.Running(state) ? 0 : 1;
 }
@@ -133,9 +193,21 @@ int Status()
 // Прав у nz нет и не будет, а у окна они есть: оно делает то же, что его
 // кнопка, и отвечает её же словами (EngineRequests). Здесь — только оставить
 // просьбу и дождаться: ни сборки конфига, ни запуска процессов.
-async Task<int> Engines(EngineVerb verb, List<string> options)
+async Task<int> Engines(EngineVerb verb, List<string> options, CancellationToken token)
 {
-    bool wait = !options.Contains("--no-wait");
+    bool wait = true;
+    foreach (var opt in options)
+    {
+        if (opt == "--no-wait")
+        {
+            wait = false;
+        }
+        else
+        {
+            Console.Error.WriteLine($"не знаю параметр «{LogSecrets.Scrub(opt)}». Используйте: nz {verb.ToString().ToLowerInvariant()} [--no-wait]");
+            return 2;
+        }
+    }
 
     var asked = await EngineRequests.SendAsync(
         verb,
@@ -143,7 +215,7 @@ async Task<int> Engines(EngineVerb verb, List<string> options)
         take: TimeSpan.FromSeconds(6),
         answer: TimeSpan.FromMinutes(3),
         taken: () => Console.WriteLine("окно приняло просьбу"),
-        CancellationToken.None);
+        token);
 
     if (!asked.Taken)
     {
@@ -157,7 +229,7 @@ async Task<int> Engines(EngineVerb verb, List<string> options)
         return 1;
     }
 
-    Console.WriteLine(asked.Reply.Message.Trim());
+    Console.WriteLine(LogSecrets.Scrub(asked.Reply.Message.Trim()));
 
     if (!asked.Reply.Ok)
         return 1;
@@ -168,26 +240,20 @@ async Task<int> Engines(EngineVerb verb, List<string> options)
     // Окно отвечает, когда надзор поднят; сами движки встают ещё до двадцати секунд.
     bool up = verb != EngineVerb.Stop;
 
-    if (await EngineRequests.WaitAsync(up, TimeSpan.FromSeconds(up ? 90 : 20), CancellationToken.None))
+    if (await EngineRequests.WaitAsync(up, TimeSpan.FromSeconds(up ? 90 : 20), token))
     {
         Console.WriteLine(up ? "итог: движки подняты" : "итог: движки остановлены");
         return 0;
     }
 
     Console.WriteLine(up
-        ? "итог: " + EngineHealth.Complaint(SupervisorState.Load(SupervisorState.DefaultPath))
+        ? "итог: " + LogSecrets.Scrub(EngineHealth.Complaint(SupervisorState.Load(SupervisorState.DefaultPath)))
         : "итог: надзор ещё жив");
 
     return 1;
 }
 
 // Куда пойдёт имя, программа или адрес — сейчас, а не по правилам.
-//
-// Правило говорит «через VPN», а при выключенном туннеле это напрямую;
-// «десинк» при прибитом в hosts имени не трогается вовсе. Поэтому три
-// факта врозь: что сказано в правилах, что из этого делают выключатели,
-// и выведено ли имя из-под десинка. Сводить их здесь в один ответ
-// значило бы завести своё решение — а решения у nz нет.
 int Where(string target)
 {
     target = target.Trim();
@@ -200,57 +266,50 @@ int Where(string target)
 
     // Объяснение — в библиотеке (RouteWhy): тот же текст даёт «Почему так»
     // в меню строки «Наблюдения».
-    Console.WriteLine($"{target}");
+    Console.WriteLine($"{LogSecrets.Scrub(target)}");
     Console.WriteLine();
 
     foreach (var line in RouteWhy.Explain(target))
-        Console.WriteLine("  " + line);
+        Console.WriteLine("  " + LogSecrets.Scrub(line));
 
     return 0;
 }
 
 // «Сайт не открывается»: пути по очереди, сработавший — в правила.
 // Решение целиком в SiteFixer; здесь только вывод.
-async Task<int> Fix(string target)
+async Task<int> Fix(string target, CancellationToken token)
 {
-    using var stop = new CancellationTokenSource();
-    ConsoleCancelEventHandler onCancel = (_, e) =>
+    var trimmed = target.Trim();
+    if (trimmed.Length == 0)
     {
-        e.Cancel = true;
-        try { stop.Cancel(); }
-        catch (ObjectDisposedException) { }
-    };
-    Console.CancelKeyPress += onCancel;
-
-    try
-    {
-        var result = await NetZapret.Supervisor.SiteFixer.FixAsync(
-            target, new SyncProgress(Console.WriteLine), stop.Token);
-
-        foreach (var step in result.Steps)
-            Console.WriteLine($"  {(step.Works ? "да " : "нет")}  {step.Path}: {step.Detail}");
-
-        Console.WriteLine();
-        Console.WriteLine(result.Summary);
-
-        return result.Applied is null && result.Steps.All(s => !s.Works) ? 1 : 0;
+        Console.Error.WriteLine("Укажите имя сайта: nz fix <сайт>");
+        return 2;
     }
-    catch (OperationCanceledException) when (stop.IsCancellationRequested)
-    {
-        Console.WriteLine("отменено.");
-        return 130;
-    }
-    finally
-    {
-        Console.CancelKeyPress -= onCancel;
-    }
+
+    var result = await NetZapret.Supervisor.SiteFixer.FixAsync(
+        trimmed, new SyncProgress(msg => Console.WriteLine(LogSecrets.Scrub(msg))), token);
+
+    foreach (var step in result.Steps)
+        Console.WriteLine($"  {(step.Works ? "да " : "нет")}  {step.Path}: {LogSecrets.Scrub(step.Detail)}");
+
+    Console.WriteLine();
+    Console.WriteLine(LogSecrets.Scrub(result.Summary));
+
+    return result.Applied is null && result.Steps.All(s => !s.Works) ? 1 : 0;
 }
 
 // Как движок спрашивает имена, и переключение — то же, что список на
 // вкладке DNS: пишется DnsVia (авто, напрямую, туннель), применяется при следующем запуске
 // движков. Перезапустить их nz не может — прав администратора он не просит.
-int DnsMode(string? choice)
+async Task<int> DnsModeAsync(IReadOnlyList<string> extraArgs, CancellationToken token)
 {
+    if (extraArgs.Count > 1)
+    {
+        Console.Error.WriteLine("nz dns-mode [раздельный | напрямую | туннель]");
+        return 2;
+    }
+
+    var choice = extraArgs.Count == 1 ? extraArgs[0] : null;
     var settings = AppSettings.Load(AppSettings.DefaultPath);
 
     if (choice is { Length: > 0 })
@@ -287,7 +346,24 @@ int DnsMode(string? choice)
     }
 
     var final = (string?)config["dns"]?["final"] ?? "?";
-    Console.WriteLine($"движок:       {NetZapret.Proxy.DnsPath.Describe(config["dns"], final, string.Empty)}");
+    string liveModeNote = string.Empty;
+    try
+    {
+        using var modeTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        modeTimeout.CancelAfter(TimeSpan.FromSeconds(2));
+        using var api = new NetZapret.Proxy.ClashApi();
+        var liveMode = await api.ModeAsync(modeTimeout.Token);
+        if (!string.IsNullOrWhiteSpace(liveMode))
+            liveModeNote = $" [clash_mode={liveMode}]";
+    }
+    catch (OperationCanceledException) when (!token.IsCancellationRequested)
+    {
+    }
+    catch (Exception)
+    {
+    }
+
+    Console.WriteLine($"движок:       {NetZapret.Proxy.DnsPath.Describe(config["dns"], final, string.Empty)}{liveModeNote}");
 
     return 0;
 }
@@ -299,11 +375,11 @@ bool EngineAnswersDns() =>
 // Обзор резолверов: задержки, кто отвечает на самом деле, подмена.
 // Сокеты привязаны к физическому адаптеру — меряется сеть провайдера,
 // а не наш туннель. Своего решения здесь нет: всё в DnsSurvey.
-async Task<int> Dns()
+async Task<int> Dns(CancellationToken token)
 {
     Console.WriteLine($"{"провайдер",-14} {"DoH",9} {"DoT",9} {"UDP",11}  {"реальный UDP-резолвер",-40} подмена");
 
-    var rows = await NetZapret.Proxy.DnsSurvey.SurveyAllAsync();
+    var rows = await NetZapret.Proxy.DnsSurvey.SurveyAllAsync(cancellationToken: token);
 
     foreach (var row in rows)
     {
@@ -346,7 +422,7 @@ int Voice()
 // Единственная команда nz, которой нужны права администратора: сессия ETW
 // ядра без них не создаётся. Просить их nz не станет (см. начало файла) —
 // запускать из терминала администратора.
-async Task<int> Watch(List<string> options)
+async Task<int> Watch(List<string> options, CancellationToken token)
 {
     int? seconds = null;
     string? process = null;
@@ -373,7 +449,7 @@ async Task<int> Watch(List<string> options)
                 journal = false;
                 break;
             default:
-                Console.Error.WriteLine($"не знаю «{options[i]}». nz watch [--seconds N] [--process имя.exe] [--routed] [--no-log] [--force]");
+                Console.Error.WriteLine($"не знаю «{LogSecrets.Scrub(options[i])}». nz watch [--seconds N] [--process имя.exe] [--routed] [--no-log] [--force]");
                 return 2;
         }
     }
@@ -387,73 +463,57 @@ async Task<int> Watch(List<string> options)
         return 1;
     }
 
-    using var stop = seconds is { } limit ? new CancellationTokenSource(TimeSpan.FromSeconds(limit)) : new CancellationTokenSource();
+    using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+    if (seconds is { } limit)
+        stop.CancelAfter(TimeSpan.FromSeconds(limit));
 
-    // Ctrl+C — остановка, а не убийство: сессия ETW переживает процесс,
-    // и брошенная останется в системе до перезагрузки.
-    ConsoleCancelEventHandler onCancel = (_, e) =>
-    {
-        e.Cancel = true;
-        try { stop.Cancel(); }
-        catch (ObjectDisposedException) { }
-    };
-
-    Console.CancelKeyPress += onCancel;
+    ConnectionWatch watch;
 
     try
     {
-        ConnectionWatch watch;
+        watch = ConnectionWatch.Start(AppSettings.Load(AppSettings.DefaultPath), journal ? ConnectionWatch.DefaultJournal : null);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine("наблюдение не началось: " + LogSecrets.Scrub(ex.GetBaseException().Message));
+        Console.Error.WriteLine("сессии ETW нужны права администратора — запустите nz из терминала администратора.");
+        return 1;
+    }
 
-        try
-        {
-            watch = ConnectionWatch.Start(AppSettings.Load(AppSettings.DefaultPath), journal ? ConnectionWatch.DefaultJournal : null);
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine("наблюдение не началось: " + ex.GetBaseException().Message);
-            Console.Error.WriteLine("сессии ETW нужны права администратора — запустите nz из терминала администратора.");
-            return 1;
-        }
+    int shown = 0;
 
-        int shown = 0;
-
-        await using (watch)
-        {
-            Console.WriteLine($"смотрю: режим «{watch.Mode}», правил {watch.RuleCount}"
-                + (journal ? $", журнал {ConnectionWatch.DefaultJournal}" : ", без журнала")
-                + (seconds is null ? "; Ctrl+C — остановить" : $"; {seconds} с"));
-            Console.WriteLine("«куда» — что сказали бы правила, а не что сделал движок");
-            Console.WriteLine();
-
-            await foreach (var entry in watch.ReadAsync(stop.Token))
-            {
-                if (routed && !entry.Routed)
-                    continue;
-
-                if (process is not null && !string.Equals(entry.Process, process, StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                shown++;
-                Console.WriteLine($"{entry.Time.ToLocalTime():HH:mm:ss.fff}  {entry.ModeWord,-8}  {entry.Protocol}  {entry.Process,-24}  {entry.Endpoint,-40}  {entry.RuleShown}");
-            }
-        }
-
+    await using (watch)
+    {
+        Console.WriteLine($"смотрю: режим «{watch.Mode}», правил {watch.RuleCount}"
+            + (journal ? $", журнал {ConnectionWatch.DefaultJournal}" : ", без журнала")
+            + (seconds is null ? "; Ctrl+C — остановить" : $"; {seconds} с"));
+        Console.WriteLine("«куда» — что сказали бы правила, а не что сделал движок");
         Console.WriteLine();
 
-        // Кончилось без Ctrl+C и без срока — сессию погасили снаружи: окно,
-        // начиная наблюдение, забирает её себе (имя одно на машину).
-        if (!stop.IsCancellationRequested)
-            Console.WriteLine("наблюдение прервано снаружи: сессию забрало окно («Наблюдение» → «Начать») или остановила система");
+        await foreach (var entry in watch.ReadAsync(stop.Token))
+        {
+            if (routed && !entry.Routed)
+                continue;
 
-        Console.WriteLine($"соединений {watch.Total}, показано {shown}, под правило {watch.Matched}, имён узнано {watch.NamesKnown}"
-            + (watch.Dropped > 0 ? $", потеряно при переполнении {watch.Dropped}" : string.Empty));
+            if (process is not null && !string.Equals(entry.Process, process, StringComparison.OrdinalIgnoreCase))
+                continue;
 
-        return 0;
+            shown++;
+            Console.WriteLine($"{entry.Time.ToLocalTime():HH:mm:ss.fff}  {entry.ModeWord,-8}  {entry.Protocol}  {entry.Process,-24}  {entry.Endpoint,-40}  {entry.RuleShown}");
+        }
     }
-    finally
-    {
-        Console.CancelKeyPress -= onCancel;
-    }
+
+    Console.WriteLine();
+
+    // Кончилось без Ctrl+C и без срока — сессию погасили снаружи: окно,
+    // начиная наблюдение, забирает её себе (имя одно на машину).
+    if (!stop.IsCancellationRequested)
+        Console.WriteLine("наблюдение прервано снаружи: сессию забрало окно («Наблюдение» → «Начать») или остановила система");
+
+    Console.WriteLine($"соединений {watch.Total}, показано {shown}, под правило {watch.Matched}, имён узнано {watch.NamesKnown}"
+        + (watch.Dropped > 0 ? $", потеряно при переполнении {watch.Dropped}" : string.Empty));
+
+    return token.IsCancellationRequested ? 130 : 0;
 }
 
 // Те же проверки, что раздел «Диагностика» окна и doctor.txt в отчёте.
@@ -477,6 +537,12 @@ int DoctorCommand()
 int Routes(IReadOnlyList<string> extraArgs)
 {
     var action = extraArgs.FirstOrDefault()?.Trim().ToLowerInvariant();
+    if (extraArgs.Count > 1 || (action is not null && action is not ("fix" or "починить" or "--fix")))
+    {
+        Console.Error.WriteLine($"не знаю параметр «{LogSecrets.Scrub(string.Join(' ', extraArgs))}». Используйте: nz routes [fix]");
+        return 2;
+    }
+
     var settings = AppSettings.Load(AppSettings.DefaultPath);
     var file = UserRulesFile.Load();
 
@@ -578,7 +644,7 @@ int Routes(IReadOnlyList<string> extraArgs)
 
 // Снимок рабочих записей каталога Zapret в config\catalog.zapret.yaml.
 // Проверяет каждую запись живым запросом — минуты, а не секунды.
-async Task<int> Catalog()
+async Task<int> Catalog(CancellationToken token)
 {
     // Из своей копии Zapret GUI, когда она рядом: снимок — с того же каталога,
     // что уезжает в архив, а не с установки, которая живёт своей жизнью.
@@ -594,30 +660,8 @@ async Task<int> Catalog()
     var records = zapret.AllRecords();
     Console.WriteLine($"записей в каталоге Zapret: {records.Count}; проверяю каждую…");
 
-    using var cts = new CancellationTokenSource();
-    ConsoleCancelEventHandler onCancel = (_, e) =>
-    {
-        e.Cancel = true;
-        try { cts.Cancel(); }
-        catch (ObjectDisposedException) { }
-    };
-    Console.CancelKeyPress += onCancel;
-
-    NetZapret.Proxy.CatalogSnapshotResult result;
-    try
-    {
-        result = await NetZapret.Proxy.CatalogSnapshot.BuildAsync(
-            records, new SyncProgress(Console.WriteLine), cts.Token);
-    }
-    catch (OperationCanceledException)
-    {
-        Console.WriteLine("прервано пользователем.");
-        return 130;
-    }
-    finally
-    {
-        Console.CancelKeyPress -= onCancel;
-    }
+    var result = await NetZapret.Proxy.CatalogSnapshot.BuildAsync(
+        records, new SyncProgress(Console.WriteLine), token);
 
     OwnCatalog.WriteSnapshot(
         OwnCatalog.SnapshotPath,
@@ -636,8 +680,12 @@ async Task<int> Catalog()
 // Своя копия файлов Zapret GUI в vendor\zapret-gui. Без аргумента — только
 // что изменилось бы; «take» — снять. Снимается по слову владельца, как и
 // снимок каталога: обновлённый Zapret GUI не должен попадать в архив сам.
-int ZapretGui(string? action)
+int ZapretGui(IReadOnlyList<string> extraArgs)
 {
+    if (extraArgs.Count > 1)
+        return Unknown("zapret-gui " + string.Join(' ', extraArgs));
+
+    var action = extraArgs.Count == 1 ? extraArgs[0] : null;
     bool take = action is "take" or "взять";
 
     if (action is not null && !take)
@@ -717,15 +765,15 @@ int Report()
     return 0;
 }
 
-async Task<int> Youtube()
+async Task<int> Youtube(CancellationToken token)
 {
     Console.WriteLine($"узлов: {NetZapret.Proxy.VideoNodes.Hosts.Count}, каждый спрашивается по {NetZapret.Proxy.VideoNodes.Tries} раза по TCP и по QUIC…");
 
-    var (report, why) = await VideoNodesRun.MeasureAsync(AppSettings.Load(AppSettings.DefaultPath), CancellationToken.None);
+    var (report, why) = await VideoNodesRun.MeasureAsync(AppSettings.Load(AppSettings.DefaultPath), token);
 
     if (report is null)
     {
-        Console.WriteLine(why);
+        Console.WriteLine(why is null ? string.Empty : LogSecrets.Scrub(why));
         return 1;
     }
 
@@ -753,8 +801,17 @@ async Task<int> Youtube()
 
 // Автонастройка YouTube (14.11): замер узлов → решение; с apply — запись, перезапуск
 // движков, перезамер и откат, если стало хуже. С off — снять настройку.
-async Task<int> YoutubeTune(List<string> options)
+async Task<int> YoutubeTune(List<string> options, CancellationToken token)
 {
+    foreach (var opt in options)
+    {
+        if (opt is not ("apply" or "off" or "--site" or "--thumbs" or "--popular" or "--rare" or "--streams"))
+        {
+            Console.Error.WriteLine($"не знаю параметр «{LogSecrets.Scrub(opt)}». Используйте: nz youtube tune [apply|off] [--site|--thumbs|--popular|--rare|--streams]");
+            return 2;
+        }
+    }
+
     if (options.Contains("off"))
     {
         var cur = AppSettings.Load(AppSettings.DefaultPath);
@@ -767,7 +824,7 @@ async Task<int> YoutubeTune(List<string> options)
 
         VideoNodesRun.Save(null, who: "nz youtube tune off");
         Console.WriteLine("автонастройка YouTube снята — пресет как есть; перезапускаю движки…");
-        return await Engines(EngineVerb.Restart, []);
+        return await Engines(EngineVerb.Restart, [], token);
     }
 
     var symptoms = YoutubeSymptoms.None;
@@ -781,11 +838,11 @@ async Task<int> YoutubeTune(List<string> options)
     var progress = new SyncProgress(msg => Console.WriteLine("  " + msg));
     Console.WriteLine("замер YouTube (страница, превью, кэш и 10 узлов видео), ~20 с…");
 
-    var (before, decision, why) = await VideoNodesRun.TuneAsync(settings, symptoms, progress, CancellationToken.None, "nz");
+    var (before, decision, why) = await VideoNodesRun.TuneAsync(settings, symptoms, progress, token, "nz");
 
     if (decision is null)
     {
-        Console.WriteLine(why ?? before?.Summary ?? "судить не по чему");
+        Console.WriteLine(LogSecrets.Scrub(why ?? before?.Summary ?? "судить не по чему"));
         return 1;
     }
 
@@ -838,7 +895,7 @@ async Task<int> YoutubeTune(List<string> options)
 
     if (decision.ServicePin is { Found: true } pin)
     {
-        haveIpV6 = await NetZapret.Proxy.HostsEditor.HasIpV6Async(CancellationToken.None);
+        haveIpV6 = await NetZapret.Proxy.HostsEditor.HasIpV6Async(token);
         var pinRes = VideoNodesRun.ApplyServicePin(pin, haveIpV6);
         if (!pinRes.Ok)
         {
@@ -901,48 +958,67 @@ async Task<int> YoutubeTune(List<string> options)
 
     Console.WriteLine("записано; перезапускаю движки…");
 
-    if (await Engines(EngineVerb.Restart, []) != 0)
-        return 1;
-
-    if (!await VideoNodesRun.WaitDesyncAsync(TimeSpan.FromSeconds(40), CancellationToken.None))
+    try
     {
-        YoutubeTuneLog.Failed("десинк не поднялся за 40 с после перезапуска — откатываю настройку", "nz");
-        RollbackYoutube("nz, откат — десинк не поднялся");
-        Console.WriteLine("десинк не поднялся за 40 с — возвращаю прежнее и перезапускаю движки…");
-        await Engines(EngineVerb.Restart, []);
+        if (await Engines(EngineVerb.Restart, [], token) != 0)
+        {
+            YoutubeTuneLog.Failed("движки не перезапустились — откатываю настройку", "nz");
+            RollbackYoutube("nz, откат — движки не перезапустились");
+            Console.WriteLine("движки не перезапустились — возвращаю прежние настройки.");
+            return 1;
+        }
+
+        if (!await VideoNodesRun.WaitDesyncAsync(TimeSpan.FromSeconds(40), token))
+        {
+            YoutubeTuneLog.Failed("десинк не поднялся за 40 с после перезапуска — откатываю настройку", "nz");
+            RollbackYoutube("nz, откат — десинк не поднялся");
+            Console.WriteLine("десинк не поднялся за 40 с — возвращаю прежнее и перезапускаю движки…");
+            await Engines(EngineVerb.Restart, [], CancellationToken.None);
+            return 1;
+        }
+
+        Console.WriteLine("перезамер, ~20 с…");
+        var (after, _) = await VideoNodesRun.MeasureAsync(AppSettings.Load(AppSettings.DefaultPath), token);
+
+        if (after is null || before is null)
+        {
+            YoutubeTuneLog.Failed("перезамер не состоялся — откатываю настройку", "nz");
+            RollbackYoutube("nz, откат — перезамер не состоялся");
+            await Engines(EngineVerb.Restart, [], CancellationToken.None);
+            return 1;
+        }
+
+        var (worse, said) = VideoNodesRun.Compare(before, after);
+        YoutubeTuneLog.Compared(after, said, worse, "nz");
+        Console.WriteLine(said);
+
+        if (!worse)
+        {
+            Console.WriteLine("стало не хуже — настройка остаётся");
+            return 0;
+        }
+
+        RollbackYoutube("nz, откат после перезамера");
+        Console.WriteLine("стало хуже — возвращаю прежнее и перезапускаю движки…");
+        await Engines(EngineVerb.Restart, [], CancellationToken.None);
         return 1;
     }
-
-    Console.WriteLine("перезамер, ~20 с…");
-    var (after, _) = await VideoNodesRun.MeasureAsync(AppSettings.Load(AppSettings.DefaultPath), CancellationToken.None);
-
-    if (after is null || before is null)
-        return 1;
-
-    var (worse, said) = VideoNodesRun.Compare(before, after);
-    YoutubeTuneLog.Compared(after, said, worse, "nz");
-    Console.WriteLine(said);
-
-    if (!worse)
+    catch (OperationCanceledException) when (token.IsCancellationRequested)
     {
-        Console.WriteLine("стало не хуже — настройка остаётся");
-        return 0;
+        RollbackYoutube("nz, откат — отменено пользователем");
+        Console.Error.WriteLine("отменено — прежние настройки восстановлены.");
+        return 130;
     }
-
-    RollbackYoutube("nz, откат после перезамера");
-    Console.WriteLine("стало хуже — возвращаю прежнее и перезапускаю движки…");
-    await Engines(EngineVerb.Restart, []);
-    return 1;
 }
 
-async Task<int> DiscordCheck()
+async Task<int> DiscordCheck(CancellationToken token)
 {
     Console.WriteLine("проверяю части Discord (обновления, сайт, шлюз, CDN/картинки TCP+QUIC, голос 443/2083/UDP)…");
 
-    var (report, why) = await DiscordTuneRun.MeasureAsync(AppSettings.Load(AppSettings.DefaultPath), CancellationToken.None);
+    var (report, why) = await DiscordTuneRun.MeasureAsync(AppSettings.Load(AppSettings.DefaultPath), token);
     if (report is null)
     {
-        Console.WriteLine(why);
+        Console.WriteLine(why is null ? string.Empty : LogSecrets.Scrub(why));
         return 1;
     }
 
@@ -952,11 +1028,29 @@ async Task<int> DiscordCheck()
 
     Console.WriteLine();
     Console.WriteLine("итог: " + report.Totals);
-    return 0;
+
+    if (report.InternetReachable == false)
+        return 1;
+
+    // Если все цели заведены в туннель (MeasuredCount == 0 && TunnelledCount > 0) — считаем рабочим;
+    // иначе проверяем, что все измеренные цели здоровы.
+    bool healthy = report.MeasuredCount > 0
+        ? report.HealthyCount == report.MeasuredCount
+        : report.TunnelledCount > 0;
+    return healthy ? 0 : 1;
 }
 
-async Task<int> DiscordTuneCmd(List<string> options)
+async Task<int> DiscordTuneCmd(List<string> options, CancellationToken token)
 {
+    foreach (var opt in options)
+    {
+        if (opt is not ("apply" or "off" or "--updates" or "--chat" or "--media" or "--voice" or "--unstable"))
+        {
+            Console.Error.WriteLine($"не знаю параметр «{LogSecrets.Scrub(opt)}». Используйте: nz discord tune [apply|off] [--updates|--chat|--media|--voice|--unstable]");
+            return 2;
+        }
+    }
+
     if (options.Contains("off"))
     {
         var cur = AppSettings.Load(AppSettings.DefaultPath);
@@ -969,7 +1063,7 @@ async Task<int> DiscordTuneCmd(List<string> options)
 
         DiscordTuneRun.Save(null, who: "nz discord tune off");
         Console.WriteLine("автонастройка Discord снята — пресет как есть; перезапускаю движки…");
-        return await Engines(EngineVerb.Restart, []);
+        return await Engines(EngineVerb.Restart, [], token);
     }
 
     var symptoms = DiscordSymptoms.None;
@@ -981,7 +1075,7 @@ async Task<int> DiscordTuneCmd(List<string> options)
 
     var settings = AppSettings.Load(AppSettings.DefaultPath);
     var progress = new SyncProgress(msg => Console.WriteLine(msg));
-    var (before, decision, why) = await DiscordTuneRun.TuneAsync(settings, symptoms, progress, CancellationToken.None, "nz");
+    var (before, decision, why) = await DiscordTuneRun.TuneAsync(settings, symptoms, progress, token, "nz");
 
     if (before is not null)
     {
@@ -992,7 +1086,7 @@ async Task<int> DiscordTuneCmd(List<string> options)
 
     if (decision is null)
     {
-        Console.WriteLine(why ?? "судить не по чему");
+        Console.WriteLine(LogSecrets.Scrub(why ?? "судить не по чему"));
         return 1;
     }
 
@@ -1049,7 +1143,7 @@ async Task<int> DiscordTuneCmd(List<string> options)
     bool haveIpV6 = false;
     if (decision.ServicePins.Count > 0)
     {
-        haveIpV6 = await NetZapret.Proxy.HostsEditor.HasIpV6Async(CancellationToken.None);
+        haveIpV6 = await NetZapret.Proxy.HostsEditor.HasIpV6Async(token);
         var pinResult = DiscordTuneRun.ApplyServicePins(decision.ServicePins, haveIpV6);
         if (!pinResult.Ok)
         {
@@ -1118,43 +1212,70 @@ async Task<int> DiscordTuneCmd(List<string> options)
     }
 
     Console.WriteLine("записано; перезапускаю движки…");
-    if (await Engines(EngineVerb.Restart, []) != 0)
-        return 1;
-
-    if (!await VideoNodesRun.WaitDesyncAsync(TimeSpan.FromSeconds(40), CancellationToken.None))
+    try
     {
-        DiscordTuneLog.Failed("десинк не поднялся за 40 с после перезапуска — откатываю настройку", "nz");
-        RollbackDiscord("nz, откат — десинк не поднялся");
-        Console.WriteLine("десинк не поднялся за 40 с — возвращаю прежнее и перезапускаю движки…");
-        await Engines(EngineVerb.Restart, []);
+        if (await Engines(EngineVerb.Restart, [], token) != 0)
+        {
+            DiscordTuneLog.Failed("движки не перезапустились — откатываю настройку", "nz");
+            RollbackDiscord("nz, откат — движки не перезапустились");
+            Console.WriteLine("движки не перезапустились — возвращаю прежние настройки.");
+            return 1;
+        }
+
+        if (!await VideoNodesRun.WaitDesyncAsync(TimeSpan.FromSeconds(40), token))
+        {
+            DiscordTuneLog.Failed("десинк не поднялся за 40 с после перезапуска — откатываю настройку", "nz");
+            RollbackDiscord("nz, откат — десинк не поднялся");
+            Console.WriteLine("десинк не поднялся за 40 с — возвращаю прежнее и перезапускаю движки…");
+            await Engines(EngineVerb.Restart, [], CancellationToken.None);
+            return 1;
+        }
+
+        Console.WriteLine("перезамер частей Discord…");
+        var (after, _) = await DiscordTuneRun.MeasureAsync(AppSettings.Load(AppSettings.DefaultPath), token);
+        if (after is null || before is null)
+        {
+            DiscordTuneLog.Failed("перезамер не состоялся — откатываю настройку", "nz");
+            RollbackDiscord("nz, откат — перезамер не состоялся");
+            await Engines(EngineVerb.Restart, [], CancellationToken.None);
+            return 1;
+        }
+
+        var (worse, said) = DiscordTuneRun.Compare(before, after);
+        DiscordTuneLog.Compared(after, said, worse, "nz");
+        Console.WriteLine(said);
+
+        if (!worse)
+        {
+            Console.WriteLine("стало не хуже — настройка остаётся");
+            return 0;
+        }
+
+        RollbackDiscord("nz, откат после перезамера");
+        Console.WriteLine("стало хуже — возвращаю прежнее и перезапускаю движки…");
+        await Engines(EngineVerb.Restart, [], CancellationToken.None);
         return 1;
     }
-
-    Console.WriteLine("перезамер частей Discord…");
-    var (after, _) = await DiscordTuneRun.MeasureAsync(AppSettings.Load(AppSettings.DefaultPath), CancellationToken.None);
-    if (after is null || before is null)
-        return 1;
-
-    var (worse, said) = DiscordTuneRun.Compare(before, after);
-    DiscordTuneLog.Compared(after, said, worse, "nz");
-    Console.WriteLine(said);
-
-    if (!worse)
+    catch (OperationCanceledException) when (token.IsCancellationRequested)
     {
-        Console.WriteLine("стало не хуже — настройка остаётся");
-        return 0;
+        RollbackDiscord("nz, откат — отменено пользователем");
+        Console.Error.WriteLine("отменено — прежние настройки восстановлены.");
+        return 130;
     }
-
-    RollbackDiscord("nz, откат после перезамера");
-    Console.WriteLine("стало хуже — возвращаю прежнее и перезапускаю движки…");
-    await Engines(EngineVerb.Restart, []);
-    return 1;
 }
 
-async Task<int> CheckSite(List<string> arguments)
+async Task<int> CheckSite(List<string> arguments, CancellationToken token)
 {
     bool flaky = arguments.RemoveAll(a => a is "--flaky" or "--3x") > 0;
     bool direct = arguments.RemoveAll(a => a is "--direct" or "--no-desync") > 0;
+
+    var unknownFlag = arguments.FirstOrDefault(a => a.StartsWith("--", StringComparison.Ordinal));
+    if (unknownFlag is not null)
+    {
+        Console.Error.WriteLine($"не знаю параметр «{LogSecrets.Scrub(unknownFlag)}». Используйте: nz check <сайт> [--flaky] [--direct]");
+        return 2;
+    }
+
     var input = string.Join(' ', arguments).Trim();
 
     if (input.Length == 0)
@@ -1166,7 +1287,7 @@ async Task<int> CheckSite(List<string> arguments)
     var host = SiteFixer.HostOf(input);
     if (host is null)
     {
-        Console.Error.WriteLine($"Не понял адрес «{input}». Укажите домен, например youtube.com.");
+        Console.Error.WriteLine($"Не понял адрес «{LogSecrets.Scrub(input)}». Укажите домен, например youtube.com.");
         return 2;
     }
 
@@ -1182,18 +1303,25 @@ async Task<int> CheckSite(List<string> arguments)
         try
         {
             var (engine, _) = NetZapret.Zapret.RuleSetExpander.LoadFor(settings);
-            throughTunnel = engine.Evaluate(NetZapret.Core.Connections.ConnectionEvent.Describe(host)).Mode == RoutingMode.Proxy;
+            var mode = engine.Evaluate(NetZapret.Core.Connections.ConnectionEvent.Describe(host)).Mode;
+            throughTunnel = settings.Engines.Effective(mode, tunnelUp: settings.TunnelCarriesRoutes) == RoutingMode.Proxy;
         }
         catch (Exception)
         {
         }
     }
 
+    int? healthPort = !direct && running && settings.TunnelCarriesRoutes
+        && state?.Services.Any(s => s.Name == "sing-box" && s.Health is ServiceHealth.Healthy or ServiceHealth.Degraded) == true
+            ? NetZapret.Proxy.EnginePorts.CurrentHealthPort()
+            : null;
+    var session = !direct ? new NetZapret.Proxy.BlockCheck.Session(token, healthPort) : null;
+
     var report = direct
-        ? await NetZapret.Proxy.BlockCheck.ProbeAroundTunnelAsync(host, null, desync: false, CancellationToken.None)
+        ? await NetZapret.Proxy.BlockCheck.ProbeAroundTunnelAsync(host, null, desync: false, token)
         : flaky
-            ? await NetZapret.Proxy.BlockCheck.CheckFlakyAsync(host, null, CancellationToken.None, throughTunnel, tries: 3, checkWithoutDesync: canProbeWithoutDesync)
-            : await NetZapret.Proxy.BlockCheck.CheckAsync(host, null, CancellationToken.None, throughTunnel, session: null, checkWithoutDesync: canProbeWithoutDesync);
+            ? await NetZapret.Proxy.BlockCheck.CheckFlakyAsync(host, null, token, throughTunnel, tries: 3, checkWithoutDesync: canProbeWithoutDesync, healthPort: healthPort)
+            : await NetZapret.Proxy.BlockCheck.CheckAsync(host, null, token, throughTunnel, session: session, checkWithoutDesync: canProbeWithoutDesync);
 
     Console.WriteLine($"сайт:    {report.Host}");
     Console.WriteLine($"режим:   {(direct ? "мимо десинка (порты пробы)" : report.Tunnelled ? "через VPN (TUN)" : running ? "с десинком / напрямую" : "движки остановлены")}");
@@ -1271,7 +1399,7 @@ int Help()
 
 int Unknown(string? said)
 {
-    Console.Error.WriteLine($"не знаю команды «{said}». Список: nz help");
+    Console.Error.WriteLine($"не знаю команды «{(said is null ? string.Empty : LogSecrets.Scrub(said))}». Список: nz help");
 
     return 2;
 }

@@ -59,50 +59,61 @@ public static class KeyRing
         return false;
     }
 
+    private static readonly TimeSpan SplitTimeout = TimeSpan.FromMilliseconds(500);
+
     private const string BuiltInSplitPattern =
         @"(?=(?:vless|trojan|hysteria2|hy2|vmess|tuic|hysteria|anytls|wireguard|wg|socks5h|socks5|socks4a|socks4|socks)://)|(?<!vle|vme)(?=ss://)";
+
+    private static readonly System.Text.RegularExpressions.Regex BuiltInSplitRegex = new(
+        BuiltInSplitPattern,
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        SplitTimeout);
 
     /// <summary>
     /// Ключи из вставленного текста: по одному на строку или через пробел.
     /// </summary>
-    /// <remarks>
-    /// Вставляют часто пачкой — бот выдаёт несколько, клиент копирует список.
-    /// Всё, что не ключ, отбрасывается: разделители, подписи, пустые строки.
-    /// </remarks>
-    /// <remarks>
-    /// <para>
-    /// Режется и по началу следующего ключа, а не только по пробелам: поле
-    /// ввода — пароль, и при вставке пачки оно выбрасывает переносы строк,
-    /// склеивая ключи в один. «ss://» сидит внутри «vless://» и «vmess://»,
-    /// и по нему ключ разрезался бы надвое, — поэтому перед ним не должно
-    /// стоять «vle» или «vme».
-    /// </para>
-    /// <para>
-    /// До 01.10 вместо этого перед любой схемой не должно было стоять буквы
-    /// или цифры. Склеенные ключи с латинским именем на конце («…#Germany»
-    /// и следом «vless://») так и оставались одним — найдено тестом новых
-    /// протоколов. Других вложений среди схем нет: «hy2» не сидит внутри
-    /// «hysteria2», «wg» и «tuic» — ни в чём.
-    /// </para>
-    /// </remarks>
     public static IReadOnlyList<string> Split(string text)
     {
-        var customSchemes = CustomKeyProtocols.Schemes;
-        var pattern = customSchemes.Count == 0
-            ? BuiltInSplitPattern
-            : BuiltInSplitPattern + "|(?=(?:"
-                + string.Join('|', customSchemes.OrderByDescending(s => s.Length).Select(System.Text.RegularExpressions.Regex.Escape))
-                + ")://)";
+        if (string.IsNullOrWhiteSpace(text) || !text.Contains("://", StringComparison.Ordinal))
+            return [];
 
-        return text.Split(['\r', '\n', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries)
-            .SelectMany(chunk => System.Text.RegularExpressions.Regex.Split(
-                chunk,
-                pattern,
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase))
-            .Select(k => k.Trim())
-            .Where(IsKey)
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
+        var customSchemes = CustomKeyProtocols.Schemes;
+        System.Text.RegularExpressions.Regex splitter = customSchemes.Count == 0
+            ? BuiltInSplitRegex
+            : new System.Text.RegularExpressions.Regex(
+                BuiltInSplitPattern + "|(?=(?:"
+                    + string.Join('|', customSchemes.OrderByDescending(s => s.Length).Select(System.Text.RegularExpressions.Regex.Escape))
+                    + ")://)",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+                SplitTimeout);
+
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var chunk in text.Split(['\r', '\n', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!chunk.Contains("://", StringComparison.Ordinal))
+                continue;
+
+            string[] parts;
+            try
+            {
+                parts = splitter.Split(chunk);
+            }
+            catch (System.Text.RegularExpressions.RegexMatchTimeoutException)
+            {
+                parts = [chunk];
+            }
+
+            foreach (var raw in parts)
+            {
+                var trimmed = raw.Trim();
+                if (IsKey(trimmed) && seen.Add(trimmed))
+                    result.Add(trimmed);
+            }
+        }
+
+        return result;
     }
 
     /// <summary>

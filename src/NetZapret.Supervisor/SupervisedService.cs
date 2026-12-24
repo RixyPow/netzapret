@@ -730,6 +730,11 @@ public abstract class SupervisedService : IDisposable
         return Said(fatal) is { } said ? $"{reason}: {said}" : reason;
     }
 
+    private static readonly System.Text.RegularExpressions.Regex FatalPrefixPattern = new(
+        @"^.*?FATAL\s*(\[\d+\])?\s*",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(500));
+
     /// <summary>Строка отказа движка без уровня и времени, вычищенная; <c>null</c> — пусто.</summary>
     protected static string? Said(string? fatal)
     {
@@ -739,7 +744,16 @@ public abstract class SupervisedService : IDisposable
         var said = SupportReport.Redact(fatal, []).Trim();
 
         // «FATAL[0000] » — уровень и секунды от запуска; смысла в них нет.
-        said = System.Text.RegularExpressions.Regex.Replace(said, @"^.*?FATAL\s*(\[\d+\])?\s*", string.Empty);
+        if (said.Contains("FATAL", StringComparison.Ordinal))
+        {
+            try
+            {
+                said = FatalPrefixPattern.Replace(said, string.Empty);
+            }
+            catch (System.Text.RegularExpressions.RegexMatchTimeoutException)
+            {
+            }
+        }
 
         if (said.Length == 0)
             return null;
@@ -3622,6 +3636,16 @@ public sealed class WinwsService : SupervisedService
     private readonly IReadOnlyList<string> _arguments;
     private readonly string _workingDirectory;
 
+    /// <summary>
+    /// Порог длины командной строки <c>winws2.exe</c>, выше которого аргументы передаются
+    /// через файл ответов <c>@file</c>, чтобы не упереться в предел <c>CreateProcessW</c>
+    /// (32 767 символов — например, при выключенной оптимизации на пресетах V13/V14).
+    /// </summary>
+    public const int ResponseFileThreshold = 31_000;
+
+    /// <summary>Явный путь файла ответов <c>@file</c> (для тестов); по умолчанию — рядом с логом в <c>runtime\</c>.</summary>
+    internal string? ResponseFilePath { get; init; }
+
     /// <summary>Переопределение выгрузки драйвера WinDivert для тестов.</summary>
     internal Func<CancellationToken, Task<Zapret.WinDivertDriver.UnloadResult>> UnloadDriverAsync { get; init; } =
         Zapret.WinDivertDriver.TryUnloadDetailedAsync;
@@ -3676,6 +3700,74 @@ public sealed class WinwsService : SupervisedService
     public override string? ValidatePrerequisites() =>
         File.Exists(_executablePath) ? null : $"движок не найден: {_executablePath}";
 
+    internal ProcessStartInfo BuildStartInfoForTest() => BuildStartInfo();
+
+    /// <summary>
+    /// Сериализует аргументы в формат файла ответов <c>@file</c> для <c>winws2.exe</c>:
+    /// парсер <c>winws2</c> делит токены по пробелам и поддерживает двойные кавычки
+    /// с экранированием <c>\\</c> и <c>\"</c>.
+    /// </summary>
+    internal static string FormatResponseFile(IReadOnlyList<string> arguments)
+    {
+        var sb = new StringBuilder(arguments.Count * 32);
+
+        for (int i = 0; i < arguments.Count; i++)
+        {
+            var arg = arguments[i];
+            if (NeedsResponseQuoting(arg))
+            {
+                sb.Append('"');
+                for (int j = 0; j < arg.Length; j++)
+                {
+                    char c = arg[j];
+                    if (c is '\\' or '"')
+                        sb.Append('\\');
+                    sb.Append(c);
+                }
+
+                sb.Append('"');
+            }
+            else
+            {
+                sb.Append(arg);
+            }
+
+            sb.Append('\n');
+        }
+
+        return sb.ToString();
+    }
+
+    private static bool NeedsResponseQuoting(string arg)
+    {
+        if (arg.Length == 0)
+            return true;
+
+        for (int i = 0; i < arg.Length; i++)
+        {
+            char c = arg[i];
+            if (char.IsWhiteSpace(c) || c is '"' or '\'' or '\\' or '#')
+                return true;
+        }
+
+        return false;
+    }
+
+    private string ResolveResponseFilePath()
+    {
+        if (!string.IsNullOrWhiteSpace(ResponseFilePath))
+            return Path.GetFullPath(ResponseFilePath);
+
+        if (!string.IsNullOrWhiteSpace(OutputLogPath))
+        {
+            var dir = Path.GetDirectoryName(Path.GetFullPath(OutputLogPath));
+            if (!string.IsNullOrEmpty(dir))
+                return Path.Combine(dir, "winws2-launch.args");
+        }
+
+        return Path.GetFullPath(Path.Combine("runtime", "winws2-launch.args"));
+    }
+
     protected override ProcessStartInfo BuildStartInfo()
     {
         var startInfo = new ProcessStartInfo
@@ -3693,6 +3785,19 @@ public sealed class WinwsService : SupervisedService
             StandardOutputEncoding = new UTF8Encoding(false),
             StandardErrorEncoding = new UTF8Encoding(false),
         };
+
+        bool alreadyResponseFile = _arguments.Count == 1
+            && (_arguments[0].StartsWith('@') || _arguments[0].StartsWith('$'));
+
+        if (!alreadyResponseFile && Zapret.WinwsOptimizer.EstimateCommandLineLength(_arguments) > ResponseFileThreshold)
+        {
+            // Превышен безопасный порог CreateProcessW (32 767 символов): передаём аргументы
+            // через @<файл> — winws2 требует, чтобы @file был единственным аргументом.
+            var responsePath = ResolveResponseFilePath();
+            Core.AtomicFile.WriteAllText(responsePath, FormatResponseFile(_arguments));
+            startInfo.ArgumentList.Add("@" + responsePath);
+            return startInfo;
+        }
 
         foreach (var argument in _arguments)
             startInfo.ArgumentList.Add(argument);

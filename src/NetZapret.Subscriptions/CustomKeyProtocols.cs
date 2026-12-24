@@ -13,7 +13,10 @@ public static class CustomKeyProtocols
     private static readonly Dictionary<string, Func<string, (ProxyServer? Server, string? Error)>> Parsers =
         new(StringComparer.OrdinalIgnoreCase);
 
-    private static readonly Regex ValidScheme = new(@"^[a-z][a-z0-9+\-.]{1,23}$", RegexOptions.Compiled);
+    private static readonly Regex ValidScheme = new(
+        @"^[a-z][a-z0-9+\-.]{1,23}$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly HashSet<string> BuiltInSchemes = new(StringComparer.OrdinalIgnoreCase)
     {

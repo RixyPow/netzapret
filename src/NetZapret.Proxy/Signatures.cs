@@ -299,8 +299,9 @@ public static class Signatures
 
         var found = new List<SignatureFinding>();
         var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var hostsLookup = NormalizeHosts(hosts);
 
-        found.AddRange(DeadPins(direct, hosts, taken));
+        found.AddRange(DeadPins(direct, hostsLookup, taken));
         found.AddRange(DesyncBrokenNames(direct, taken));
         found.AddRange(ShieldExcludedNames(direct, bypasses, taken));
         found.AddRange(Freezes(direct));
@@ -308,10 +309,29 @@ public static class Signatures
         found.AddRange(CdnSubnets(direct, taken));
         found.AddRange(PartlySilentNames(direct));
         found.AddRange(EchHiddenNames(direct));
-        found.AddRange(QuicSilentNames(direct, hosts));
+        found.AddRange(QuicSilentNames(direct, hostsLookup));
         found.AddRange(VideoNodesFinding(video));
 
         return found;
+    }
+
+    private static IReadOnlyDictionary<string, List<IPAddress>>? NormalizeHosts(
+        IReadOnlyDictionary<string, List<IPAddress>>? hosts)
+    {
+        if (hosts is null || hosts.Count == 0)
+            return hosts;
+
+        if (hosts is Dictionary<string, List<IPAddress>> dict
+            && ReferenceEquals(dict.Comparer, StringComparer.OrdinalIgnoreCase))
+        {
+            return dict;
+        }
+
+        var normalized = new Dictionary<string, List<IPAddress>>(hosts.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, addresses) in hosts)
+            normalized.TryAdd(name, addresses);
+
+        return normalized;
     }
 
     private static IEnumerable<SignatureFinding> VideoNodesFinding(VideoNodesReport? video)
@@ -421,20 +441,8 @@ public static class Signatures
         }
     }
 
-    private static List<IPAddress>? PinOf(IReadOnlyDictionary<string, List<IPAddress>> hosts, string host)
-    {
-        if (hosts.TryGetValue(host, out var pinned))
-            return pinned;
-
-        // Словарь мог прийти без сравнения без учёта регистра.
-        foreach (var (name, addresses) in hosts)
-        {
-            if (string.Equals(name, host, StringComparison.OrdinalIgnoreCase))
-                return addresses;
-        }
-
-        return null;
-    }
+    private static List<IPAddress>? PinOf(IReadOnlyDictionary<string, List<IPAddress>> hosts, string host) =>
+        hosts.TryGetValue(host, out var pinned) ? pinned : null;
 
     private static IEnumerable<SignatureFinding> Freezes(List<TargetReport> reports)
     {
@@ -571,6 +579,7 @@ public static class Signatures
     private static IEnumerable<SignatureFinding> CdnSubnets(List<TargetReport> reports, HashSet<string> taken)
     {
         var candidates = new List<(string Subnet, string Ip, TargetReport Report)>();
+        Span<byte> b = stackalloc byte[4];
 
         foreach (var r in reports)
         {
@@ -587,7 +596,9 @@ public static class Signatures
             if (!IPAddress.TryParse(ipText, out var ip) || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
                 continue;
 
-            var b = ip.GetAddressBytes();
+            if (!ip.TryWriteBytes(b, out int written) || written != 4)
+                continue;
+
             candidates.Add(($"{b[0]}.{b[1]}.0.0/16", ip.ToString(), r));
         }
 

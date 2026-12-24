@@ -100,7 +100,7 @@ public static class DnsDebugReport
                 var ignoredForKind = entry.Match is not (MatchKind.Domain or MatchKind.HostList)
                     ? " [игнорируется: только для доменов и списков доменов]"
                     : string.Empty;
-                sb.AppendLine($"  - [{entry.Match}] {entry.Value} (путь={entry.Mode}) → dns: {entry.Dns}{ignoredForKind}");
+                sb.AppendLine($"  - [{entry.Match}] {entry.Value} (путь={entry.Mode}) → dns: {LogSecrets.Scrub(entry.Dns!)}{ignoredForKind}");
             }
 
             if (dnsEntries.Count > 40)
@@ -445,10 +445,13 @@ public static class DnsDebugReport
         return sb.ToString();
     }
 
-    private static string SanitizeDohPath(string? path) =>
-        string.IsNullOrWhiteSpace(path) || string.Equals(path, "/dns-query", StringComparison.Ordinal)
+    private static string SanitizeDohPath(string? path)
+    {
+        var trimmed = path?.Trim();
+        return string.IsNullOrEmpty(trimmed) || string.Equals(trimmed, "/dns-query", StringComparison.OrdinalIgnoreCase)
             ? "/dns-query"
             : "/<скрыт>";
+    }
 
     private static string? Str(JsonElement obj, string name) =>
         obj.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String

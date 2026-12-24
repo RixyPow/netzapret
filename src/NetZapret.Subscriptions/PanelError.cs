@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Text.RegularExpressions;
 
 namespace NetZapret.Subscriptions;
 
@@ -16,6 +17,31 @@ namespace NetZapret.Subscriptions;
 /// </remarks>
 public static class PanelError
 {
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(500);
+
+    private const string AnySecretScheme =
+        @"https?|vless|vmess|trojan|ss|ssr|shadowsocks|hysteria2?|hy2|tuic|juicity|anytls|wg|wireguard|vpn|happ|clash|mihomo|sn|snell|shadowtls|socks(?:4a?|5h?)?|naive\+https|naive\+quic|molt";
+
+    private static readonly Regex SecretLinkPattern = new(
+        @"\b(?:" + AnySecretScheme + @")(?::\/\/|:\\/\\/|:\\u002[fF]\\u002[fF]|%3[aA]%2[fF]%2[fF])\S+",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex AuthHeaderPattern = new(
+        @"\b((?:Bearer|Basic)\s+)[^\s""',;}\]]+",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex SecretFieldPattern = new(
+        @"((?:\\?[""'])?(?:password|passwd|passphrase|private[_-]?key|public[_-]?key|pre[_-]?shared[_-]?key|psk|pbk|short[_-]?id|shortId|uuid|token|secret|api[_-]?key|auth[_-]?key|obfs[_-]?password)(?:\\?[""'])?\s*[:=]\s*)(?:""[^""]*""|'[^']*'|[^\s,}\]]+)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex UuidPattern = new(
+        @"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
     public static string Describe(Exception error) => Describe(error, NetZapret.Core.PhysicalNetwork.Up);
 
     /// <param name="error">Отказ чтения.</param>
@@ -53,19 +79,30 @@ public static class PanelError
         };
     }
 
-    /// <summary>Убирает из запасного текста исключения любые ссылки (ссылка подписки — секрет).</summary>
-    private static string SanitizeFallback(string? message)
+    /// <summary>Убирает из запасного текста исключения любые ссылки, токены, пароли и UUID (ДО обрезки).</summary>
+    internal static string SanitizeFallback(string? message)
     {
         if (string.IsNullOrWhiteSpace(message))
             return "не удалось прочитать панель подписки";
 
-        var cleaned = System.Text.RegularExpressions.Regex.Replace(
-            message,
-            @"(?:https?|vless|vmess|trojan|ss|ssr|hysteria2?|hy2|tuic|anytls|wg|wireguard|happ|socks5?|molt)://\S+",
-            "<ссылка скрыта>",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        var cleaned = ReplaceSafe(SecretLinkPattern, message, "<ссылка скрыта>");
+        cleaned = ReplaceSafe(AuthHeaderPattern, cleaned, "$1<скрыто>");
+        cleaned = ReplaceSafe(SecretFieldPattern, cleaned, "$1\"<скрыто>\"");
+        cleaned = ReplaceSafe(UuidPattern, cleaned, "<uuid>");
 
         return cleaned.Length > 200 ? cleaned[..200] + "…" : cleaned;
+    }
+
+    private static string ReplaceSafe(Regex regex, string input, string replacement)
+    {
+        try
+        {
+            return regex.Replace(input, replacement);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return input;
+        }
     }
 
     /// <summary>Код ответа панели словами.</summary>

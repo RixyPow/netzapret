@@ -55,9 +55,17 @@ public static class EngineLog
     /// и пробелы, и флаги, и скобки внутри. Ленивый захват остановился бы
     /// на первой закрывающей, а она может стоять внутри имени сервера.
     /// </remarks>
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(500);
+
     private static readonly Regex Failure = new(
         @"open connection to (?<host>[^\s:]+):(?<port>\d+) using outbound/[^\[]*\[(?<out>.+)\]: (?<err>.+)$",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex AnsiStrip = new(
+        @"\x1B\[[0-9;]*m",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
 
     /// <summary>
     /// Длина журнала сейчас — метка, от которой читать потом.
@@ -126,11 +134,9 @@ public static class EngineLog
 
         try
         {
-            // Открываем с общим доступом: движок держит файл и пишет в него
-            // прямо сейчас. Без FileShare.ReadWrite чтение отказало бы всегда,
-            // то есть ровно тогда, когда журнал и нужен.
+            // Открываем с общим доступом (включая FileShare.Delete, чтобы не мешать обороту RollingLog).
             using var stream = new FileStream(
-                target, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                target, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
             // Файл короче метки — значит его подменили при обороте журнала,
             // и метка указывает в никуда. Тогда читаем с начала: это хуже
@@ -154,7 +160,19 @@ public static class EngineLog
         // про выход, которого уже нет.
         for (int i = lines.Length - 1; i >= 0; i--)
         {
-            var match = Failure.Match(Strip(lines[i]));
+            var rawLine = lines[i];
+            if (!rawLine.Contains("open connection to ", StringComparison.Ordinal))
+                continue;
+
+            Match match;
+            try
+            {
+                match = Failure.Match(Strip(rawLine));
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                continue;
+            }
 
             if (!match.Success)
                 continue;
@@ -168,8 +186,8 @@ public static class EngineLog
             found[zone] = new EngineComplaint
             {
                 Host = host,
-                Outbound = match.Groups["out"].Value.Trim(),
-                Error = match.Groups["err"].Value.Trim(),
+                Outbound = ProxyLogScrubber.Scrub(match.Groups["out"].Value.Trim()),
+                Error = ProxyLogScrubber.Scrub(match.Groups["err"].Value.Trim()),
             };
         }
 
@@ -191,8 +209,20 @@ public static class EngineLog
     /// Движок красит вывод даже при записи в файл, и разбирать строку
     /// с <c>ESC[31m</c> посреди слова — верный способ не найти ничего.
     /// </remarks>
-    private static string Strip(string line) =>
-        Regex.Replace(line, @"\x1B\[[0-9;]*m", string.Empty);
+    private static string Strip(string line)
+    {
+        if (!line.Contains('\x1B'))
+            return line;
+
+        try
+        {
+            return AnsiStrip.Replace(line, string.Empty);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return line;
+        }
+    }
 
     /// <summary>Последние строки файла без чтения его целиком в память.</summary>
     private static string[] ReadTail(StreamReader reader, int count)

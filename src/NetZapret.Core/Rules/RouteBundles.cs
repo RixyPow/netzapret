@@ -242,6 +242,12 @@ public static class RouteBundles
     /// <summary>Версия формата: файл новее программы не читается, а не читается наполовину.</summary>
     public const int Version = 1;
 
+    private static readonly ThreadLocal<IDeserializer> YamlDeserializer = new(() =>
+        new DeserializerBuilder()
+            .WithNamingConvention(UnderscoredNamingConvention.Instance)
+            .IgnoreUnmatchedProperties()
+            .Build());
+
     /// <summary>
     /// Собирает пакет из маршрутов, как они стоят в папке.
     /// </summary>
@@ -438,11 +444,7 @@ public static class RouteBundles
 
         try
         {
-            dto = new DeserializerBuilder()
-                .WithNamingConvention(UnderscoredNamingConvention.Instance)
-                .IgnoreUnmatchedProperties()
-                .Build()
-                .Deserialize<FileDto>(File.ReadAllText(path));
+            dto = YamlDeserializer.Value!.Deserialize<FileDto>(File.ReadAllText(path));
         }
         catch (Exception ex) when (ex is not IOException and not UnauthorizedAccessException)
         {

@@ -1,6 +1,7 @@
+using System.Buffers;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace NetZapret.Proxy;
 
@@ -29,7 +30,7 @@ namespace NetZapret.Proxy;
 /// и обрыв на нём говорил бы не об этом сайте.
 /// </para>
 /// </remarks>
-internal static partial class PageAssets
+internal static class PageAssets
 {
     /// <summary>Сколько подресурсов пробовать, прежде чем сдаться.</summary>
     /// <remarks>
@@ -54,43 +55,64 @@ internal static partial class PageAssets
     /// </remarks>
     public static IReadOnlyList<string> SameSite(string host, string html)
     {
-        var scripts = new List<string>();
+        if (string.IsNullOrWhiteSpace(host) || string.IsNullOrEmpty(html))
+            return [];
+
+        if (!Uri.TryCreate($"https://{host}/", UriKind.Absolute, out var baseUri))
+            return [];
+
+        var scriptTags = new List<string>();
+        var preloadScripts = new List<string>();
         var styles = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
-        try
+        HtmlTagScanner.Scan(html, skipComments: false, onlyScriptsAndLinks: true, (kind, attrs) =>
         {
-            foreach (Match m in ScriptSrc().Matches(html))
-                Add(host, m.Groups[1].Value, scripts, seen);
-
-            foreach (Match m in LinkTag().Matches(html))
+            if (kind == HtmlTagScanner.TagKind.Script)
             {
-                var tag = m.Value;
-                var href = Href().Match(tag);
-
-                if (!href.Success)
-                    continue;
-
+                if (!attrs.Src.IsEmpty)
+                    Add(baseUri, host, attrs.Src.ToString(), scriptTags, seen);
+            }
+            else if (kind == HtmlTagScanner.TagKind.Link && !attrs.Href.IsEmpty && !attrs.Rel.IsEmpty)
+            {
                 // Предзагрузка модуля — тоже скрипт: так грузят сборку SvelteKit
                 // и Vite, у 7tv.app в разметке нет ни одного <script src> своей
                 // зоны, только modulepreload (20.10).
-                if (ModulePreloadRel().IsMatch(tag))
-                    Add(host, href.Groups[1].Value, scripts, seen);
-                else if (StylesheetRel().IsMatch(tag))
-                    Add(host, href.Groups[1].Value, styles, seen);
+                if (HtmlTagScanner.HasRelToken(attrs.Rel, "modulepreload"))
+                    Add(baseUri, host, attrs.Href.ToString(), preloadScripts, seen);
+                else if (HtmlTagScanner.HasRelToken(attrs.Rel, "stylesheet"))
+                    Add(baseUri, host, attrs.Href.ToString(), styles, seen);
             }
-        }
-        catch (RegexMatchTimeoutException)
+        });
+
+        var result = new List<string>(scriptTags.Count + preloadScripts.Count + styles.Count);
+
+        foreach (var p in scriptTags)
         {
-            // Аномальная разметка с катастрофическим откатом — используем уже собранное.
+            if (LooksLikeBundle(p))
+                result.Add(p);
         }
 
-        return
-        [
-            .. scripts.Where(LooksLikeBundle),
-            .. scripts.Where(p => !LooksLikeBundle(p)),
-            .. styles,
-        ];
+        foreach (var p in preloadScripts)
+        {
+            if (LooksLikeBundle(p))
+                result.Add(p);
+        }
+
+        foreach (var p in scriptTags)
+        {
+            if (!LooksLikeBundle(p))
+                result.Add(p);
+        }
+
+        foreach (var p in preloadScripts)
+        {
+            if (!LooksLikeBundle(p))
+                result.Add(p);
+        }
+
+        result.AddRange(styles);
+        return result;
     }
 
     /// <summary>Слова в пути, по которым скрипт похож на сборку.</summary>
@@ -105,16 +127,30 @@ internal static partial class PageAssets
 
     internal static bool LooksLikeBundle(string path)
     {
-        var file = path.Split('?')[0];
-        var name = file[(file.LastIndexOf('/') + 1)..];
+        var span = path.AsSpan();
+        int q = span.IndexOf('?');
+        var file = q >= 0 ? span[..q] : span;
+        int slash = file.LastIndexOf('/');
+        var name = slash >= 0 ? file[(slash + 1)..] : file;
 
-        return BundleWordsInPath.Any(w => file.Contains(w, StringComparison.OrdinalIgnoreCase))
-            || BundleWordsInName.Any(w => name.Contains(w, StringComparison.OrdinalIgnoreCase));
+        for (int i = 0; i < BundleWordsInPath.Length; i++)
+        {
+            if (file.IndexOf(BundleWordsInPath[i].AsSpan(), StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
+        }
+
+        for (int i = 0; i < BundleWordsInName.Length; i++)
+        {
+            if (name.IndexOf(BundleWordsInName[i].AsSpan(), StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
+        }
+
+        return false;
     }
 
-    private static void Add(string host, string raw, List<string> found, HashSet<string> seen)
+    private static void Add(Uri baseUri, string host, string raw, List<string> found, HashSet<string> seen)
     {
-        var path = SameSitePath(host, raw);
+        var path = SameSitePath(baseUri, host, raw);
 
         if (path is not null && seen.Add(path))
             found.Add(path);
@@ -123,9 +159,15 @@ internal static partial class PageAssets
     /// <summary>
     /// Путь ссылки, если она ведёт на тот же хост; иначе <c>null</c>.
     /// </summary>
-    internal static string? SameSitePath(string host, string raw)
+    internal static string? SameSitePath(string host, string raw) =>
+        Uri.TryCreate($"https://{host}/", UriKind.Absolute, out var baseUri)
+            ? SameSitePath(baseUri, host, raw)
+            : null;
+
+    private static string? SameSitePath(Uri baseUri, string host, string raw)
     {
-        var text = System.Net.WebUtility.HtmlDecode(raw.Trim());
+        var trimmed = raw.Trim();
+        var text = trimmed.Contains('&') ? System.Net.WebUtility.HtmlDecode(trimmed) : trimmed;
 
         if (text.Length == 0 || text.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
             || text.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase)
@@ -139,7 +181,7 @@ internal static partial class PageAssets
         if (text.StartsWith("//", StringComparison.Ordinal))
             text = "https:" + text;
 
-        if (!Uri.TryCreate(new Uri($"https://{host}/"), text, out var uri))
+        if (!Uri.TryCreate(baseUri, text, out var uri))
             return null;
 
         if (uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort
@@ -164,18 +206,25 @@ internal static partial class PageAssets
     /// приходит gzip, deflate или brotli. Разбирается только ради ссылок;
     /// ошибка распаковки — не поломка сайта, а повод обойтись без подресурса.
     /// </remarks>
-    public static string? Decode(byte[] body, bool chunked, string? contentEncoding)
+    public static string? Decode(byte[] body, bool chunked, string? contentEncoding) =>
+        Decode(body.AsMemory(), chunked, contentEncoding);
+
+    public static string? Decode(ReadOnlyMemory<byte> body, bool chunked, string? contentEncoding)
     {
         try
         {
-            var raw = chunked ? Unchunk(body) : body;
+            ReadOnlyMemory<byte> raw;
+            if (chunked)
+            {
+                if (!TryUnchunk(body.Span, out raw))
+                    return null;
+            }
+            else
+            {
+                raw = body;
+            }
 
-            if (raw is null)
-                return null;
-
-            var bytes = Inflate(raw, contentEncoding);
-
-            return bytes is null ? null : Encoding.UTF8.GetString(bytes);
+            return InflateToString(raw, contentEncoding);
         }
         catch (Exception)
         {
@@ -187,44 +236,57 @@ internal static partial class PageAssets
     /// Склеивает тело из кусков «размер\r\nданные\r\n».
     /// </summary>
     /// <returns><c>null</c> при испорченной разметке кусков.</returns>
-    internal static byte[]? Unchunk(byte[] body)
+    internal static byte[]? Unchunk(byte[] body) =>
+        TryUnchunk(body.AsSpan(), out var unchunked) ? unchunked.ToArray() : null;
+
+    private static bool TryUnchunk(ReadOnlySpan<byte> body, out ReadOnlyMemory<byte> result)
     {
-        var output = new MemoryStream();
+        var output = new MemoryStream(Math.Min(body.Length, DecodedLimit));
         int pos = 0;
 
         while (true)
         {
-            int lineEnd = IndexOfCrlf(body, pos);
-
-            if (lineEnd < 0)
-                return output.Length > 0 ? output.ToArray() : null;
-
-            var line = Encoding.ASCII.GetString(body, pos, lineEnd - pos);
-            var sizeText = line.Split(';')[0].Trim();
-
-            // Отсекаем заведомо битые размеры чанков (> 16 МБ) и отрицательные значения,
-            // чтобы повреждённый поток не выдавал мусор вместо отказа разбора.
-            if (!int.TryParse(sizeText, System.Globalization.NumberStyles.HexNumber, null, out var size)
-                || size < 0
-                || size > 16 * 1024 * 1024)
+            int rel = body[pos..].IndexOf("\r\n"u8);
+            if (rel < 0)
             {
-                return output.Length > 0 ? output.ToArray() : null;
+                if (output.Length > 0)
+                {
+                    result = output.GetBuffer().AsMemory(0, (int)output.Length);
+                    return true;
+                }
+
+                result = default;
+                return false;
             }
 
-            pos = lineEnd + 2;
+            var headerLine = body.Slice(pos, rel);
+            if (!TryParseChunkSize(headerLine, out int size) || size > 16 * 1024 * 1024)
+            {
+                if (output.Length > 0)
+                {
+                    result = output.GetBuffer().AsMemory(0, (int)output.Length);
+                    return true;
+                }
+
+                result = default;
+                return false;
+            }
+
+            pos += rel + 2;
 
             if (size == 0)
                 break;
 
-            if (size > body.Length - pos)
+            int remaining = body.Length - pos;
+            if (size > remaining)
             {
                 // Последний кусок не дошёл целиком — берём, что есть: ссылки
                 // стоят в начале, а дальше читать уже некому.
-                output.Write(body, pos, body.Length - pos);
+                output.Write(body.Slice(pos, remaining));
                 break;
             }
 
-            output.Write(body, pos, size);
+            output.Write(body.Slice(pos, size));
             pos += size;
 
             // После данных куска положен CRLF; его может не быть, если тело
@@ -233,64 +295,108 @@ internal static partial class PageAssets
                 pos += 2;
         }
 
-        return output.ToArray();
+        result = output.GetBuffer().AsMemory(0, (int)output.Length);
+        return true;
     }
 
-    private static int IndexOfCrlf(byte[] body, int from)
+    private static bool TryParseChunkSize(ReadOnlySpan<byte> line, out int size)
     {
-        for (int i = from; i + 1 < body.Length; i++)
+        int semi = line.IndexOf((byte)';');
+        var sizeSpan = semi >= 0 ? line[..semi] : line;
+
+        int start = 0;
+        int end = sizeSpan.Length - 1;
+        while (start <= end && sizeSpan[start] is (byte)' ' or (byte)'\t')
+            start++;
+        while (end >= start && sizeSpan[end] is (byte)' ' or (byte)'\t')
+            end--;
+
+        if (start > end)
         {
-            if (body[i] == '\r' && body[i + 1] == '\n')
-                return i;
+            size = 0;
+            return false;
         }
 
-        return -1;
+        long value = 0;
+        for (int i = start; i <= end; i++)
+        {
+            byte b = sizeSpan[i];
+            int digit = b switch
+            {
+                >= (byte)'0' and <= (byte)'9' => b - '0',
+                >= (byte)'a' and <= (byte)'f' => b - 'a' + 10,
+                >= (byte)'A' and <= (byte)'F' => b - 'A' + 10,
+                _ => -1,
+            };
+
+            if (digit < 0)
+            {
+                size = 0;
+                return false;
+            }
+
+            value = (value << 4) | (uint)digit;
+            if (value > 16 * 1024 * 1024)
+            {
+                size = 0;
+                return false;
+            }
+        }
+
+        size = (int)value;
+        return true;
     }
 
-    private static byte[]? Inflate(byte[] raw, string? contentEncoding)
+    private static string? InflateToString(ReadOnlyMemory<byte> raw, string? contentEncoding)
     {
-        var encoding = contentEncoding?.Trim().ToLowerInvariant() ?? "";
+        var encoding = contentEncoding?.Trim() ?? string.Empty;
 
-        using var input = new MemoryStream(raw);
-
-        Stream? decoder = encoding switch
+        if (encoding.Length == 0 || encoding.Equals("identity", StringComparison.OrdinalIgnoreCase))
         {
-            "" or "identity" => null,
-            "gzip" or "x-gzip" => new GZipStream(input, CompressionMode.Decompress),
-            "br" => new BrotliStream(input, CompressionMode.Decompress),
+            var slice = raw.Span.Length <= DecodedLimit ? raw.Span : raw.Span[..DecodedLimit];
+            return Encoding.UTF8.GetString(slice);
+        }
 
-            // «deflate» в HTTP — это zlib с заголовком, но часть серверов
-            // шлёт голый deflate; пробуются оба.
-            "deflate" => new ZLibStream(input, CompressionMode.Decompress),
-            _ => null,
-        };
+        bool isGzip = encoding.Equals("gzip", StringComparison.OrdinalIgnoreCase)
+            || encoding.Equals("x-gzip", StringComparison.OrdinalIgnoreCase);
+        bool isBr = !isGzip && encoding.Equals("br", StringComparison.OrdinalIgnoreCase);
+        bool isDeflate = !isGzip && !isBr && encoding.Equals("deflate", StringComparison.OrdinalIgnoreCase);
 
-        if (encoding.Length > 0 && encoding != "identity" && decoder is null)
+        if (!isGzip && !isBr && !isDeflate)
             return null;
 
-        if (decoder is null)
-            return raw.Length <= DecodedLimit ? raw : raw[..DecodedLimit];
+        using var input = CreateReadOnlyStream(raw);
+        Stream decoder = isGzip ? new GZipStream(input, CompressionMode.Decompress)
+            : isBr ? new BrotliStream(input, CompressionMode.Decompress)
+            // «deflate» в HTTP — это zlib с заголовком, но часть серверов
+            // шлёт голый deflate; пробуются оба.
+            : new ZLibStream(input, CompressionMode.Decompress);
 
         try
         {
             using (decoder)
             {
-                return ReadUpTo(decoder, DecodedLimit, allowTruncated: true);
+                return ReadUpToUtf8(decoder, DecodedLimit, allowTruncated: true);
             }
         }
-        catch (InvalidDataException) when (encoding == "deflate")
+        catch (InvalidDataException) when (isDeflate)
         {
-            using var again = new MemoryStream(raw);
+            using var again = CreateReadOnlyStream(raw);
             using var bare = new DeflateStream(again, CompressionMode.Decompress);
 
-            return ReadUpTo(bare, DecodedLimit, allowTruncated: true);
+            return ReadUpToUtf8(bare, DecodedLimit, allowTruncated: true);
         }
     }
 
-    private static byte[] ReadUpTo(Stream stream, int limit, bool allowTruncated = false)
+    private static MemoryStream CreateReadOnlyStream(ReadOnlyMemory<byte> raw) =>
+        MemoryMarshal.TryGetArray(raw, out var seg) && seg.Array is not null
+            ? new MemoryStream(seg.Array, seg.Offset, seg.Count, writable: false)
+            : new MemoryStream(raw.ToArray(), writable: false);
+
+    private static string ReadUpToUtf8(Stream stream, int limit, bool allowTruncated = false)
     {
-        var output = new MemoryStream();
-        var buffer = new byte[16 * 1024];
+        var output = new MemoryStream(16 * 1024);
+        var buffer = ArrayPool<byte>.Shared.Rent(16 * 1024);
 
         try
         {
@@ -309,23 +415,11 @@ internal static partial class PageAssets
             // Тело могло быть обрезано по KeptCap (64 КБ) или на сетевом разрыве:
             // уже распакованный префикс HTML содержит ссылки и текст отказа.
         }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
 
-        return output.ToArray();
+        return Encoding.UTF8.GetString(output.GetBuffer(), 0, (int)output.Length);
     }
-
-    /// <summary>Ссылка скрипта одной группой, в какие бы кавычки ни была взята.</summary>
-    [GeneratedRegex(@"<script\b[^>]*?\ssrc\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase | RegexOptions.Singleline, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex ScriptSrc();
-
-    [GeneratedRegex(@"<link\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.Singleline, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex LinkTag();
-
-    [GeneratedRegex(@"\srel\s*=\s*[""']?[^""'>]*\bstylesheet\b", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex StylesheetRel();
-
-    [GeneratedRegex(@"\srel\s*=\s*[""']?[^""'>]*\bmodulepreload\b", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex ModulePreloadRel();
-
-    [GeneratedRegex(@"\shref\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex Href();
 }

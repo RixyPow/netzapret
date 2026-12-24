@@ -73,8 +73,9 @@ public static class ProblemDetector
                 || !s.DnsNotice.Contains(DnsLadder.FirewallBlockedCode, StringComparison.OrdinalIgnoreCase)));
         if (dnsDown is not null)
         {
-            var bodyDetail = Trim(dnsDown.DnsNotice, 130);
-            var fullDetail = Trim(dnsDown.DnsNotice, DescriptionDetailLimit);
+            var scrubbedDns = dnsDown.DnsNotice is null ? null : LogSecrets.Scrub(dnsDown.DnsNotice);
+            var bodyDetail = Trim(scrubbedDns, 130);
+            var fullDetail = Trim(scrubbedDns, DescriptionDetailLimit);
             var body = bodyDetail is not null
                 ? $"{EnsureSentence(bodyDetail)} Отправить отчёт разработчику?"
                 : "Движок перестал разрешать имена сайтов. Отправить отчёт разработчику?";
@@ -178,6 +179,8 @@ public static class ProblemDetector
     /// </summary>
     public static GuiExceptionPresentation DescribeGuiException(Exception error, bool fatal, string safeMessage)
     {
+        var cleanMessage = LogSecrets.Scrub(safeMessage);
+
         if (IsDirectWriteFontError(error))
         {
             var header = fatal
@@ -188,7 +191,7 @@ public static class ProblemDetector
                 + "• перезапустите окно NetZapret;\n"
                 + "• выберите другой шрифт в разделе «Оформление»;\n"
                 + "• если повторяется — перезапустите службу «Служба кэша шрифтов Windows» (FontCache) или перезагрузите компьютер.\n\n"
-                + $"Детали: {error.GetType().Name}: {safeMessage}";
+                + $"Детали: {error.GetType().Name}: {cleanMessage}";
 
             return new GuiExceptionPresentation(header + advice, "gui:directwrite-font", OfferReport: false);
         }
@@ -197,16 +200,16 @@ public static class ProblemDetector
             ? "Произошёл сбой, и окно закроется.\n\n"
             : "Произошёл сбой. Окно продолжит работу, но этот раздел мог не досчитать.\n\n";
 
-        text += error.GetType().Name + ": " + safeMessage;
+        text += error.GetType().Name + ": " + cleanMessage;
 
         // Место в коде — в конце и мелочью. Человеку оно ни к чему, а нам
         // без него остаётся гадать по одному сообщению.
         if (error.StackTrace is { } stack)
-            text += "\n\n" + string.Join('\n', stack.Split('\n').Take(4)).TrimEnd();
+            text += "\n\n" + LogSecrets.Scrub(string.Join('\n', stack.Split('\n').Take(4)).TrimEnd());
 
         return new GuiExceptionPresentation(
             text,
-            error.GetType().Name + ": " + safeMessage,
+            error.GetType().Name + ": " + cleanMessage,
             OfferReport: !fatal);
     }
 
@@ -246,8 +249,8 @@ public static class ProblemDetector
         if (failedFiles.Count == 0)
             return null;
 
-        var bodySample = Trim(string.Join(", ", failedFiles.Take(3)), 100);
-        var fullSample = Trim(string.Join(", ", failedFiles.Take(10)), DescriptionDetailLimit);
+        var bodySample = Trim(LogSecrets.Scrub(string.Join(", ", failedFiles.Take(3))), 100);
+        var fullSample = Trim(LogSecrets.Scrub(string.Join(", ", failedFiles.Take(10))), DescriptionDetailLimit);
         var body = bodySample is not null
             ? $"При обновлении не заменились файлы ({failedFiles.Count}): {bodySample}. Отправить отчёт разработчику?"
             : $"При обновлении не удалось заменить файлов: {failedFiles.Count}. Отправить отчёт разработчику?";
@@ -277,8 +280,9 @@ public static class ProblemDetector
             if (bad is null)
                 continue;
 
-            var bodyDetail = Trim(bad.Text, 140);
-            var fullDetail = Trim(bad.Text, DescriptionDetailLimit);
+            var scrubbedBad = LogSecrets.Scrub(bad.Text);
+            var bodyDetail = Trim(scrubbedBad, 140);
+            var fullDetail = Trim(scrubbedBad, DescriptionDetailLimit);
             var title = Trim($"Диагностика: {section.Title}", 60) ?? "Диагностика нашла поломку";
             var body = bodyDetail is not null
                 ? $"{EnsureSentence(bodyDetail)} Отправить отчёт разработчику?"
@@ -302,8 +306,9 @@ public static class ProblemDetector
     {
         var label = ServiceDisplayName(service.Name);
         var code = string.IsNullOrWhiteSpace(service.LastErrorCode) ? null : service.LastErrorCode.Trim();
-        var bodyDetail = Trim(service.LastError, 130);
-        var fullDetail = Trim(service.LastError, DescriptionDetailLimit);
+        var scrubbedError = service.LastError is null ? null : LogSecrets.Scrub(service.LastError);
+        var bodyDetail = Trim(scrubbedError, 130);
+        var fullDetail = Trim(scrubbedError, DescriptionDetailLimit);
         var title = Trim($"{label} не поднимается", 60) ?? "Движок не поднимается";
 
         var prefix = code is not null ? $"[{code}] " : string.Empty;
@@ -326,8 +331,9 @@ public static class ProblemDetector
     {
         var label = ServiceDisplayName(service.Name);
         var code = string.IsNullOrWhiteSpace(service.LastErrorCode) ? null : service.LastErrorCode.Trim();
-        var bodyDetail = Trim(service.LastError, 130);
-        var fullDetail = Trim(service.LastError, DescriptionDetailLimit);
+        var scrubbedError = service.LastError is null ? null : LogSecrets.Scrub(service.LastError);
+        var bodyDetail = Trim(scrubbedError, 130);
+        var fullDetail = Trim(scrubbedError, DescriptionDetailLimit);
         var title = Trim($"{label} постоянно падает", 60) ?? "Движок падает";
 
         var prefix = code is not null ? $"[{code}] " : string.Empty;
@@ -457,10 +463,34 @@ public static class ProblemDetector
         if (string.IsNullOrWhiteSpace(text))
             return null;
 
-        var compact = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
-        while (compact.Contains("  ", StringComparison.Ordinal))
-            compact = compact.Replace("  ", " ", StringComparison.Ordinal);
+        var sb = new StringBuilder(Math.Min(text.Length, max + 16));
+        bool inSpace = true;
 
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c is ' ' or '\r' or '\n' or '\t')
+            {
+                if (!inSpace)
+                {
+                    sb.Append(' ');
+                    inSpace = true;
+                }
+            }
+            else
+            {
+                sb.Append(c);
+                inSpace = false;
+            }
+        }
+
+        while (sb.Length > 0 && sb[^1] == ' ')
+            sb.Length--;
+
+        if (sb.Length == 0)
+            return null;
+
+        var compact = sb.ToString();
         if (compact.Length <= max)
             return compact;
 

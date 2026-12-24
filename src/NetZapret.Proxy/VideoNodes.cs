@@ -541,12 +541,31 @@ public static class VideoNodes
     /// <summary>Откуда узнаётся узел кэша провайдера: Google отвечает именем узла, к которому приписан адрес клиента.</summary>
     private const string MappingUrl = "https://redirector.googlevideo.com/report_mapping?di=no";
 
+    private static readonly System.Text.RegularExpressions.Regex GoogleSitePattern = new(
+        "^[a-z]{3}[0-9]{2}s[0-9]{1,3}$",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(500));
+
+    private static readonly System.Text.RegularExpressions.Regex CacheMappingPattern = new(
+        @"=>\s*([a-z0-9-]+)",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(500));
+
     /// <summary>
     /// Имя площадки самого Google: код аэропорта, номер, «s» и номер — <c>fra16s69</c>,
     /// <c>arn09s18</c>. У кэша провайдера имя своё, с дефисом: <c>sevensky-vko2</c>.
     /// </summary>
-    public static bool IsGoogleSite(string name) =>
-        System.Text.RegularExpressions.Regex.IsMatch(name, "^[a-z]{3}[0-9]{2}s[0-9]{1,3}$");
+    public static bool IsGoogleSite(string name)
+    {
+        try
+        {
+            return name.Length is >= 7 and <= 9 && GoogleSitePattern.IsMatch(name);
+        }
+        catch (System.Text.RegularExpressions.RegexMatchTimeoutException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>Площадка с городом, когда код аэропорта знаком: «fra16s69 (Франкфурт)».</summary>
     public static string SiteName(string name) =>
@@ -975,7 +994,7 @@ public static class VideoNodes
                 Timeout = TimeSpan.FromSeconds(5),
             };
             var text = await http.GetStringAsync(MappingUrl, cancellationToken);
-            var match = System.Text.RegularExpressions.Regex.Match(text, @"=>\s*([a-z0-9-]+)");
+            var match = CacheMappingPattern.Match(text);
 
             if (!match.Success)
                 return (null, "не определён — Google не назвал узел");

@@ -46,9 +46,12 @@ public static class DiscordVoiceLearn
             .ToList();
     }
 
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(500);
+
     private static readonly Regex Connection = new(
         @"Creating connection to (\d{1,3}(?:\.\d{1,3}){3}):\d+",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
 
     /// <summary>Адреса голосовых серверов из текста журнала, по порядку и без повторов.</summary>
     public static IReadOnlyList<IPAddress> Addresses(string log) =>
@@ -95,7 +98,8 @@ public static class DiscordVoiceLearn
     // 104.29.146.252:19298 with audio ssrc: 3523» — журнал владельца 05.10.
     private static readonly Regex TimedConnection = new(
         @"^\[(?<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})[^\]]*\][^\n]*?Creating connection to (?<ip>\d{1,3}(?:\.\d{1,3}){3}):\d+",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.Multiline);
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.Multiline,
+        RegexTimeout);
 
     /// <summary>Последняя попытка голосового соединения из журнала Discord.</summary>
     public sealed record VoiceAttempt(string? Time, IPAddress Address, int Port, string? CoveredBy, string Outcome);
@@ -108,23 +112,28 @@ public static class DiscordVoiceLearn
 
     private static readonly Regex TimedEndpoint = new(
         @"^(?:\[(?<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})[^\]]*\])?[^\n]*?Creating connection to (?<ip>\d{1,3}(?:\.\d{1,3}){3}):(?<port>\d{1,5})",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
 
     private static readonly Regex RtcServer = new(
         @"^(?:\[(?<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})[^\]]*\])?[^\n]*?(?:Connecting to RTC server |\[CONNECT\] )wss://(?<host>[a-zA-Z0-9.-]+\.discord\.media)(?::(?<port>\d{1,5}))?(?:/|\s|,|$)",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
+        RegexTimeout);
 
     private static readonly Regex StateArrow = new(
         @"(?:RTC connection state|RTC media connection state change|Connection state change):\s*[^\s=]+\s*=>\s*(?<state>[A-Z0-9_]+)",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
 
     private static readonly Regex UncleanDisconnect = new(
         @"(?:Disconnected from RTC server,\s*clean:\s*false,\s*code:\s*|\[RTCControlSocket[^\]]*\]\s*\[WS CLOSED\]\s*\(\s*clean:\s*false,\s*code:\s*|\[RTCControlSocket[^\]]*\]\s*\[DISCONNECT\]\s*\(\s*false,\s*)(?<code>\d{3,4})\b",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
+        RegexTimeout);
 
     private static readonly Regex CloseCode = new(
         @"\bclose(?:\s+code)?[:=\s]+(?<code>\d{3,4})\b",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
+        RegexTimeout);
 
     /// <summary>Нужна ли строка журнала Discord для разбора последних попыток голоса и RTC-сервера.</summary>
     public static bool IsRelevantVoiceLine(string line) =>

@@ -85,7 +85,9 @@ public static class SupportReport
         var speed = SpeedHistory.Load(At(root, SpeedHistory.DefaultPath));
 
         var singBoxJson = Read(singBoxConfigPath);
-        var hidden = BuildKnownSecrets(settings, book, bookKeys, singBoxJson, secrets);
+        var customDnsProviders = CustomDns.Load(At(root, CustomDns.DefaultPath));
+        var hidden = BuildKnownSecrets(settings, book, bookKeys, singBoxJson, customDnsProviders, secrets);
+        var redactor = PrepareRedactor(hidden);
         var summaryPrefix = Summary(version, settings, state, tgState, book.Count, blockcheck, speed, when)
             + SingBoxSummary(singBoxConfigPath, settingsPath, singBoxJson)
             + WinwsOptimizerSummary(At(root, NetZapret.Zapret.WinwsOptimizer.DefaultReportPath));
@@ -383,7 +385,7 @@ public static class SupportReport
                 var entry = zip.CreateEntry(name, CompressionLevel.Optimal);
 
                 using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false));
-                writer.Write(Redact(text, hidden));
+                writer.Write(redactor.Apply(text));
                 writtenNames.Add(name);
             }
         }
@@ -968,7 +970,12 @@ public static class SupportReport
                         var sAddr = s.TryGetProperty("server", out var sa) && sa.ValueKind == JsonValueKind.String ? sa.GetString() : null;
                         var sDetour = s.TryGetProperty("detour", out var sd) && sd.ValueKind == JsonValueKind.String ? sd.GetString() : null;
                         if (!string.IsNullOrWhiteSpace(sAddr))
-                            dnsDetails.Add($"{sTag}={sAddr}{(string.IsNullOrWhiteSpace(sDetour) ? string.Empty : $"({sDetour})")}");
+                        {
+                            var safeAddr = sAddr.Contains("://", StringComparison.Ordinal)
+                                ? NetworkSnapshot.SanitizeDohTemplate(sAddr)
+                                : sAddr;
+                            dnsDetails.Add($"{sTag}={safeAddr}{(string.IsNullOrWhiteSpace(sDetour) ? string.Empty : $"({sDetour})")}");
+                        }
                     }
                 }
 
@@ -1712,10 +1719,15 @@ public static class SupportReport
         var result = joined.ToString().TrimEnd() + Environment.NewLine;
         if (result.Length > maxChars)
         {
-            // Обрезаем по границе строки, чтобы не разрезать путь %USERPROFILE% пополам.
-            int cut = result.Length - maxChars;
-            int nl = result.IndexOf('\n', cut);
-            result = nl >= 0 && nl + 1 < result.Length ? result[(nl + 1)..] : result[cut..];
+            // Вычищаем секреты и %USERPROFILE% ДО обрезки, чтобы длинная строка без '\n'
+            // не разрезала имя пользователя или ключ пополам.
+            result = Redact(result, []);
+            if (result.Length > maxChars)
+            {
+                int cut = result.Length - maxChars;
+                int nl = result.IndexOf('\n', cut);
+                result = nl >= 0 && nl + 1 < result.Length ? result[(nl + 1)..] : result[cut..];
+            }
         }
 
         return result;
@@ -1765,42 +1777,67 @@ public static class SupportReport
         ch == '\uFFFD'
         || (char.IsControl(ch) && ch is not ('\r' or '\n' or '\t'));
 
-    private static readonly Regex Ansi = new(@"\x1B\[[0-9;]*[A-Za-z]", RegexOptions.Compiled);
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(500);
 
-    /// <summary>Прочие ссылки: имя узла оставляем — по нему и разбирают, — путь и запрос нет.</summary>
+    private static readonly Regex Ansi = new(
+        @"\x1B\[[0-9;]*[A-Za-z]",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    /// <summary>Прочие ссылки (в том числе с JSON-экранированными слэшами <c>\/</c>): имя узла оставляем, путь и запрос нет.</summary>
     private static readonly Regex WebLink = new(
-        @"\b(https?://[^/\s""'<>]+)[/?][^\s""'<>]*",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        @"\b(https?(?::\/\/|:\\/\\/)[^/\\\s""'<>]+)(?:\\\/|[/?])[^\s""'<>]*",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
 
     /// <summary>
     /// Адрес выхода из «Обстановки замера» проверки блокировок: мимо туннеля это
     /// домашний адрес человека. Страна и путь остаются — по ним и разбирают.
     /// </summary>
-    /// <remarks>
-    /// Найдено в отчёте владельца 06.10: проверка блокировок едет в архив
-    /// с 26.09, и всё это время с ней ехал адрес, который NetworkSnapshot
-    /// нарочно не пишет.
-    /// </remarks>
     private static readonly Regex ExitAddress = new(
         @"(Выход: )(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){2,7})",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    /// <summary>Общие публичные площадки, чьи имена нельзя заменять как приватную панель подписки.</summary>
+    private static readonly HashSet<string> PublicSharedHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "localhost", "github.com", "raw.githubusercontent.com", "gist.githubusercontent.com",
+        "objects.githubusercontent.com", "release-assets.githubusercontent.com", "api.github.com",
+        "gitlab.com", "bitbucket.org", "cdn.jsdelivr.net", "fastly.jsdelivr.net", "unpkg.com",
+        "pastebin.com", "paste.ee", "rentry.co", "t.me", "telegram.org",
+        "dropbox.com", "dl.dropboxusercontent.com", "drive.google.com", "docs.google.com",
+        "disk.yandex.ru", "cloud.mail.ru", "cloudflare.com", "google.com", "yandex.ru",
+        "discord.com", "discordapp.com", "example.com", "example.org", "example.net",
+    };
 
     /// <summary>
-    /// Вычищает из текста то, чего в отчёте быть не должно.
+    /// Общие родительские зоны (хостинги, DDNS, RFC 2606): их поддомен (например <c>my-panel.workers.dev</c>
+    /// или <c>sub2.example.org</c>) прячется целиком, но сама родительская зона (<c>workers.dev</c>,
+    /// <c>example.org</c>) не скрывается, чтобы не ломать чужие домены и правила.
     /// </summary>
-    /// <remarks>
-    /// Порядок важен. Ссылки подписок — первыми и дословно: правило для
-    /// прочих ссылок оставило бы от них имя панели, а это лишнее. Путь профиля
-    /// Windows заменяется, потому что в нём имя учётной записи человека.
-    /// </remarks>
+    private static readonly HashSet<string> SharedParentDomains = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "example.com", "example.org", "example.net", "example.test",
+        "github.com", "github.io", "githubusercontent.com", "gitlab.com", "gitlab.io",
+        "jsdelivr.net", "workers.dev", "pages.dev", "r2.dev", "cloudflare.com",
+        "vercel.app", "netlify.app", "herokuapp.com", "amazonaws.com", "cloudfront.net",
+        "azurewebsites.net", "azureedge.net", "fastly.net", "akamaized.net", "b-cdn.net",
+        "duckdns.org", "ddns.net", "no-ip.org", "hopto.org", "zapto.org", "ydns.eu",
+        "google.com", "googleapis.com", "yandex.ru", "yandex.net", "mail.ru", "vk.com",
+        "telegram.org", "discord.com", "discordapp.com", "dropbox.com",
+        "local", "lan", "home.arpa", "localdomain", "internal",
+    };
+
     /// <summary>Собирает известные секреты установки (ссылки подписок, ключи, Clash/health-in пароли, личные пути DoH и секрет прокси Telegram) для вычистки.</summary>
     public static IReadOnlyList<string> CollectKnownSecrets(string? root = null, IEnumerable<string?>? extra = null)
     {
         var settings = AppSettings.Load(At(root, AppSettings.DefaultPath));
         var (book, bookKeys) = BookSecrets(At(root, Path.Combine("config", "subscriptions.json")));
         var singBoxJson = Read(At(root, EngineKeys.DefaultConfigPath));
+        var customDns = CustomDns.Load(At(root, CustomDns.DefaultPath));
 
-        return BuildKnownSecrets(settings, book, bookKeys, singBoxJson, extra);
+        return BuildKnownSecrets(settings, book, bookKeys, singBoxJson, customDns, extra);
     }
 
     private static List<string> BuildKnownSecrets(
@@ -1808,19 +1845,47 @@ public static class SupportReport
         IEnumerable<string> bookUrls,
         IEnumerable<string> bookKeys,
         string? singBoxJson,
+        IReadOnlyList<DnsProvider>? customDns,
         IEnumerable<string?>? extra)
     {
         var raw = new List<string>();
-        void Add(string? value)
+        void Add(string? value, bool includeExotic = false)
         {
             if (string.IsNullOrWhiteSpace(value))
                 return;
             var trimmed = value.Trim();
             raw.Add(trimmed);
-            // В JSON-логах и экранированных полях URL/секреты могут идти через \uXXXX (+, &, =).
+
+            // В JSON-логах и экранированных полях URL/секреты могут идти через \uXXXX (+, &, =) и \/.
             var jsonEncoded = JsonEncodedText.Encode(trimmed).ToString();
             if (!string.Equals(jsonEncoded, trimmed, StringComparison.Ordinal))
                 raw.Add(jsonEncoded);
+
+            if (trimmed.Contains('/'))
+            {
+                var escapedSlashes = trimmed.Replace("/", "\\/");
+                raw.Add(escapedSlashes);
+                var jsonEscapedSlashes = jsonEncoded.Replace("/", "\\/");
+                if (!string.Equals(jsonEscapedSlashes, escapedSlashes, StringComparison.Ordinal))
+                    raw.Add(jsonEscapedSlashes);
+            }
+
+            if (includeExotic)
+            {
+                var pct = Uri.EscapeDataString(trimmed);
+                if (!string.Equals(pct, trimmed, StringComparison.OrdinalIgnoreCase))
+                    raw.Add(pct);
+
+                if (trimmed.Length >= 12)
+                {
+                    var b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(trimmed));
+                    var b64Unpadded = b64.TrimEnd('=');
+                    raw.Add(b64Unpadded);
+                    var b64Url = b64Unpadded.Replace('+', '-').Replace('/', '_');
+                    if (!string.Equals(b64Url, b64Unpadded, StringComparison.Ordinal))
+                        raw.Add(b64Url);
+                }
+            }
         }
 
         void AddUrl(string? url)
@@ -1828,13 +1893,13 @@ public static class SupportReport
             if (string.IsNullOrWhiteSpace(url))
                 return;
             var trimmed = url.Trim();
-            Add(trimmed);
+            Add(trimmed, includeExotic: true);
             // Обёртки вроде happ://add/https://... — прячем и развёрнутую ссылку подписки.
             if (Uri.TryCreate(trimmed, UriKind.Absolute, out var parsedUri))
             {
                 var unwrapped = Subscriptions.SubscriptionClient.Unwrap(parsedUri).OriginalString;
                 if (!string.Equals(unwrapped, trimmed, StringComparison.Ordinal))
-                    Add(unwrapped);
+                    Add(unwrapped, includeExotic: true);
             }
         }
 
@@ -1845,12 +1910,12 @@ public static class SupportReport
         }
 
         AddUrl(settings.SubscriptionUrl);
-        Add(settings.TelegramProxySecret);
+        Add(settings.TelegramProxySecret, includeExotic: true);
 
         foreach (var url in bookUrls)
             AddUrl(url);
         foreach (var key in bookKeys)
-            Add(key);
+            Add(key, includeExotic: true);
 
         foreach (var profile in settings.DnsProfiles)
         {
@@ -1863,22 +1928,96 @@ public static class SupportReport
             }
         }
 
+        if (customDns is not null)
+        {
+            foreach (var provider in customDns)
+            {
+                var path = provider.DohPath?.Trim();
+                if (!string.IsNullOrEmpty(path)
+                    && path.Length >= 6
+                    && !string.Equals(path, "/dns-query", StringComparison.OrdinalIgnoreCase))
+                {
+                    Add(path);
+                }
+            }
+        }
+
         if (!string.IsNullOrEmpty(singBoxJson) && EngineKeys.Parse(singBoxJson) is { } engineKeys)
         {
-            Add(engineKeys.ClashSecret);
-            Add(engineKeys.Password);
+            Add(engineKeys.ClashSecret, includeExotic: true);
+            Add(engineKeys.Password, includeExotic: true);
         }
 
         return raw.Distinct(StringComparer.Ordinal).ToList();
     }
 
-    private static string PercentEncodeProfile(string profile, char separator)
+    private sealed class ProfileVariants
+    {
+        public required string RawProfile { get; init; }
+        public required string Forward { get; init; }
+        public required string DoubleBack { get; init; }
+        public required string QuadBack { get; init; }
+        public required string? JsonBack { get; init; }
+        public required string? JsonForward { get; init; }
+        public required string? PctForward { get; init; }
+        public required string? PctForwardEncodedColon { get; init; }
+        public required string? PctBack { get; init; }
+        public required string? Cygwin { get; init; }
+
+        public static ProfileVariants Build(string profile)
+        {
+            var forward = profile.Replace('\\', '/');
+            var doubleBack = profile.Replace("\\", "\\\\");
+            var quadBack = profile.Replace("\\", "\\\\\\\\");
+            var jsonBack = JsonEncodedText.Encode(profile).ToString();
+            var jsonForward = JsonEncodedText.Encode(forward).ToString();
+            var pctForward = PercentEncodeProfile(profile, '/', encodeDriveColon: false);
+            var pctForwardColon = PercentEncodeProfile(profile, '/', encodeDriveColon: true);
+            var pctBack = PercentEncodeProfile(profile, '\\', encodeDriveColon: false);
+
+            string? cygwin = profile.Length >= 3 && profile[1] == ':'
+                ? "/cygdrive/" + char.ToLowerInvariant(profile[0]) + profile[2..].Replace('\\', '/')
+                : null;
+
+            return new ProfileVariants
+            {
+                RawProfile = profile,
+                Forward = forward,
+                DoubleBack = doubleBack,
+                QuadBack = quadBack,
+                JsonBack = !string.Equals(jsonBack, doubleBack, StringComparison.OrdinalIgnoreCase) && !string.Equals(jsonBack, profile, StringComparison.OrdinalIgnoreCase) ? jsonBack : null,
+                JsonForward = !string.Equals(jsonForward, forward, StringComparison.OrdinalIgnoreCase) ? jsonForward : null,
+                PctForward = !string.Equals(pctForward, forward, StringComparison.OrdinalIgnoreCase) ? pctForward : null,
+                PctForwardEncodedColon = !string.Equals(pctForwardColon, pctForward, StringComparison.OrdinalIgnoreCase) && !string.Equals(pctForwardColon, forward, StringComparison.OrdinalIgnoreCase) ? pctForwardColon : null,
+                PctBack = !string.Equals(pctBack, profile, StringComparison.OrdinalIgnoreCase) ? pctBack : null,
+                Cygwin = cygwin,
+            };
+        }
+    }
+
+    private static volatile ProfileVariants? _cachedProfileVariants;
+
+    private static ProfileVariants? GetProfileVariants()
+    {
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrEmpty(profile))
+            return null;
+
+        var cached = _cachedProfileVariants;
+        if (cached is not null && string.Equals(cached.RawProfile, profile, StringComparison.Ordinal))
+            return cached;
+
+        var built = ProfileVariants.Build(profile);
+        _cachedProfileVariants = built;
+        return built;
+    }
+
+    private static string PercentEncodeProfile(string profile, char separator, bool encodeDriveColon)
     {
         var parts = profile.Replace('\\', '/').Split('/');
         for (int i = 0; i < parts.Length; i++)
         {
-            // Букву диска (C:) не кодируем: в file:///C:/Users/... двоеточие остаётся как есть.
-            if (i == 0 && parts[i].Length == 2 && parts[i][1] == ':')
+            if (!encodeDriveColon && i == 0 && parts[i].Length == 2 && parts[i][1] == ':')
                 continue;
             if (parts[i].Length > 0)
                 parts[i] = Uri.EscapeDataString(parts[i]);
@@ -1887,56 +2026,268 @@ public static class SupportReport
         return string.Join(separator, parts);
     }
 
-    public static string Redact(string text, IReadOnlyList<string> secrets)
+    /// <summary>
+    /// Извлекает голые домены панелей подписок из списка секретов (для защиты <c>watch.log</c>
+    /// и <c>watch-summary.txt</c>, где домен панели пишется без <c>https://</c> и пути).
+    /// </summary>
+    private static string[] ExtractPanelHosts(IReadOnlyList<string> secrets)
     {
-        var result = Ansi.Replace(text, string.Empty);
+        if (secrets.Count == 0)
+            return [];
 
-        foreach (var secret in secrets.OrderByDescending(s => s.Length))
-            result = result.Replace(secret, "<ссылка подписки скрыта>", StringComparison.OrdinalIgnoreCase);
+        var hosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        // Ключи, ссылки прокси, секрет TG Proxy, UUID — те же правила, что при записи
-        // журнала (LogSecrets): старые журналы и чужие файлы чистятся и здесь.
-        result = LogSecrets.Scrub(result);
-        result = WebLink.Replace(result, "$1/…");
-        result = ExitAddress.Replace(result, "$1<адрес скрыт>");
-
-        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-
-        if (!string.IsNullOrEmpty(profile))
+        void TryAddHost(string? candidate)
         {
-            // System.Text.Json с кодировщиком по умолчанию экранирует кириллицу в \uXXXX
-            // (старые desync-own.json и др. JSON-файлы в отчёте): чистим и такую запись.
-            result = result.Replace(JsonEncodedText.Encode(profile).ToString(), "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
-            result = result.Replace(JsonEncodedText.Encode(profile.Replace('\\', '/')).ToString(), "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(candidate))
+                return;
 
-            // В URI/file://-строках пробелы и кириллица в имени пользователя Windows кодируются через %XX.
-            var pctForward = PercentEncodeProfile(profile, '/');
-            var pctBack = PercentEncodeProfile(profile, '\\');
-            if (!string.Equals(pctForward, profile.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase))
-                result = result.Replace(pctForward, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
-            if (!string.Equals(pctBack, profile, StringComparison.OrdinalIgnoreCase))
-                result = result.Replace(pctBack, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+            var clean = candidate.Trim().TrimEnd('.').ToLowerInvariant();
+            if (clean.Length < 4 || !clean.Contains('.'))
+                return;
 
-            // В JSON-файлах (desync-own.json и др.) обратные слэши удвоены: C:\\Users\\имя
-            // (отчёт NZ-14CDF2, 12.12). Заменяем до одинарных слэшей.
-            result = result.Replace(profile.Replace("\\", "\\\\"), "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
-            result = result.Replace(profile, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+            if (PublicSharedHosts.Contains(clean))
+                return;
 
-            // Движок под Cygwin пишет тот же путь по-своему:
-            // /cygdrive/c/Users/имя — и имя в нём то же.
-            if (profile.Length >= 3 && profile[1] == ':')
+            // Не трогаем локальные/частные/публичные DNS-адреса.
+            if (System.Net.IPAddress.TryParse(clean, out var ip))
             {
-                var cygwin = "/cygdrive/" + char.ToLowerInvariant(profile[0]) + profile[2..].Replace('\\', '/');
-                result = result.Replace(cygwin, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+                if (Core.Rules.LocalNetworks.IsLocal(ip) || TunnelHealth.IsFakeIp(ip)
+                    || clean is "1.1.1.1" or "1.0.0.1" or "8.8.8.8" or "8.8.4.4" or "9.9.9.9" or "77.88.8.8")
+                {
+                    return;
+                }
             }
 
-            // А родная сборка winws2 (с 07.10) — прямыми слэшами, C:/Users/имя:
-            // так пути ей и передаются (WinwsCommandLine.Forward).
-            result = result.Replace(profile.Replace('\\', '/'), "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+            hosts.Add(clean);
         }
 
-        return result;
+        for (int i = 0; i < secrets.Count; i++)
+        {
+            var s = secrets[i];
+            if (string.IsNullOrWhiteSpace(s) || !s.Contains("://", StringComparison.Ordinal))
+                continue;
+
+            if (!Uri.TryCreate(s.Trim(), UriKind.Absolute, out var uri))
+                continue;
+
+            var unwrapped = Subscriptions.SubscriptionClient.Unwrap(uri);
+            if (unwrapped.Scheme is not ("http" or "https"))
+                continue;
+
+            var idnHost = unwrapped.IdnHost;
+            var rawHost = unwrapped.Host;
+            TryAddHost(idnHost);
+            if (!string.Equals(rawHost, idnHost, StringComparison.OrdinalIgnoreCase))
+                TryAddHost(rawHost);
+
+            // watch-summary.txt сводит поддомены к сайту (WatchEntry.SiteOf): для приватных
+            // панелей (не общих площадок вроде workers.dev / example.org) прячем и родительскую зону.
+            var site = Core.Connections.WatchEntry.SiteOf(idnHost.Trim().TrimEnd('.').ToLowerInvariant());
+            if (!string.IsNullOrEmpty(site)
+                && !string.Equals(site, idnHost, StringComparison.OrdinalIgnoreCase)
+                && !SharedParentDomains.Contains(site))
+            {
+                TryAddHost(site);
+            }
+        }
+
+        if (hosts.Count == 0)
+            return [];
+
+        var list = hosts.ToArray();
+        Array.Sort(list, static (a, b) => b.Length.CompareTo(a.Length));
+        return list;
     }
+
+    private sealed class PreparedRedactor
+    {
+        private readonly string[] _sortedSecrets;
+        private readonly string[] _sortedSecretsUpper;
+        private readonly string[] _panelHosts;
+        private readonly string[] _panelHostsUpper;
+
+        public PreparedRedactor(IReadOnlyList<string> secrets)
+        {
+            if (secrets.Count == 0)
+            {
+                _sortedSecrets = [];
+                _sortedSecretsUpper = [];
+                _panelHosts = [];
+                _panelHostsUpper = [];
+                return;
+            }
+
+            var list = new List<string>(secrets.Count);
+            for (int i = 0; i < secrets.Count; i++)
+            {
+                if (!string.IsNullOrEmpty(secrets[i]))
+                    list.Add(secrets[i]);
+            }
+
+            list.Sort(static (a, b) => b.Length.CompareTo(a.Length));
+            _sortedSecrets = list.ToArray();
+            _sortedSecretsUpper = Array.ConvertAll(_sortedSecrets, static s => s.ToUpperInvariant());
+            _panelHosts = ExtractPanelHosts(_sortedSecrets);
+            _panelHostsUpper = Array.ConvertAll(_panelHosts, static s => s.ToUpperInvariant());
+        }
+
+        public string Apply(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+                return text;
+
+            var result = text.Contains('\x1B')
+                ? ReplaceSafe(Ansi, text, string.Empty)
+                : text;
+
+            // OrdinalIgnoreCase — это посимвольное сравнение по ToUpperInvariant: одна верхняя копия
+            // текста и векторный Ordinal-поиск отсекают отсутствующие секреты без медленного
+            // регистронезависимого Replace по всему файлу на каждый секрет.
+            string? upper = null;
+
+            for (int i = 0; i < _sortedSecrets.Length; i++)
+            {
+                upper ??= result.ToUpperInvariant();
+                if (!upper.Contains(_sortedSecretsUpper[i], StringComparison.Ordinal))
+                    continue;
+
+                result = result.Replace(_sortedSecrets[i], "<ссылка подписки скрыта>", StringComparison.OrdinalIgnoreCase);
+                upper = null;
+            }
+
+            // Голые домены панелей подписок (например в watch.log / watch-summary.txt):
+            // заменяем по границам имени хоста после полной замены URL подписки.
+            for (int i = 0; i < _panelHosts.Length; i++)
+            {
+                upper ??= result.ToUpperInvariant();
+                if (!upper.Contains(_panelHostsUpper[i], StringComparison.Ordinal))
+                    continue;
+
+                var replaced = ReplaceHostToken(result, _panelHosts[i], "<панель подписки скрыта>");
+                if (!ReferenceEquals(replaced, result))
+                {
+                    result = replaced;
+                    upper = null;
+                }
+            }
+
+            // Ключи, ссылки прокси, секрет TG Proxy, UUID — те же правила, что при записи
+            // журнала (LogSecrets): старые журналы и чужие файлы чистятся и здесь.
+            result = LogSecrets.Scrub(result);
+
+            if (result.Contains("://", StringComparison.Ordinal) || result.Contains(@":\/", StringComparison.Ordinal))
+                result = ReplaceSafe(WebLink, result, "$1/…");
+
+            if (result.Contains("Выход: ", StringComparison.Ordinal))
+                result = ReplaceSafe(ExitAddress, result, "$1<адрес скрыт>");
+
+            var pv = GetProfileVariants();
+            if (pv is not null)
+            {
+                if (result.Contains("\\u", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (pv.JsonBack is not null)
+                        result = result.Replace(pv.JsonBack, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+                    if (pv.JsonForward is not null)
+                        result = result.Replace(pv.JsonForward, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+                }
+
+                if (result.Contains('%'))
+                {
+                    if (pv.PctForwardEncodedColon is not null)
+                        result = result.Replace(pv.PctForwardEncodedColon, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+                    if (pv.PctForward is not null)
+                        result = result.Replace(pv.PctForward, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+                    if (pv.PctBack is not null)
+                        result = result.Replace(pv.PctBack, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+                }
+
+                if (result.Contains("\\\\", StringComparison.Ordinal))
+                {
+                    // Двойное экранирование в JSON (C:\\\\Users\\\\имя) и одинарное JSON (C:\\Users\\имя) до обычных слэшей.
+                    result = result.Replace(pv.QuadBack, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+                    result = result.Replace(pv.DoubleBack, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+                }
+
+                if (result.Contains('\\'))
+                    result = result.Replace(pv.RawProfile, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+
+                if (pv.Cygwin is not null && result.Contains("/cygdrive/", StringComparison.OrdinalIgnoreCase))
+                    result = result.Replace(pv.Cygwin, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+
+                if (result.Contains('/'))
+                    result = result.Replace(pv.Forward, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+            }
+
+            return result;
+        }
+    }
+
+    private static PreparedRedactor PrepareRedactor(IReadOnlyList<string> secrets) => new(secrets);
+
+    private static string ReplaceSafe(Regex regex, string input, string replacement)
+    {
+        try
+        {
+            return regex.Replace(input, replacement);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return input;
+        }
+    }
+
+    private static string ReplaceHostToken(string text, string host, string replacement)
+    {
+        int found = text.IndexOf(host, StringComparison.OrdinalIgnoreCase);
+        if (found < 0)
+            return text;
+
+        StringBuilder? sb = null;
+        int copyFrom = 0;
+        int searchFrom = found;
+
+        while (searchFrom < text.Length)
+        {
+            int idx = searchFrom == found ? found : text.IndexOf(host, searchFrom, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0)
+                break;
+
+            int end = idx + host.Length;
+            bool leftOk = idx == 0 || !IsHostLabelChar(text[idx - 1]);
+            bool rightOk = end == text.Length
+                || (!IsHostLabelChar(text[end])
+                    && !(text[end] == '.' && end + 1 < text.Length && IsHostLabelChar(text[end + 1])));
+
+            if (leftOk && rightOk)
+            {
+                sb ??= new StringBuilder(text.Length);
+                sb.Append(text, copyFrom, idx - copyFrom);
+                sb.Append(replacement);
+                copyFrom = end;
+                searchFrom = end;
+            }
+            else
+            {
+                searchFrom = idx + 1;
+            }
+
+            found = -1;
+        }
+
+        if (sb is null)
+            return text;
+
+        sb.Append(text, copyFrom, text.Length - copyFrom);
+        return sb.ToString();
+    }
+
+    private static bool IsHostLabelChar(char c) =>
+        char.IsLetterOrDigit(c) || c is '-' or '_';
+
+    public static string Redact(string text, IReadOnlyList<string> secrets) =>
+        PrepareRedactor(secrets).Apply(text);
 
     private static AppSettings SanitizeSettingsForReport(AppSettings settings)
     {

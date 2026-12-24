@@ -68,7 +68,7 @@ public static class ProxyUriParser
         }
         catch (Exception ex)
         {
-            error = ex.Message;
+            error = PanelError.SanitizeFallback(ex.Message);
             server = null;
         }
 

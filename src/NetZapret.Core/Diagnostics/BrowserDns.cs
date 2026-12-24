@@ -117,19 +117,39 @@ public static class BrowserDns
     }
 
     /// <summary>Адрес DoH Firefox, если TRR включён (режим 2 — первым, 3 — только он).</summary>
+    private static readonly Regex FirefoxTrrMode = new(
+        @"user_pref\(""network\.trr\.mode"",\s*(\d+)\)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(500));
+
+    private static readonly Regex FirefoxTrrUri = new(
+        @"user_pref\(""network\.trr\.uri"",\s*""([^""]*)""\)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(500));
+
     internal static string? FirefoxTrr(string? prefs)
     {
-        if (string.IsNullOrEmpty(prefs))
+        if (string.IsNullOrEmpty(prefs) || !prefs.Contains("network.trr.mode", StringComparison.Ordinal))
             return null;
 
-        var mode = Regex.Match(prefs, @"user_pref\(""network\.trr\.mode"",\s*(\d+)\)");
+        try
+        {
+            var mode = FirefoxTrrMode.Match(prefs);
 
-        if (!mode.Success || mode.Groups[1].Value is not ("2" or "3"))
+            if (!mode.Success || mode.Groups[1].Value is not ("2" or "3"))
+                return null;
+
+            if (!prefs.Contains("network.trr.uri", StringComparison.Ordinal))
+                return "";
+
+            var uri = FirefoxTrrUri.Match(prefs);
+
+            return uri.Success ? uri.Groups[1].Value : "";
+        }
+        catch (RegexMatchTimeoutException)
+        {
             return null;
-
-        var uri = Regex.Match(prefs, @"user_pref\(""network\.trr\.uri"",\s*""([^""]*)""\)");
-
-        return uri.Success ? uri.Groups[1].Value : "";
+        }
     }
 
     private static (string Mode, string? Template)? FromPolicy(string key)

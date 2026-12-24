@@ -28,7 +28,8 @@ public static class BrokenOutbound
 {
     private static readonly Regex Initialize = new(
         @"initialize (outbound|endpoint)\[(\d+)\]",
-        RegexOptions.CultureInvariant);
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(500));
 
     /// <summary>Типы, которые сервером не являются: их отказ — поломка конфига, а не ключа.</summary>
     private static readonly HashSet<string> NotServers = new(StringComparer.OrdinalIgnoreCase)

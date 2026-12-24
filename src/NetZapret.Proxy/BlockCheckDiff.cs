@@ -86,7 +86,8 @@ public static class BlockCheckDiff
 {
     private static readonly Regex TableRow = new(
         @"^(?<host>[a-zA-Z0-9._-]+)(?:\s+\[[^\]]+\])?\s+(?<tcp>\S+)\s+(?<tls>\S+)\s+(?<http>\S+)\s+(?<data>\S+)\s+(?<verdict>.+)$",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(500));
 
     /// <summary>Разбирает текст файла <c>blockcheck-*.txt</c>.</summary>
     public static ParsedBlockCheckReport Parse(string text)

@@ -659,25 +659,65 @@ public sealed class ProxyProbe
 /// </summary>
 internal static class ProxyLogScrubber
 {
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(500);
+
+    private const string ProxySchemeList =
+        @"vless|vmess|trojan|ss|ssr|shadowsocks|hysteria2?|hy2|tuic|juicity|wireguard|wg|vpn|socks(?:4a?|5h?)?|anytls|naive\+https|naive\+quic|molt|happ|clash|mihomo|sn|snell|shadowtls";
+
     private static readonly System.Text.RegularExpressions.Regex ProxyLink = new(
-        @"\b(?:vless|vmess|trojan|ss|ssr|shadowsocks|hysteria2?|hy2|tuic|juicity|wireguard|wg|vpn|socks(?:4a?|5h?)?|anytls|naive\+https|naive\+quic|molt|happ|clash|mihomo|sn|snell|shadowtls)://[^\s)\]""'<>]+",
-        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        @"\b(?:" + ProxySchemeList + @")://[^\s)\]""'<>]+",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly System.Text.RegularExpressions.Regex EscapedProxyLink = new(
+        @"\b(?:" + ProxySchemeList + @")(?::\\/\\/|:\\u002[fF]\\u002[fF]|%3[aA]%2[fF]%2[fF])[^\s)\]""'<>]+",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly System.Text.RegularExpressions.Regex Base64ProxyLink = new(
+        @"(?<![A-Za-z0-9+/_=-])(?:dmxlc3M6Ly8|dm1lc3M6Ly8|dHJvamFuOi8v|c3M6Ly8|aHlzdGVyaWEyOi8v|aHlzdGVyaWE6Ly8|aHkyOi8v|dHVpYzovLw|d2c6Ly8|d2lyZWd1YXJkOi8v|YW55dGxzOi8v|c2hhZG93c29ja3M6Ly8)[A-Za-z0-9+/_=-]{6,}",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        RegexTimeout);
 
     private static readonly System.Text.RegularExpressions.Regex HttpCredentials = new(
         @"\b(https?://)[^\s/""'<>]+@",
-        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly System.Text.RegularExpressions.Regex EscapedSlashHttpCredentials = new(
+        @"\b(https?(?::\\/\\/|:\\u002[fF]\\u002[fF]))[^\s/\\""'<>]+@",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly System.Text.RegularExpressions.Regex PercentHttpCredentials = new(
+        @"\b(https?%3[aA]%2[fF]%2[fF])(?:[^%\s""'<>]|%(?!2[fF]))+(?:%40|@)",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly System.Text.RegularExpressions.Regex TelegramSecret = new(
+        @"((?:Secret:\s+|secret=)(?:dd|ee)?)[0-9a-fA-F]{32,}",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        RegexTimeout);
 
     private static readonly System.Text.RegularExpressions.Regex KeyField = new(
-        @"((?:\\?[""'])?(?:password|passwd|passphrase|private[_-]?key|public[_-]?key|pre[_-]?shared[_-]?key|header[_-]?protection[_-]?key|secret[_-]?key|access[_-]?key|master[_-]?key|psk|short[_-]?id|shortId|uuid|token|api[_-]?key|auth[_-]?key|secret|auth[_-]?str|obfs[_-]?password|(?:proxy[_-])?authorization)(?:\\?[""'])?\s*[:=]\s*)(?!(?:Bearer|Basic)\b)(\\""[^""]*\\""|""[^""]*""|'[^']*'|[^\s,}\]]+)",
-        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        @"((?:\\?[""'])?(?:password|passwd|passphrase|private[_-]?key|public[_-]?key|pre[_-]?shared[_-]?key|header[_-]?protection[_-]?key|secret[_-]?key|access[_-]?key|master[_-]?key|psk|pbk|short[_-]?id|shortId|uuid|token|gate[_-]?token|(?:server|client)[_-]?priv(?:ate)?(?:[_-]?key)?|reality[_-]?priv(?:ate)?(?:[_-]?key)?|x[_-]?api[_-]?key|api[_-]?key|auth[_-]?key|secret|auth[_-]?str|obfs[_-]?password|(?:proxy[_-])?authorization)(?:\\?[""'])?\s*[:=]\s*)(?!(?:Bearer|Basic)\b)(\\""[^""]*\\""|""[^""]*""|'[^']*'|[^\s,}\]]+)",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        RegexTimeout);
 
     private static readonly System.Text.RegularExpressions.Regex BearerOrBasic = new(
         @"\b((?:Bearer|Basic)\s+)[A-Za-z0-9+/=._-]{4,}",
-        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly System.Text.RegularExpressions.Regex CliSecretFlag = new(
+        @"(--(?:password|passwd|passphrase|token|secret|api-key|auth-key|private-key)(?:\s+|=))(""[^""]*""|'[^']*'|[^\s""']+)",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        RegexTimeout);
 
     private static readonly System.Text.RegularExpressions.Regex Uuid = new(
         @"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b",
-        System.Text.RegularExpressions.RegexOptions.Compiled);
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        RegexTimeout);
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
@@ -689,15 +729,55 @@ internal static class ProxyLogScrubber
         var result = text;
         if (result.Contains("://", StringComparison.Ordinal))
         {
-            result = ProxyLink.Replace(result, "<ссылка прокси скрыта>");
+            result = ReplaceSafe(ProxyLink, result, "<ссылка прокси скрыта>");
             if (result.Contains('@'))
-                result = HttpCredentials.Replace(result, "$1<учётка скрыта>@");
+                result = ReplaceSafe(HttpCredentials, result, "$1<учётка скрыта>@");
         }
 
-        result = BearerOrBasic.Replace(result, "$1<скрыто>");
-        result = KeyField.Replace(result, "$1\"<скрыто>\"");
-        result = Uuid.Replace(result, "<uuid>");
+        if (result.Contains(@":\/", StringComparison.Ordinal) || result.Contains(@":\u002", StringComparison.OrdinalIgnoreCase))
+        {
+            result = ReplaceSafe(EscapedProxyLink, result, "<ссылка прокси скрыта>");
+            if (result.Contains('@'))
+                result = ReplaceSafe(EscapedSlashHttpCredentials, result, "$1<учётка скрыта>@");
+        }
+
+        if (result.Contains("%3A%2F%2F", StringComparison.OrdinalIgnoreCase))
+        {
+            result = ReplaceSafe(EscapedProxyLink, result, "<ссылка прокси скрыта>");
+            if (result.Contains("%40", StringComparison.OrdinalIgnoreCase) || result.Contains('@'))
+                result = ReplaceSafe(PercentHttpCredentials, result, "$1<учётка скрыта>@");
+        }
+
+        if (result.Contains("6Ly8", StringComparison.Ordinal)
+            || result.Contains("Oi8v", StringComparison.Ordinal)
+            || result.Contains("ovLw", StringComparison.Ordinal))
+        {
+            result = ReplaceSafe(Base64ProxyLink, result, "<ссылка прокси скрыта>");
+        }
+
+        if (result.Contains("secret", StringComparison.OrdinalIgnoreCase))
+            result = ReplaceSafe(TelegramSecret, result, "$1<скрыт>");
+
+        result = ReplaceSafe(BearerOrBasic, result, "$1<скрыто>");
+        result = ReplaceSafe(KeyField, result, "$1\"<скрыто>\"");
+
+        if (result.Contains("--", StringComparison.Ordinal))
+            result = ReplaceSafe(CliSecretFlag, result, "$1<скрыто>");
+
+        result = ReplaceSafe(Uuid, result, "<uuid>");
         return result;
+    }
+
+    private static string ReplaceSafe(System.Text.RegularExpressions.Regex regex, string input, string replacement)
+    {
+        try
+        {
+            return regex.Replace(input, replacement);
+        }
+        catch (System.Text.RegularExpressions.RegexMatchTimeoutException)
+        {
+            return input;
+        }
     }
 
     public static void ScrubFileQuietly(string path)

@@ -200,7 +200,7 @@ public static class SubscriptionPool
             if (!File.Exists(path))
                 return null;
 
-            var fileAge = now - new DateTimeOffset(File.GetLastWriteTime(path));
+            var fileAge = now.ToUniversalTime() - new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero);
             if (fileAge < FreshFor || fileAge >= StartFromReserveFor)
                 return null;
         }
@@ -212,7 +212,7 @@ public static class SubscriptionPool
         if (LoadReserve(folder, source.Url) is not { } kept || kept.Info.Servers.Count == 0)
             return null;
 
-        var age = now - kept.At;
+        var age = now.ToUniversalTime() - kept.At.ToUniversalTime();
 
         // Свежий читается без сети и так, и спрашивать его потом незачем.
         if (age < FreshFor || age >= StartFromReserveFor)
@@ -227,10 +227,9 @@ public static class SubscriptionPool
     /// </summary>
     public static bool SameServers(IReadOnlyList<ProxyServer> before, IReadOnlyList<ProxyServer> after)
     {
-        static HashSet<string> Of(IReadOnlyList<ProxyServer> servers) =>
-            servers.Select(s => Identity(s) + "|" + s.Tag).ToHashSet(StringComparer.Ordinal);
-
-        return Of(before).SetEquals(Of(after));
+        var left = new HashSet<ProxyServer>(before, ServerIdentityAndTagComparer.Instance);
+        var right = new HashSet<ProxyServer>(after, ServerIdentityAndTagComparer.Instance);
+        return left.SetEquals(right);
     }
 
     /// <summary>Одна подписка: локальный файл, свежий запас без сети, иначе панель, при отказе — запас любой давности.</summary>
@@ -393,43 +392,65 @@ public static class SubscriptionPool
     /// копией считается всякая после первой.
     /// </remarks>
     public static IReadOnlyList<IReadOnlyList<string?>> Copies(
-        IReadOnlyList<(string Source, IReadOnlyList<ProxyServer> Servers)> parts) =>
-        parts
-            .Select(part =>
-            {
-                var first = new Dictionary<string, string>(StringComparer.Ordinal);
-
-                return (IReadOnlyList<string?>)part.Servers
-                    .Select(server =>
-                    {
-                        var name = Name(server);
-
-                        if (first.TryAdd(Identity(server), name))
-                            return null;
-
-                        var original = first[Identity(server)];
-                        return original.Equals(name, StringComparison.OrdinalIgnoreCase) ? null : original;
-                    })
-                    .ToList();
-            })
-            .ToList();
-
-    private static List<List<string>> Tags(IReadOnlyList<(string Source, IReadOnlyList<ProxyServer> Servers)> parts)
+        IReadOnlyList<(string Source, IReadOnlyList<ProxyServer> Servers)> parts)
     {
-        // Первое появление каждого узла: кто он и откуда.
-        var first = new Dictionary<string, (int Part, int Index)>(StringComparer.Ordinal);
+        var result = new List<IReadOnlyList<string?>>(parts.Count);
 
         for (int p = 0; p < parts.Count; p++)
         {
-            for (int i = 0; i < parts[p].Servers.Count; i++)
-                first.TryAdd(Identity(parts[p].Servers[i]), (p, i));
+            var servers = parts[p].Servers;
+            var first = new Dictionary<ProxyServer, string>(servers.Count, ServerIdentityComparer.Instance);
+            var list = new List<string?>(servers.Count);
+
+            for (int i = 0; i < servers.Count; i++)
+            {
+                var server = servers[i];
+                var name = Name(server);
+
+                if (first.TryGetValue(server, out var original))
+                {
+                    list.Add(original.Equals(name, StringComparison.OrdinalIgnoreCase) ? null : original);
+                }
+                else
+                {
+                    first.Add(server, name);
+                    list.Add(null);
+                }
+            }
+
+            result.Add(list);
+        }
+
+        return result;
+    }
+
+    private static List<List<string>> Tags(IReadOnlyList<(string Source, IReadOnlyList<ProxyServer> Servers)> parts)
+    {
+        int totalEstimate = 0;
+        for (int p = 0; p < parts.Count; p++)
+            totalEstimate += parts[p].Servers.Count;
+
+        // Первое появление каждого узла: кто он и откуда (порядок вставки сохраняется).
+        var first = new Dictionary<ProxyServer, (int Part, int Index)>(totalEstimate, ServerIdentityComparer.Instance);
+        var order = new List<(ProxyServer Key, int Part, int Index)>(totalEstimate);
+
+        for (int p = 0; p < parts.Count; p++)
+        {
+            var servers = parts[p].Servers;
+            for (int i = 0; i < servers.Count; i++)
+            {
+                var srv = servers[i];
+                if (first.TryAdd(srv, (p, i)))
+                    order.Add((srv, p, i));
+            }
         }
 
         // Сколько разных подписок называют своих (не двойников) одним именем.
         var sourcesByName = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var (key, (p, i)) in first)
+        for (int k = 0; k < order.Count; k++)
         {
+            var (_, p, i) = order[k];
             var name = Name(parts[p].Servers[i]);
 
             if (!sourcesByName.TryGetValue(name, out var set))
@@ -446,16 +467,13 @@ public static class SubscriptionPool
         }
 
         // Одинаковые имена разных узлов внутри одной подписки — суффиксом
-        // « #2», « #3», ровно как делает сборка конфига (AssignUniqueTags):
-        // иначе движок дописывал бы его сам, и окно не узнавало бы сервер
-        // по тегу — так карточка текущего сервера не нашла «proxy-3 #22»
-        // (Trust, 28.09). Пул раздаёт уникальные имена сам, и движку
-        // дописывать нечего.
+        // « #2», « #3», ровно как делает сборка конфига (AssignUniqueTags).
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "direct", "auto" };
-        var unique = new Dictionary<string, string>(StringComparer.Ordinal);
+        var unique = new Dictionary<ProxyServer, string>(order.Count, ServerIdentityComparer.Instance);
 
-        foreach (var (key, (p, i)) in first)
+        for (int k = 0; k < order.Count; k++)
         {
+            var (key, p, i) = order[k];
             var baseTag = Own(p, i);
             var tag = baseTag;
 
@@ -465,29 +483,152 @@ public static class SubscriptionPool
             unique[key] = tag;
         }
 
-        return parts
-            .Select(part => part.Servers
-                .Select(server => unique[Identity(server)])
-                .ToList())
-            .ToList();
+        var output = new List<List<string>>(parts.Count);
+        for (int p = 0; p < parts.Count; p++)
+        {
+            var servers = parts[p].Servers;
+            var tags = new List<string>(servers.Count);
+            for (int i = 0; i < servers.Count; i++)
+                tags.Add(unique[servers[i]]);
+            output.Add(tags);
+        }
+
+        return output;
     }
 
     /// <summary>Серверы пула без двойников — первое появление каждого узла.</summary>
     private static List<ProxyServer> Merge(IReadOnlyList<PoolPart> parts)
     {
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new HashSet<ProxyServer>(ServerIdentityComparer.Instance);
         var result = new List<ProxyServer>();
 
         foreach (var part in parts)
         {
             foreach (var server in part.Servers)
             {
-                if (seen.Add(Identity(server)))
+                if (seen.Add(server))
                     result.Add(server);
             }
         }
 
         return result;
+    }
+
+    /// <summary>Структурное сравнение узлов без выделения строк <see cref="Identity"/> на каждый сервер.</summary>
+    private sealed class ServerIdentityComparer : IEqualityComparer<ProxyServer>
+    {
+        public static readonly ServerIdentityComparer Instance = new();
+
+        public bool Equals(ProxyServer? x, ProxyServer? y)
+        {
+            if (ReferenceEquals(x, y))
+                return true;
+            if (x is null || y is null)
+                return false;
+
+            if (x.Protocol != y.Protocol
+                || x.Port != y.Port
+                || !x.Host.AsSpan().Trim().Equals(y.Host.AsSpan().Trim(), StringComparison.OrdinalIgnoreCase)
+                || !Eq(x.Credential, y.Credential)
+                || !Eq(x.Password, y.Password)
+                || !Eq(x.Method, y.Method)
+                || !Eq(x.SocksVersion, y.SocksVersion)
+                || !Eq(x.Transport, y.Transport)
+                || !Eq(x.Security, y.Security)
+                || !Eq(x.Sni, y.Sni)
+                || !Eq(x.Flow, y.Flow)
+                || !Eq(x.Encryption, y.Encryption)
+                || !Eq(x.RealityPublicKey, y.RealityPublicKey)
+                || !Eq(x.RealityShortId, y.RealityShortId)
+                || !Eq(x.Path, y.Path)
+                || !Eq(x.HostHeader, y.HostHeader)
+                || !Eq(x.ServiceName, y.ServiceName)
+                || !Eq(x.XhttpMode, y.XhttpMode)
+                || !Eq(x.XhttpOptions, y.XhttpOptions)
+                || !Eq(x.KcpOptions, y.KcpOptions)
+                || !Eq(x.ObfsType, y.ObfsType)
+                || !Eq(x.ObfsPassword, y.ObfsPassword)
+                || !Eq(x.HopPorts, y.HopPorts)
+                || !Eq(x.PeerPublicKey, y.PeerPublicKey)
+                || !Eq(x.PreSharedKey, y.PreSharedKey)
+                || !Eq(x.AmneziaOptions, y.AmneziaOptions)
+                || !Eq(x.CustomProtocolScheme, y.CustomProtocolScheme)
+                || !Eq(x.CustomKeyIdentity, y.CustomKeyIdentity))
+            {
+                return false;
+            }
+
+            return SameLocalAddresses(x.LocalAddresses, y.LocalAddresses);
+        }
+
+        public int GetHashCode(ProxyServer s)
+        {
+            var hc = new HashCode();
+            hc.Add(s.Protocol);
+            hc.Add(string.GetHashCode(s.Host.AsSpan().Trim(), StringComparison.OrdinalIgnoreCase));
+            hc.Add(s.Port);
+            AddStr(ref hc, s.Credential);
+            AddStr(ref hc, s.Password);
+            AddStr(ref hc, s.Method);
+            AddStr(ref hc, s.SocksVersion);
+            AddStr(ref hc, s.Transport);
+            AddStr(ref hc, s.Security);
+            AddStr(ref hc, s.Sni);
+            AddStr(ref hc, s.Flow);
+            AddStr(ref hc, s.Encryption);
+            AddStr(ref hc, s.RealityPublicKey);
+            AddStr(ref hc, s.RealityShortId);
+            AddStr(ref hc, s.Path);
+            AddStr(ref hc, s.HostHeader);
+            AddStr(ref hc, s.ServiceName);
+            AddStr(ref hc, s.XhttpMode);
+            AddStr(ref hc, s.XhttpOptions);
+            AddStr(ref hc, s.KcpOptions);
+            AddStr(ref hc, s.ObfsType);
+            AddStr(ref hc, s.ObfsPassword);
+            AddStr(ref hc, s.HopPorts);
+            AddStr(ref hc, s.PeerPublicKey);
+            AddStr(ref hc, s.PreSharedKey);
+            hc.Add(s.LocalAddresses.Count);
+            for (int i = 0; i < s.LocalAddresses.Count; i++)
+                AddStr(ref hc, s.LocalAddresses[i]);
+            AddStr(ref hc, s.AmneziaOptions);
+            AddStr(ref hc, s.CustomProtocolScheme);
+            AddStr(ref hc, s.CustomKeyIdentity);
+            return hc.ToHashCode();
+        }
+
+        private static bool Eq(string? a, string? b) =>
+            string.Equals(a ?? string.Empty, b ?? string.Empty, StringComparison.Ordinal);
+
+        private static void AddStr(ref HashCode hc, string? value) =>
+            hc.Add(value ?? string.Empty, StringComparer.Ordinal);
+
+        private static bool SameLocalAddresses(IReadOnlyList<string> a, IReadOnlyList<string> b)
+        {
+            if (a.Count != b.Count)
+                return false;
+
+            for (int i = 0; i < a.Count; i++)
+            {
+                if (!Eq(a[i], b[i]))
+                    return false;
+            }
+
+            return true;
+        }
+    }
+
+    private sealed class ServerIdentityAndTagComparer : IEqualityComparer<ProxyServer>
+    {
+        public static readonly ServerIdentityAndTagComparer Instance = new();
+
+        public bool Equals(ProxyServer? x, ProxyServer? y) =>
+            ServerIdentityComparer.Instance.Equals(x, y)
+            && string.Equals(x?.Tag ?? string.Empty, y?.Tag ?? string.Empty, StringComparison.Ordinal);
+
+        public int GetHashCode(ProxyServer s) =>
+            HashCode.Combine(ServerIdentityComparer.Instance.GetHashCode(s), StringComparer.Ordinal.GetHashCode(s.Tag ?? string.Empty));
     }
 
     /// <summary>
@@ -756,7 +897,7 @@ public static class SubscriptionPool
                 FallbackUrl = meta?.Fallback,
             };
 
-            return (info, File.GetLastWriteTime(path));
+            return (info, new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero).ToLocalTime());
         }
         catch (Exception)
         {
