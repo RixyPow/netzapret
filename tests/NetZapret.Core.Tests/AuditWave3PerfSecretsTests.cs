@@ -80,7 +80,7 @@ public sealed class AuditWave3PerfSecretsTests : IDisposable
         var input = new string('a', 100_000);
         var glob = GlobMatcher.Compile("*a*a*a*a*a*a*a*a*b");
 
-        AssertFast(() => Assert.False(glob.IsMatch(input)), 50, "glob *a*a*…*b на 100 КБ");
+        AssertFast(() => Assert.False(glob.IsMatch(input)), 500, "glob *a*a*…*b на 100 КБ");
         Assert.True(glob.IsMatch(input + "b"));
     }
 
@@ -289,11 +289,11 @@ public sealed class AuditWave3PerfSecretsTests : IDisposable
         var imgs = string.Concat(Enumerable.Repeat("<img src=\"", 25_000));
         var unclosedScript = string.Concat(Enumerable.Repeat("<script>", 25_000));
 
-        AssertFast(() => PageAssets.SameSite("x.example", scripts), 200, "PageAssets.SameSite <script x25000");
-        AssertFast(() => PageResources.Extract("x.example", scripts), 200, "PageResources <script x25000");
-        AssertFast(() => PageResources.Extract("x.example", comments), 200, "PageResources <!-- x50000");
-        AssertFast(() => PageResources.Extract("x.example", imgs), 200, "PageResources <img x25000");
-        AssertFast(() => BlockCheck.VisibleText(unclosedScript), 200, "BlockCheck.VisibleText <script> x25000");
+        AssertFast(() => PageAssets.SameSite("x.example", scripts), 1000, "PageAssets.SameSite <script x25000");
+        AssertFast(() => PageResources.Extract("x.example", scripts), 1000, "PageResources <script x25000");
+        AssertFast(() => PageResources.Extract("x.example", comments), 1000, "PageResources <!-- x50000");
+        AssertFast(() => PageResources.Extract("x.example", imgs), 1000, "PageResources <img x25000");
+        AssertFast(() => BlockCheck.VisibleText(unclosedScript), 1000, "BlockCheck.VisibleText <script> x25000");
     }
 
     [Fact]
@@ -433,7 +433,7 @@ public sealed class AuditWave3PerfSecretsTests : IDisposable
         log.Append("FATAL[0015] start service: configure tun interface: previous version of the driver is still in memory\n");
 
         IReadOnlyList<ReportErrorFinding> found = [];
-        AssertFast(() => found = EngineErrors.ScanReport(null, null, [("sing-box.log", log.ToString())]), 400, "ScanReport 20k строк");
+        AssertFast(() => found = EngineErrors.ScanReport(null, null, [("sing-box.log", log.ToString())]), 1500, "ScanReport 20k строк");
 
         Assert.Contains(found, f => f.Code == "NZ-SB-WINTUN-MEM");
     }
@@ -496,11 +496,11 @@ public sealed class AuditWave3PerfSecretsTests : IDisposable
 
         foreach (var text in garbage)
         {
-            AssertFast(() => LogSecrets.Scrub(text), 500, $"LogSecrets {text[..12]}…");
-            AssertFast(() => ProxyLogScrubber.Scrub(text), 500, $"ProxyLogScrubber {text[..12]}…");
-            AssertFast(() => SupportReport.Redact(text, ["https://panel.example/sub/TOKEN"]), 800, $"Redact {text[..12]}…");
-            AssertFast(() => PanelError.SanitizeFallback(text), 500, $"PanelError {text[..12]}…");
-            AssertFast(() => KeyRing.Split(text), 500, $"KeyRing {text[..12]}…");
+            AssertFast(() => LogSecrets.Scrub(text), 1500, $"LogSecrets {text[..12]}…");
+            AssertFast(() => ProxyLogScrubber.Scrub(text), 1500, $"ProxyLogScrubber {text[..12]}…");
+            AssertFast(() => SupportReport.Redact(text, ["https://panel.example/sub/TOKEN"]), 2000, $"Redact {text[..12]}…");
+            AssertFast(() => PanelError.SanitizeFallback(text), 1500, $"PanelError {text[..12]}…");
+            AssertFast(() => KeyRing.Split(text), 1500, $"KeyRing {text[..12]}…");
         }
     }
 

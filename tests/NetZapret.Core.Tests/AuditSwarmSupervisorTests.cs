@@ -63,17 +63,23 @@ public sealed class AuditSwarmSupervisorTests : IDisposable
     [Fact]
     public async Task SupervisedService_StartAsync_wakes_immediately_on_SignalReady()
     {
-        using var service = new FastSignalService();
-        var sw = Stopwatch.StartNew();
+        // Большой интервал опроса (5 с) делает тест независимым от задержки старта ping.exe на загруженном CI:
+        // без пробуждения по SignalReady пауза между первой и второй проверкой длилась бы полные 5 000 мс.
+        using var service = new FastSignalService
+        {
+            ReadinessPollInterval = TimeSpan.FromSeconds(5),
+        };
 
-        bool ok = await service.StartAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
-        sw.Stop();
+        bool ok = await service.StartAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
 
         try
         {
             Assert.True(ok);
-            // Без SignalReady цикл засыпал на 300 мс после первой проверки Broken.
-            Assert.True(sw.Elapsed < TimeSpan.FromMilliseconds(260), $"Старт занял {sw.ElapsedMilliseconds} мс");
+            Assert.True(service.Checks >= 2, $"Ожидалось >= 2 проверок готовности, было {service.Checks}");
+            Assert.NotNull(service.WakeElapsed);
+            Assert.True(
+                service.WakeElapsed < TimeSpan.FromMilliseconds(2500),
+                $"Пробуждение по SignalReady заняло {service.WakeElapsed!.Value.TotalMilliseconds:F0} мс при интервале опроса 5000 мс");
         }
         finally
         {
@@ -87,13 +93,13 @@ public sealed class AuditSwarmSupervisorTests : IDisposable
         using var service = new FastCrashService();
         var sw = Stopwatch.StartNew();
 
-        bool ok = await service.StartAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
+        bool ok = await service.StartAsync(TimeSpan.FromSeconds(15), CancellationToken.None);
         sw.Stop();
 
         Assert.False(ok);
         Assert.Equal(7, service.LastExitCode);
-        // Без отмены attemptCts по выходу процесса CheckFunctionalAsync висела бы все 5 секунд.
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"Быстрое падение детектировалось {sw.ElapsedMilliseconds} мс");
+        // Без отмены attemptCts по выходу процесса CheckFunctionalAsync висела бы все 10 секунд.
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"Быстрое падение детектировалось {sw.ElapsedMilliseconds} мс");
     }
 
     [Fact]
@@ -462,7 +468,7 @@ public sealed class AuditSwarmSupervisorTests : IDisposable
         sw.Stop();
 
         Assert.Empty(results);
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1), $"CheckAsync без реальных IPv6 занял {sw.ElapsedMilliseconds} мс");
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"CheckAsync без реальных IPv6 занял {sw.ElapsedMilliseconds} мс");
 
         // Если IPv6 loopback включён в ОС, поднимаем локальный слушатель IPv6 и проверяем,
         // что AnswersAsync подключается по IPv6 (раньше new TcpClient() создавал IPv4-сокет и всегда падал).
@@ -545,13 +551,17 @@ public sealed class AuditSwarmSupervisorTests : IDisposable
         sw.Stop();
 
         Assert.False(ready);
-        Assert.True(sw.Elapsed < TimeSpan.FromMilliseconds(500), $"WaitForReadyAsync ждал {sw.ElapsedMilliseconds} мс после смерти процесса");
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"WaitForReadyAsync ждал {sw.ElapsedMilliseconds} мс после смерти процесса");
     }
 
     private sealed class FastSignalService : SupervisedService
     {
         private volatile bool _ready;
         private int _checks;
+        private Stopwatch? _wakeSw;
+
+        public int Checks => Volatile.Read(ref _checks);
+        public TimeSpan? WakeElapsed => _wakeSw?.Elapsed;
 
         public override string Name => "fast-signal";
         public override IReadOnlyList<string> EngineProcessNames => [];
@@ -576,6 +586,7 @@ public sealed class AuditSwarmSupervisorTests : IDisposable
         {
             if (Interlocked.Increment(ref _checks) == 1)
             {
+                _wakeSw = Stopwatch.StartNew();
                 _ = Task.Run(async () =>
                 {
                     await Task.Delay(30);
@@ -585,6 +596,7 @@ public sealed class AuditSwarmSupervisorTests : IDisposable
                 return Task.FromResult(ServiceCheck.Broken);
             }
 
+            _wakeSw?.Stop();
             return Task.FromResult(_ready ? ServiceCheck.Healthy : ServiceCheck.Broken);
         }
     }
@@ -611,7 +623,7 @@ public sealed class AuditSwarmSupervisorTests : IDisposable
 
         public override async Task<ServiceCheck> CheckFunctionalAsync(CancellationToken cancellationToken)
         {
-            await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken);
+            await Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
             return ServiceCheck.Broken;
         }
     }

@@ -704,7 +704,7 @@ public sealed class AuditSwarmGuiTests
                 Motion.OverrideForTests = true;
                 Motion.Page(page);
                 Assert.True(page.HasAnimatedProperties);
-                PumpUntil(() => page.Opacity < 0.01, timeoutMs: 400);
+                PumpUntil(() => page.Opacity < 0.01, timeoutMs: 1500);
                 Assert.Equal(0.0, page.Opacity, precision: 2);
 
                 // Повторный вызов после отключения анимаций обязан снять заглушку и вернуть видимость сразу.

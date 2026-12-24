@@ -107,6 +107,9 @@ public abstract class SupervisedService : IDisposable
     /// <summary>Паузы перед повторным <see cref="Process.Start"/> при кратковременной блокировке файла (ERROR 5/32/33).</summary>
     internal IReadOnlyList<TimeSpan> StartRetryDelays { get; init; } = DefaultStartRetryDelays;
 
+    /// <summary>Пауза между проверками готовности в <see cref="StartOnceAsync"/>, пока не пришёл <see cref="SignalReady"/>.</summary>
+    internal TimeSpan ReadinessPollInterval { get; init; } = TimeSpan.FromMilliseconds(300);
+
     private static readonly TimeSpan[] DefaultStartRetryDelays =
     [
         TimeSpan.FromMilliseconds(500),
@@ -481,7 +484,7 @@ public abstract class SupervisedService : IDisposable
                 if (readyHint is not null)
                 {
                     using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(attemptCts.Token);
-                    var delayTask = Task.Delay(300, delayCts.Token);
+                    var delayTask = Task.Delay(ReadinessPollInterval, delayCts.Token);
                     var completed = await Task.WhenAny(delayTask, readyHint.Task).ConfigureAwait(false);
                     if (ReferenceEquals(completed, readyHint.Task))
                     {
@@ -497,7 +500,7 @@ public abstract class SupervisedService : IDisposable
                 }
                 else
                 {
-                    try { await Task.Delay(300, attemptCts.Token).ConfigureAwait(false); }
+                    try { await Task.Delay(ReadinessPollInterval, attemptCts.Token).ConfigureAwait(false); }
                     catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
                 }
 

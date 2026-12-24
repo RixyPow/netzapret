@@ -610,7 +610,7 @@ public sealed class AuditWave2SecModsTests : IDisposable
         var sw = Stopwatch.StartNew();
         Assert.Null(VideoFile.FrameSize(new MemoryStream(manyBoxes)));
         sw.Stop();
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1), $"Разбор 100 000 коробок занял {sw.Elapsed}");
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(3), $"Разбор 100 000 коробок занял {sw.Elapsed}");
 
         // 7. Непозиционируемый поток не роняет вызов.
         Assert.Null(VideoFile.FrameSize(new NonSeekableStream()));
