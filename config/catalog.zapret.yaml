@@ -4,9 +4,9 @@
 # перепишет. Свои записи — в catalog.yaml: он при обновлении сохраняется,
 # а этот файл заменяется новым.
 #
-# Снят 17.12.2026 03:08 с машины, где стоит Zapret: записей 7385,
-# адресов 652, принимали соединение 522;
-# имён 1331, рабочий адрес нашёлся у 219.
+# Снят 24.12.2026 17:17 с машины, где стоит Zapret: записей 6018,
+# адресов 504, принимали соединение 377;
+# имён 1331, рабочий адрес нашёлся у 194.
 #
 # Рабочая — значит сертификат этого сайта и ответ не отказ, как у автоподбора
 # пина. Адреса стареют: узел за посредником живёт сколько живёт, поэтому
@@ -18,47 +18,31 @@
 
 intermediaries:
   - address: 160.79.104.10
-    source: "Comss DNS"
+    source: "DNS-AI"
   - address: 34.78.67.165
     source: "Malw.link"
 
 services:
   - name: "Autodesk — AstraCat"
     names:
-      - autodesk.com
-    addresses:
-      - 23.21.189.113
-  - name: "Autodesk — AstraCat"
-    names:
       - qualtrics.com
     addresses:
-      - 23.21.43.10
+      - 50.17.152.14
+  - name: "Autodesk — AstraCat"
+    names:
+      - autodesk.com
+    addresses:
+      - 50.19.149.4
   - name: "ChatGPT & Sora (OpenAI) — AstraCat"
     names:
       - d.docs.live.net
     addresses:
       - 150.171.22.11
-  - name: "ChatGPT & Sora (OpenAI) — Comss DNS"
-    names:
-      - cdn.auth0.com
-    addresses:
-      - 3.164.212.39
-  - name: "ChatGPT & Sora (OpenAI) — Comss DNS"
-    names:
-      - mobile.events.data.microsoft.com
-    addresses:
-      - 51.132.193.107
-  - name: "ChatGPT & Sora (OpenAI) — Comss DNS"
-    names:
-      - community.openai.com
-    addresses:
-      - 184.105.99.79
   - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
     names:
-      - cdn.oaistatic.com
-      - oaistatic.com
+      - chat.openai.com
     addresses:
-      - 172.64.146.98
+      - 172.64.150.28
   - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
     names:
       - blog.openai.com
@@ -70,23 +54,17 @@ services:
       - 172.64.154.211
   - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
     names:
-      - chat.openai.com
+      - cdn.auth0.com
     addresses:
-      - 172.64.150.28
+      - 65.9.68.34
   - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
     names:
-      - files.oaiusercontent.com
       - sdmntpritalynorth.oaiusercontent.com
       - sdmntprnortheu.oaiusercontent.com
       - sdmntprpolandcentral.oaiusercontent.com
       - sdmntprukwest.oaiusercontent.com
     addresses:
       - 172.64.144.52
-  - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
-    names:
-      - auth0.openai.com
-    addresses:
-      - 172.65.90.20
   - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
     names:
       - cdn.openai.com
@@ -100,49 +78,63 @@ services:
       - 172.64.150.41
   - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
     names:
-      - deploymentsafety.openai.com
+      - files.oaiusercontent.com
     addresses:
-      - 64.239.109.65
+      - 104.18.43.204
   - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
     names:
       - spinningup.openai.com
     addresses:
-      - 104.18.1.163
+      - 104.18.0.163
   - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
     names:
       - www.chatgpt.com
     addresses:
       - 172.64.155.209
-  - name: "Claude — Comss DNS"
+  - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
     names:
-      - a.claude.com
-      - academy.claude.com
-      - assets.claude.com
-      - claude.com
-      - claudeusercontent.com
-      - code.claude.com
-      - console.claude.com
-      - docs.claude.com
-      - privacy.claude.com
-      - releases.claude.com
-      - support.claude.com
-      - www.claude.com
+      - cdn.oaistatic.com
+      - oaistatic.com
     addresses:
-      - 160.79.104.10
+      - 172.64.146.98
+  - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
+    names:
+      - auth0.openai.com
+    addresses:
+      - 172.65.90.20
+  - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
+    names:
+      - deploymentsafety.openai.com
+    addresses:
+      - 64.239.123.65
+  - name: "ChatGPT & Sora (OpenAI) — Malw.link"
+    names:
+      - mobile.events.data.microsoft.com
+    addresses:
+      - 74.151.238.131
   - name: "Claude — DNS-AI"
     names:
       - a-api.anthropic.com
+      - a.claude.com
+      - academy.claude.com
+      - admin.claude.com
       - alignment.anthropic.com
       - anthropic.com
       - assets.anthropic.com
+      - assets.claude.com
       - brand.anthropic.com
       - claude.anthropic.com
+      - claudeusercontent.com
       - console.anthropic.com
+      - console.claude.com
       - earlyaccess.anthropic.com
       - institute.anthropic.com
       - legal.anthropic.com
+      - privacy.claude.com
+      - releases.claude.com
       - status.anthropic.com
       - tai.anthropic.com
+      - www.claude.com
     addresses:
       - 160.79.104.10
   - name: "Claude — DNS-AI"
@@ -165,10 +157,6 @@ services:
   - name: "Dyson — Malw.link"
     names:
       - dyson.de
-    addresses:
-      - 172.66.2.169
-  - name: "Dyson — Malw.link"
-    names:
       - dyson.se
     addresses:
       - 162.159.142.173
@@ -178,167 +166,16 @@ services:
       - www.elevenmusic.io
     addresses:
       - 35.190.88.92
-  - name: "ElevenLabs — Comss DNS"
-    names:
-      - api.us.elevenlabs.io
-    addresses:
-      - 34.36.213.91
-  - name: "ElevenLabs — Comss DNS"
-    names:
-      - api.elevenlabs.io
-    addresses:
-      - 34.8.184.191
-  - name: "ElevenLabs — Comss DNS"
-    names:
-      - elevenreader.io
-    addresses:
-      - 34.117.39.235
-  - name: "ElevenLabs — Comss DNS"
-    names:
-      - payload.elevenlabs.io
-      - www.elevenlabs.io
-    addresses:
-      - 34.54.252.193
-  - name: "ElevenLabs — Comss DNS"
-    names:
-      - help.elevenlabs.io
-    addresses:
-      - 216.198.53.6
   - name: "Elgato — AstraCat"
     names:
       - elgato.com
     addresses:
       - 3.174.2.9
-  - name: "Gemini AI — Comss DNS"
-    names:
-      - daily-cloudcode-pa.googleapis.com
-      - geller-pa.googleapis.com
-    addresses:
-      - 172.217.119.4
-  - name: "Gemini AI — Comss DNS"
-    names:
-      - assistant-s3-pa.googleapis.com
-    addresses:
-      - 172.217.118.4
-  - name: "Gemini AI — Comss DNS"
-    names:
-      - deepmind.google
-    addresses:
-      - 216.239.34.21
-  - name: "Gemini AI — Comss DNS"
-    names:
-      - flow.google
-      - generativeai.google
-      - www.flow.google
-    addresses:
-      - 216.239.32.29
-  - name: "Gemini AI — Comss DNS"
-    names:
-      - labs.google.com
-    addresses:
-      - 108.177.14.101
-  - name: "Gemini AI — Comss DNS"
-    names:
-      - deepmind.com
-    addresses:
-      - 216.239.38.21
-  - name: "Gemini AI — Comss DNS"
-    names:
-      - jules.google
-    addresses:
-      - 216.239.32.27
-  - name: "Gemini AI — Comss DNS"
-    names:
-      - o.pki.goog
-    addresses:
-      - 209.85.233.94
-  - name: "Gemini AI — Comss DNS"
-    names:
-      - lookerstudio.google.com
-    addresses:
-      - 173.194.221.100
-  - name: "Gemini AI — Comss DNS"
-    names:
-      - people-pa.clients6.google.com
-    addresses:
-      - 64.233.164.95
-  - name: "Gemini AI — Comss DNS"
-    names:
-      - opal.google.com
-    addresses:
-      - 74.125.131.138
-  - name: "Gemini AI — Comss DNS"
-    names:
-      - suggestqueries.google.com
-    addresses:
-      - 108.177.14.102
-  - name: "Gemini AI — Comss DNS"
-    names:
-      - aicode.googleapis.com
-    addresses:
-      - 172.217.114.4
-  - name: "Gemini AI — Comss DNS"
-    names:
-      - datastudio.google.com
-    addresses:
-      - 64.233.163.101
-  - name: "Gemini AI — Comss DNS"
-    names:
-      - geminiweb-pa.clients6.google.com
-    addresses:
-      - 173.194.73.95
-  - name: "Gemini AI — Comss DNS"
-    names:
-      - geminiweb-pa.clients.google.com
-    addresses:
-      - 173.194.222.101
-  - name: "Gemini AI — Comss DNS"
-    names:
-      - www.flowmusic.app
-    addresses:
-      - 8.6.112.0
-  - name: "Gemini AI — Comss DNS"
-    names:
-      - notebook-pa.googleapis.com
-    addresses:
-      - 172.217.112.4
-  - name: "Gemini AI — Malw.link"
-    names:
-      - makersuite.google.com
-    addresses:
-      - 142.251.20.102
-  - name: "Gemini AI — Malw.link"
-    names:
-      - flowmusic.app
-    addresses:
-      - 172.67.68.145
-  - name: "Gemini AI — Malw.link"
-    names:
-      - www.antigravity.google
-    addresses:
-      - 34.111.134.1
-  - name: "Gemini AI — Malw.link"
-    names:
-      - ai.google.dev
-    addresses:
-      - 142.251.14.102
-  - name: "Gemini AI — Malw.link"
-    names:
-      - alkalicore-pa.clients6.google.com
-      - signaler-pa.clients6.google.com
-      - waa-pa.clients6.google.com
-    addresses:
-      - 142.251.14.95
-  - name: "Gemini AI — Malw.link"
-    names:
-      - apis.google.com
-    addresses:
-      - 192.178.220.102
   - name: "Gemini AI — Malw.link"
     names:
       - bard.google.com
     addresses:
-      - 142.251.153.2
+      - 142.251.151.2
   - name: "Gemini AI — Malw.link"
     names:
       - developerprofiles-pa.googleapis.com
@@ -346,9 +183,57 @@ services:
       - 172.217.112.4
   - name: "Gemini AI — Malw.link"
     names:
+      - deepmind.com
+      - deepmind.google
+    addresses:
+      - 216.239.34.21
+  - name: "Gemini AI — Malw.link"
+    names:
+      - flow.google
+      - generativeai.google
+      - www.flow.google
+    addresses:
+      - 216.239.32.29
+  - name: "Gemini AI — Malw.link"
+    names:
+      - alkalicore-pa.clients6.google.com
+      - people-pa.clients6.google.com
+      - signaler-pa.clients6.google.com
+      - waa-pa.clients6.google.com
+    addresses:
+      - 142.251.14.95
+  - name: "Gemini AI — Malw.link"
+    names:
+      - geller-pa.googleapis.com
+    addresses:
+      - 172.217.114.4
+  - name: "Gemini AI — Malw.link"
+    names:
       - gemini.google
     addresses:
       - 216.239.32.61
+  - name: "Gemini AI — Malw.link"
+    names:
+      - labs.google.com
+    addresses:
+      - 192.178.183.102
+  - name: "Gemini AI — Malw.link"
+    names:
+      - jules.google
+      - notebook.google
+      - notebooklm.google
+    addresses:
+      - 216.239.32.27
+  - name: "Gemini AI — Malw.link"
+    names:
+      - ai.google.dev
+    addresses:
+      - 142.251.14.101
+  - name: "Gemini AI — Malw.link"
+    names:
+      - lookerstudio.google.com
+    addresses:
+      - 192.178.183.101
   - name: "Gemini AI — Malw.link"
     names:
       - opal.google
@@ -356,10 +241,9 @@ services:
       - 34.8.221.189
   - name: "Gemini AI — Malw.link"
     names:
-      - notebook.google
-      - notebooklm.google
+      - makersuite.google.com
     addresses:
-      - 216.239.32.27
+      - 142.251.20.113
   - name: "Gemini AI — Malw.link"
     names:
       - opal.withgoogle.com
@@ -367,19 +251,66 @@ services:
       - 34.49.76.124
   - name: "Gemini AI — Malw.link"
     names:
+      - suggestqueries.google.com
+    addresses:
+      - 142.251.110.102
+  - name: "Gemini AI — Malw.link"
+    names:
+      - apis.google.com
+    addresses:
+      - 192.178.220.102
+  - name: "Gemini AI — Malw.link"
+    names:
+      - opal.google.com
+    addresses:
+      - 142.251.20.102
+  - name: "Gemini AI — Malw.link"
+    names:
+      - aicode.googleapis.com
+      - notebook-pa.googleapis.com
       - notebooklm-pa.googleapis.com
     addresses:
-      - 172.217.113.4
-  - name: "GitHub — каталог Zapret"
+      - 172.217.115.4
+  - name: "Gemini AI — Malw.link"
     names:
-      - github.githubassets.com
+      - flowmusic.app
     addresses:
-      - 185.199.108.215
+      - 104.26.2.189
+  - name: "Gemini AI — Malw.link"
+    names:
+      - www.antigravity.google
+    addresses:
+      - 34.111.134.1
+  - name: "Gemini AI — Malw.link"
+    names:
+      - datastudio.google.com
+    addresses:
+      - 142.251.110.113
+  - name: "Gemini AI — Malw.link"
+    names:
+      - www.flowmusic.app
+    addresses:
+      - 172.67.68.145
+  - name: "Gemini AI — Malw.link"
+    names:
+      - geminiweb-pa.clients.google.com
+    addresses:
+      - 192.179.22.100
+  - name: "Gemini AI — Zapret DNS"
+    names:
+      - o.pki.goog
+    addresses:
+      - 209.85.233.94
   - name: "GitHub — каталог Zapret"
     names:
       - github.com
     addresses:
       - 140.82.121.4
+  - name: "GitHub — каталог Zapret"
+    names:
+      - github.githubassets.com
+    addresses:
+      - 185.199.109.215
   - name: "GitHub — каталог Zapret"
     names:
       - camo.githubassets.com
@@ -406,21 +337,6 @@ services:
       - release-assets.githubusercontent.com
     addresses:
       - 146.75.22.132
-  - name: "Grok — Comss DNS"
-    names:
-      - www.grok.com
-    addresses:
-      - 8.47.69.0
-  - name: "Grok — Comss DNS"
-    names:
-      - livekit.grok.com
-    addresses:
-      - 35.227.192.44
-  - name: "Grok — DNS-AI"
-    names:
-      - docs.x.ai
-    addresses:
-      - 104.18.19.80
   - name: "Grok — DNS-AI"
     names:
       - grok.x.ai
@@ -429,29 +345,29 @@ services:
       - 104.18.18.80
   - name: "Grok — DNS-AI"
     names:
+      - docs.x.ai
+    addresses:
+      - 104.18.19.80
+  - name: "Grok — DNS-AI"
+    names:
+      - www.grok.com
+    addresses:
+      - 104.18.29.234
+  - name: "Grok — DNS-AI"
+    names:
+      - livekit.grok.com
+    addresses:
+      - 35.227.192.44
+  - name: "Grok — DNS-AI"
+    names:
       - trust.x.ai
     addresses:
-      - 104.18.27.175
-  - name: "Guilded — Comss DNS"
-    names:
-      - guilded.gg
-    addresses:
-      - 52.85.154.105
-  - name: "Intel — Comss DNS"
+      - 104.18.26.175
+  - name: "Intel — Malw.link"
     names:
       - intel.com
     addresses:
       - 13.91.95.74
-  - name: "JetBrains — Comss DNS"
-    names:
-      - myjetbrains.com
-    addresses:
-      - 13.33.235.101
-  - name: "JetBrains — Comss DNS"
-    names:
-      - www.myjetbrains.com
-    addresses:
-      - 52.28.82.191
   - name: "JetBrains — Malw.link"
     names:
       - academy.jetbrains.com
@@ -487,13 +403,16 @@ services:
       - amazon.fls.jetbrains.com
       - cai.jetbrains.com
       - code2art.jetbrains.com
+      - dunnhumby.fls.jetbrains.com
       - jb-team.fls.jetbrains.com
-      - renew-your-ssl-certificate.jetbrains.com
       - skyscanner.fls.jetbrains.com
-      - spotify.fls.jetbrains.com
-      - sv.fls.jetbrains.com
     addresses:
       - 52.50.221.0
+  - name: "JetBrains — Malw.link"
+    names:
+      - cloudconfig.jetbrains.com
+    addresses:
+      - 52.222.136.78
   - name: "JetBrains — Malw.link"
     names:
       - ca.jetbrains.com
@@ -501,26 +420,15 @@ services:
       - 52.222.236.62
   - name: "JetBrains — Malw.link"
     names:
-      - cloudconfig.jetbrains.com
-    addresses:
-      - 52.222.136.65
-  - name: "JetBrains — Malw.link"
-    names:
       - download-cdn.jetbrains.com
     addresses:
       - 18.245.60.77
   - name: "JetBrains — Malw.link"
     names:
-      - dunnhumby.fls.jetbrains.com
-      - zillow.fls.jetbrains.com
-    addresses:
-      - 34.253.238.102
-  - name: "JetBrains — Malw.link"
-    names:
       - ea.jetbrains.com
       - oauth.account.jetbrains.com
     addresses:
-      - 34.240.120.87
+      - 99.80.51.179
   - name: "JetBrains — Malw.link"
     names:
       - geo2.datalore.jetbrains.com
@@ -535,14 +443,14 @@ services:
       - 18.64.211.114
   - name: "JetBrains — Malw.link"
     names:
-      - datalore-forum.jetbrains.com
-    addresses:
-      - 52.16.11.100
-  - name: "JetBrains — Malw.link"
-    names:
       - hub.jetbrains.com
     addresses:
       - 108.128.242.132
+  - name: "JetBrains — Malw.link"
+    names:
+      - datalore-forum.jetbrains.com
+    addresses:
+      - 52.16.11.100
   - name: "JetBrains — Malw.link"
     names:
       - jetbrains.com
@@ -552,12 +460,12 @@ services:
     names:
       - lp.jetbrains.com
     addresses:
-      - 3.171.214.49
+      - 3.171.214.18
   - name: "JetBrains — Malw.link"
     names:
       - marketplace.jetbrains.com
     addresses:
-      - 18.245.86.77
+      - 18.245.86.120
   - name: "JetBrains — Malw.link"
     names:
       - jetpeople.jetbrains.com
@@ -567,23 +475,26 @@ services:
     names:
       - resharper-plugins.jetbrains.com
     addresses:
-      - 3.160.150.38
+      - 3.160.150.74
+  - name: "JetBrains — Malw.link"
+    names:
+      - renew-your-ssl-certificate.jetbrains.com
+      - spotify.fls.jetbrains.com
+    addresses:
+      - 52.213.162.214
   - name: "JetBrains — Malw.link"
     names:
       - sales.jetbrains.com
       - support.jetbrains.com
-    addresses:
-      - 216.198.54.11
-  - name: "JetBrains — Malw.link"
-    names:
-      - slack-bdt.mau.jetbrains.com
-    addresses:
-      - 18.66.147.30
-  - name: "JetBrains — Malw.link"
-    names:
       - teamcity-support.jetbrains.com
     addresses:
       - 216.198.53.11
+  - name: "JetBrains — Malw.link"
+    names:
+      - sv.fls.jetbrains.com
+      - zillow.fls.jetbrains.com
+    addresses:
+      - 34.253.238.102
   - name: "JetBrains — Malw.link"
     names:
       - uploads.jetbrains.com
@@ -598,7 +509,7 @@ services:
     names:
       - uploads.services.jetbrains.com
     addresses:
-      - 13.226.244.51
+      - 13.226.244.9
   - name: "JetBrains — Malw.link"
     names:
       - view.datalore.jetbrains.com
@@ -611,117 +522,85 @@ services:
       - 63.33.88.220
   - name: "JetBrains — Malw.link"
     names:
+      - slack-bdt.mau.jetbrains.com
+    addresses:
+      - 18.66.147.119
+  - name: "JetBrains — Malw.link"
+    names:
+      - www.myjetbrains.com
+    addresses:
+      - 52.28.82.191
+  - name: "JetBrains — Malw.link"
+    names:
       - jetarchive.jetbrains.com
     addresses:
       - 3.174.46.21
-  - name: "Manus — Comss DNS"
+  - name: "Manus — DNS-AI"
     names:
       - files.manuscdn.com
     addresses:
-      - 143.204.238.95
-  - name: "Microsoft (Copilot, Designer, Xbox) — Comss DNS"
-    names:
-      - xboxdesignlab.xbox.com
-    addresses:
-      - 199.232.173.124
-  - name: "Microsoft (Copilot, Designer, Xbox) — Comss DNS"
-    names:
-      - xgpuweb.gssv-play-prod.xboxlive.com
-      - xgpuwebf2p.gssv-play-prod.xboxlive.com
-    addresses:
-      - 51.12.31.0
-  - name: "Microsoft (Copilot, Designer, Xbox) — Comss DNS"
-    names:
-      - copilot.microsoft.com
-      - designerapp.officeapps.live.com
-    addresses:
-      - 132.243.112.38
+      - 143.204.238.88
   - name: "Microsoft (Copilot, Designer, Xbox) — DNS-AI"
     names:
       - ecs.office.com
     addresses:
-      - 52.123.128.14
+      - 52.123.129.14
+  - name: "Microsoft (Copilot, Designer, Xbox) — Malw.link"
+    names:
+      - xboxdesignlab.xbox.com
+    addresses:
+      - 151.101.193.124
+  - name: "Microsoft (Copilot, Designer, Xbox) — XBOX DNS"
+    names:
+      - xgpuwebf2p.gssv-play-prod.xboxlive.com
+    addresses:
+      - 20.50.2.84
+  - name: "Microsoft (Copilot, Designer, Xbox) — XBOX DNS"
+    names:
+      - edgeservices.bing.com
+    addresses:
+      - 184.51.252.54
+  - name: "Microsoft (Copilot, Designer, Xbox) — XBOX DNS"
+    names:
+      - xgpuweb.gssv-play-prod.xboxlive.com
+      - xsts.auth.xboxlive.com
+    addresses:
+      - 87.228.47.196
+  - name: "Microsoft (Copilot, Designer, Xbox) — XBOX DNS"
+    names:
+      - sydney.bing.com
+    addresses:
+      - 150.171.28.10
   - name: "Microsoft (Copilot, Designer, Xbox) — XBOX DNS"
     names:
       - designer.microsoft.com
     addresses:
       - 23.210.168.176
-  - name: "Microsoft (Copilot, Designer, Xbox) — XBOX DNS"
-    names:
-      - sydney.bing.com
-    addresses:
-      - 150.171.27.10
-  - name: "Microsoft (Copilot, Designer, Xbox) — XBOX DNS"
-    names:
-      - edgeservices.bing.com
-    addresses:
-      - 184.51.252.33
-  - name: "Microsoft (Copilot, Designer, Xbox) — XBOX DNS"
-    names:
-      - xsts.auth.xboxlive.com
-    addresses:
-      - 87.228.47.196
   - name: "Naukri — GeoHide"
     names:
       - assessments.nc.naukri.com
     addresses:
       - 172.202.104.163
-  - name: "Nvidia — AstraCat"
+  - name: "Nvidia — Malw.link"
     names:
       - ngc.nvidia.com
     addresses:
-      - 13.33.235.57
-  - name: "Reve — Comss DNS"
-    names:
-      - reve.com
-      - www.reve.com
-    addresses:
-      - 34.111.54.145
-  - name: "Reve — Comss DNS"
-    names:
-      - www.reve.art
-    addresses:
-      - 34.102.145.198
+      - 54.192.35.108
   - name: "Rutor — каталог Zapret"
     names:
       - d.rutor.info
     addresses:
       - 193.46.255.29
-  - name: "SketchUp — Comss DNS"
-    names:
-      - sketchup.com
-    addresses:
-      - 13.33.235.100
-  - name: "SketchUp — Comss DNS"
-    names:
-      - www.sketchup.com
-    addresses:
-      - 3.33.186.135
-  - name: "SketchUp — Comss DNS"
-    names:
-      - sketchup.trimble.com
-    addresses:
-      - 15.197.167.90
-  - name: "Trae.ai — Comss DNS"
-    names:
-      - api-sg-central.trae.ai
-    addresses:
-      - 2.19.181.91
   - name: "Trae.ai — Zapret DNS"
     names:
       - api16-normal-alisg.mchost.guru
     addresses:
-      - 23.215.2.133
-  - name: "Weather Underground — Comss DNS"
+      - 23.215.2.135
+  - name: "Weather Underground — Zapret DNS"
     names:
       - wxug.com
     addresses:
       - 18.158.212.228
-  - name: "Windsurf — Comss DNS"
-    names:
-      - windsurf.com
-    addresses:
-      - 76.76.21.21
   - name: "Превью YouTube — каталог Zapret"
     names:
       - i.ytimg.com
