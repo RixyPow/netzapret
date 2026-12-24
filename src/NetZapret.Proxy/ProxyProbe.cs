@@ -297,6 +297,7 @@ public sealed class ProxyProbe
         bool isReality = server.Security.Equals("reality", StringComparison.OrdinalIgnoreCase);
         bool initialMlkem = isReality
             && (options.RealityMlkem
+                || server.RealityMlkemHint
                 || (options.RealityMlkemAuto && options.KnownRealityMlkem?.Contains(server.Tag) == true));
 
         var first = await RunOnceAsync(server, options, isReality, initialMlkem, address, cancellationToken).ConfigureAwait(false);

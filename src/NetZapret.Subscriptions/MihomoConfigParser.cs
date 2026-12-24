@@ -164,7 +164,7 @@ public static class MihomoConfigParser
             return false;
         }
 
-        var (security, sni, pbk, sid) = ReadTlsAndReality(map, defaultTls: false);
+        var (security, sni, pbk, sid, mlkemHint, ech) = ReadTlsAndReality(map, defaultTls: false);
         var (transport, path, hostHeader, serviceName, xhttpMode) = ReadTransport(map);
 
         server = new ProxyServer
@@ -188,6 +188,8 @@ public static class MihomoConfigParser
             Sni = sni,
             RealityPublicKey = pbk,
             RealityShortId = sid,
+            RealityMlkemHint = mlkemHint,
+            EchConfig = ech,
             Fingerprint = Text(map, "client-fingerprint"),
             Alpn = List(map, "alpn"),
             AllowInsecure = Bool(map, "skip-cert-verify"),
@@ -207,7 +209,7 @@ public static class MihomoConfigParser
             return false;
         }
 
-        var (security, sni, pbk, sid) = ReadTlsAndReality(map, defaultTls: false);
+        var (security, sni, pbk, sid, mlkemHint, ech) = ReadTlsAndReality(map, defaultTls: false);
         var (transport, path, hostHeader, serviceName, xhttpMode) = ReadTransport(map);
 
         server = new ProxyServer
@@ -229,6 +231,8 @@ public static class MihomoConfigParser
             Sni = sni,
             RealityPublicKey = pbk,
             RealityShortId = sid,
+            RealityMlkemHint = mlkemHint,
+            EchConfig = ech,
             Fingerprint = Text(map, "client-fingerprint"),
             Alpn = List(map, "alpn"),
             AllowInsecure = Bool(map, "skip-cert-verify"),
@@ -248,7 +252,7 @@ public static class MihomoConfigParser
             return false;
         }
 
-        var (security, sni, pbk, sid) = ReadTlsAndReality(map, defaultTls: true);
+        var (security, sni, pbk, sid, mlkemHint, ech) = ReadTlsAndReality(map, defaultTls: true);
         var (transport, path, hostHeader, serviceName, xhttpMode) = ReadTransport(map);
 
         server = new ProxyServer
@@ -268,6 +272,8 @@ public static class MihomoConfigParser
             Sni = sni,
             RealityPublicKey = pbk,
             RealityShortId = sid,
+            RealityMlkemHint = mlkemHint,
+            EchConfig = ech,
             Fingerprint = Text(map, "client-fingerprint"),
             Alpn = List(map, "alpn"),
             AllowInsecure = Bool(map, "skip-cert-verify"),
@@ -525,16 +531,26 @@ public static class MihomoConfigParser
         return true;
     }
 
-    private static (string Security, string? Sni, string? PublicKey, string? ShortId) ReadTlsAndReality(
+    private static (string Security, string? Sni, string? PublicKey, string? ShortId, bool MlkemHint, string? Ech) ReadTlsAndReality(
         Dictionary<string, YamlNode> map, bool defaultTls)
     {
         string? sni = Text(map, "servername") ?? Text(map, "sni");
 
         if (SubMap(map, "reality-opts") is { } reality && Text(reality, "public-key") is { Length: > 0 } pbk)
-            return ("reality", sni, pbk, Text(reality, "short-id"));
+        {
+            bool mlkem = Bool(reality, "support-x25519mlkem768")
+                || Bool(reality, "support_x25519mlkem768")
+                || !string.IsNullOrWhiteSpace(Text(reality, "mldsa65-verify"))
+                || !string.IsNullOrWhiteSpace(Text(reality, "pqv"));
+            return ("reality", sni, pbk, Text(reality, "short-id"), mlkem, null);
+        }
+
+        string? ech = null;
+        if (SubMap(map, "ech-opts") is { } echOpts && Bool(echOpts, "enable"))
+            ech = Text(echOpts, "config") ?? "true";
 
         bool tls = map.ContainsKey("tls") ? Bool(map, "tls") : defaultTls;
-        return (tls ? "tls" : "none", sni, null, null);
+        return (tls ? "tls" : "none", sni, null, null, false, ech);
     }
 
     private static (string Transport, string? Path, string? HostHeader, string? ServiceName, string? XhttpMode)

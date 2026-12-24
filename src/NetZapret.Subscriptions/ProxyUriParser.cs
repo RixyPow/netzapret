@@ -25,7 +25,7 @@ public static class ProxyUriParser
             return false;
         }
 
-        var text = uri.Trim();
+        var text = CleanInput(uri);
         int schemeEnd = text.IndexOf("://", StringComparison.Ordinal);
 
         if (schemeEnd <= 0)
@@ -41,20 +41,20 @@ public static class ProxyUriParser
         {
             server = scheme switch
             {
-                "vless" => ParseUserInfoForm(rest, ProxyProtocol.Vless),
-                "trojan" => ParseUserInfoForm(rest, ProxyProtocol.Trojan),
-                "hysteria2" or "hy2" => ParseHysteria2(rest),
+                "vless" => ParseUserInfoForm(scheme, rest, ProxyProtocol.Vless),
+                "trojan" => ParseUserInfoForm(scheme, rest, ProxyProtocol.Trojan),
+                "hysteria2" or "hy2" => ParseHysteria2(scheme, rest),
                 "vmess" => ParseVmess(rest),
                 "ss" => ParseShadowsocks(rest),
-                "tuic" => ParseTuic(rest),
-                "hysteria" => ParseHysteria(rest),
-                "anytls" => ParseAnyTls(rest),
-                "wireguard" or "wg" => ParseWireGuard(rest),
-                "socks" or "socks5" or "socks5h" => ParseSocks(rest, "5"),
-                "socks4" => ParseSocks(rest, "4"),
-                "socks4a" => ParseSocks(rest, "4a"),
-                "http" => ParseHttp(rest, tls: false),
-                "https" => ParseHttp(rest, tls: true),
+                "tuic" => ParseTuic(scheme, rest),
+                "hysteria" => ParseHysteria(scheme, rest),
+                "anytls" => ParseAnyTls(scheme, rest),
+                "wireguard" or "wg" => ParseWireGuard(scheme, rest),
+                "socks" or "socks5" or "socks5h" => ParseSocks(scheme, rest, "5"),
+                "socks4" => ParseSocks(scheme, rest, "4"),
+                "socks4a" => ParseSocks(scheme, rest, "4a"),
+                "http" => ParseHttp(scheme, rest, tls: false),
+                "https" => ParseHttp(scheme, rest, tls: true),
                 _ => null,
             };
 
@@ -78,21 +78,23 @@ public static class ProxyUriParser
     /// <summary>
     /// Общая форма <c>схема://credential@host:port?params#name</c> — vless и trojan.
     /// </summary>
-    private static ProxyServer ParseUserInfoForm(string rest, ProxyProtocol protocol)
+    private static ProxyServer ParseUserInfoForm(string scheme, string rest, ProxyProtocol protocol)
     {
-        var parts = UriParts.Split(rest);
+        var parts = UriParts.Split(scheme, rest);
 
         if (parts.UserInfo is null)
             throw new FormatException("отсутствует часть до '@' с учётными данными");
 
-        var credential = Uri.UnescapeDataString(parts.UserInfo);
+        var credential = UnescapeLenient(parts.UserInfo);
         if (string.IsNullOrWhiteSpace(credential))
             throw new FormatException("пустые учётные данные до '@'");
 
         var q = parts.Query;
-        var transport = StreamTransports.Normalize(Get(q, "type"));
+        var cq = new CanonicalQuery(q);
+        var transport = StreamTransports.Normalize(cq.Get("type"));
         var kcp = transport == "mkcp" ? MkcpSettings.FromLink(q) : null;
-        var flow = Get(q, "flow");
+        var flow = cq.Get("flow");
+        var security = (cq.Get("security") ?? "none").ToLowerInvariant();
 
         return new ProxyServer
         {
@@ -105,29 +107,28 @@ public static class ProxyUriParser
             KcpOptions = kcp?.Options,
             TransportRefusal = kcp?.Refusal ?? StreamTransports.Problem(
                 transport,
-                Get(q, "headerType"),
+                cq.Get("headertype"),
                 protocol == ProxyProtocol.Vless ? flow : null),
-            Security = (Get(q, "security") ?? "none").ToLowerInvariant(),
-            Sni = Get(q, "sni") ?? Get(q, "peer"),
-            Fingerprint = Get(q, "fp"),
-            Alpn = SplitAlpn(Get(q, "alpn")),
+            Security = security,
+            Sni = ReadSni(cq),
+            Fingerprint = cq.Get("fp", "fingerprint"),
+            Alpn = SplitAlpn(cq.Get("alpn")),
             Flow = flow,
-            Encryption = Get(q, "encryption"),
+            Encryption = cq.Get("encryption"),
             PacketEncoding = protocol == ProxyProtocol.Vless
-                ? VlessPacketEncoding.Normalize(Get(q, "packetEncoding") ?? Get(q, "packet_encoding") ?? Get(q, "packet-encoding"))
+                ? VlessPacketEncoding.Normalize(cq.Get("packetencoding"))
                 : null,
-            RealityPublicKey = Get(q, "pbk"),
-            RealityShortId = Get(q, "sid"),
-            Path = Get(q, "path"),
-            HostHeader = Get(q, "host"),
-            ServiceName = Get(q, "serviceName") ?? Get(q, "servicename"),
-            XhttpMode = XhttpSettings.Mode(Get(q, "mode")),
-            XhttpOptions = XhttpSettings.FromXrayText(Get(q, "extra")),
-            // Часть панелей и сборок (например 3x-ui / Remnawave) пишет insecure=1 или allow_insecure=1
-            // в vless:// и trojan:// наравне с Hysteria2/TUIC (отчёт NZ-1D9723, 20.12.2026).
-            AllowInsecure = IsTruthy(Get(q, "allowInsecure"))
-                || IsTruthy(Get(q, "insecure"))
-                || IsTruthy(Get(q, "allow_insecure")),
+            RealityPublicKey = cq.Get("pbk"),
+            RealityShortId = cq.Get("sid"),
+            RealityMlkemHint = security == "reality" && ReadRealityMlkemHint(cq),
+            EchConfig = security != "reality" ? ReadEchConfig(cq) : null,
+            CertPublicKeySha256 = security != "reality" ? ReadCertPinSha256(cq) : null,
+            Path = cq.Get("path"),
+            HostHeader = cq.Get("host"),
+            ServiceName = cq.Get("servicename"),
+            XhttpMode = XhttpSettings.Mode(cq.Get("mode")),
+            XhttpOptions = XhttpSettings.FromXrayText(cq.Get("extra")),
+            AllowInsecure = ReadAllowInsecure(cq),
             Extra = q,
         };
     }
@@ -140,19 +141,20 @@ public static class ProxyUriParser
     /// Порт бывает и списком — смена портов, см. <see cref="PortHopping"/>:
     /// «443,20000-50000» прочий разбор за порт не примет.
     /// </remarks>
-    private static ProxyServer ParseHysteria2(string rest)
+    private static ProxyServer ParseHysteria2(string scheme, string rest)
     {
         var (body, addressPorts) = PortHopping.FromAddress(rest);
-        var parts = UriParts.Split(body);
+        var parts = UriParts.Split(scheme, body);
 
         if (parts.UserInfo is null)
             throw new FormatException("отсутствует пароль до '@'");
 
-        var credential = Uri.UnescapeDataString(parts.UserInfo);
+        var credential = UnescapeLenient(parts.UserInfo);
         if (string.IsNullOrWhiteSpace(credential))
             throw new FormatException("пустой пароль до '@'");
 
         var q = parts.Query;
+        var cq = new CanonicalQuery(q);
 
         return new ProxyServer
         {
@@ -163,17 +165,18 @@ public static class ProxyUriParser
             Credential = credential,
             Transport = "udp",
             Security = "tls",
-            Sni = Get(q, "sni") ?? Get(q, "peer"),
-            Alpn = SplitAlpn(Get(q, "alpn")),
-            AllowInsecure = IsTruthy(Get(q, "allow_insecure")) || IsTruthy(Get(q, "insecure"))
-                || IsTruthy(Get(q, "allowInsecure")),
+            Sni = ReadSni(cq),
+            Alpn = SplitAlpn(cq.Get("alpn")),
+            AllowInsecure = ReadAllowInsecure(cq),
+            EchConfig = ReadEchConfig(cq),
+            CertPublicKeySha256 = ReadCertPinSha256(cq),
 
             // Обфускация читается наравне с паролем, а не складывается в Extra.
             // Сервер, который её ждёт, на обычные пакеты не отвечает ничем —
             // ни отказом, ни сбросом, — и подписка выглядит мёртвой целиком.
-            ObfsType = Get(q, "obfs"),
-            ObfsPassword = Get(q, "obfs-password") ?? Get(q, "obfsPassword") ?? Get(q, "obfs_password"),
-            HopPorts = PortHopping.Join(addressPorts, PortHopping.FromParameter(Get(q, "mport"))),
+            ObfsType = cq.Get("obfs"),
+            ObfsPassword = cq.Get("obfspassword"),
+            HopPorts = PortHopping.Join(addressPorts, PortHopping.FromParameter(cq.Get("mport"))),
             Extra = q,
         };
     }
@@ -186,19 +189,20 @@ public static class ProxyUriParser
     /// Значения управления перегрузкой и пересылки UDP пропускаются только
     /// известные движку: незнакомое слово уронило бы весь конфиг.
     /// </remarks>
-    private static ProxyServer ParseTuic(string rest)
+    private static ProxyServer ParseTuic(string scheme, string rest)
     {
-        var parts = UriParts.Split(rest);
+        var parts = UriParts.Split(scheme, rest);
 
         if (parts.UserInfo is null)
             throw new FormatException("отсутствует UUID до '@'");
 
         var q = parts.Query;
-        var user = Uri.UnescapeDataString(parts.UserInfo);
+        var cq = new CanonicalQuery(q);
+        var user = UnescapeLenient(parts.UserInfo);
         int colon = user.IndexOf(':');
 
         var uuid = colon >= 0 ? user[..colon] : user;
-        var password = colon >= 0 ? user[(colon + 1)..] : Get(q, "password");
+        var password = colon >= 0 ? user[(colon + 1)..] : cq.Get("password");
 
         if (string.IsNullOrWhiteSpace(uuid))
             throw new FormatException("у TUIC не указан UUID");
@@ -216,13 +220,13 @@ public static class ProxyUriParser
             Password = password,
             Transport = "udp",
             Security = "tls",
-            Sni = Get(q, "sni") ?? Get(q, "peer"),
-            Alpn = SplitAlpn(Get(q, "alpn")),
-            AllowInsecure = IsTruthy(Get(q, "allow_insecure")) || IsTruthy(Get(q, "insecure"))
-                || IsTruthy(Get(q, "allowInsecure")),
-            CongestionControl = Known(Get(q, "congestion_control") ?? Get(q, "congestion-control"),
-                "bbr", "cubic", "new_reno"),
-            UdpRelayMode = Known(Get(q, "udp_relay_mode") ?? Get(q, "udp-relay-mode"), "native", "quic"),
+            Sni = ReadSni(cq),
+            Alpn = SplitAlpn(cq.Get("alpn")),
+            AllowInsecure = ReadAllowInsecure(cq),
+            EchConfig = ReadEchConfig(cq),
+            CertPublicKeySha256 = ReadCertPinSha256(cq),
+            CongestionControl = Known(cq.Get("congestioncontrol"), "bbr", "cubic", "new_reno"),
+            UdpRelayMode = Known(cq.Get("udprelaymode"), "native", "quic"),
             Extra = q,
         };
     }
@@ -243,18 +247,19 @@ public static class ProxyUriParser
     /// их не умеет, и такая ссылка отвергается здесь, а не в конфиге.
     /// </para>
     /// </remarks>
-    private static ProxyServer ParseHysteria(string rest)
+    private static ProxyServer ParseHysteria(string scheme, string rest)
     {
-        var parts = UriParts.Split(rest);
+        var parts = UriParts.Split(scheme, rest);
         var q = parts.Query;
+        var cq = new CanonicalQuery(q);
 
-        var protocol = Get(q, "protocol");
+        var protocol = cq.Get("protocol");
         if (protocol is not null && !protocol.Equals("udp", StringComparison.OrdinalIgnoreCase))
             throw new FormatException($"протокол Hysteria «{protocol}» движок не поддерживает");
 
         var auth = parts.UserInfo is { } user
-            ? Uri.UnescapeDataString(user)
-            : Get(q, "auth") ?? Get(q, "auth_str") ?? string.Empty;
+            ? UnescapeLenient(user)
+            : cq.Get("auth", "authstr") ?? string.Empty;
 
         return new ProxyServer
         {
@@ -265,31 +270,33 @@ public static class ProxyUriParser
             Credential = auth,
             Transport = "udp",
             Security = "tls",
-            Sni = Get(q, "peer") ?? Get(q, "sni"),
-            Alpn = SplitAlpn(Get(q, "alpn")),
-            AllowInsecure = IsTruthy(Get(q, "allow_insecure")) || IsTruthy(Get(q, "insecure"))
-                || IsTruthy(Get(q, "allowInsecure")),
-            UpMbps = Mbps(Get(q, "upmbps") ?? Get(q, "up_mbps") ?? Get(q, "up")) ?? 10,
-            DownMbps = Mbps(Get(q, "downmbps") ?? Get(q, "down_mbps") ?? Get(q, "down")) ?? 50,
-            ObfsType = Get(q, "obfs"),
-            ObfsPassword = Get(q, "obfsParam") ?? Get(q, "obfs-password") ?? Get(q, "obfs_password"),
+            Sni = cq.Get("peer", "sni", "servername"),
+            Alpn = SplitAlpn(cq.Get("alpn")),
+            AllowInsecure = ReadAllowInsecure(cq),
+            EchConfig = ReadEchConfig(cq),
+            CertPublicKeySha256 = ReadCertPinSha256(cq),
+            UpMbps = Mbps(cq.Get("upmbps", "up")) ?? 10,
+            DownMbps = Mbps(cq.Get("downmbps", "down")) ?? 50,
+            ObfsType = cq.Get("obfs"),
+            ObfsPassword = cq.Get("obfsparam", "obfspassword"),
             Extra = q,
         };
     }
 
     /// <summary>AnyTLS: <c>anytls://пароль@host:port?sni=…</c>.</summary>
-    private static ProxyServer ParseAnyTls(string rest)
+    private static ProxyServer ParseAnyTls(string scheme, string rest)
     {
-        var parts = UriParts.Split(rest);
+        var parts = UriParts.Split(scheme, rest);
 
         if (parts.UserInfo is null)
             throw new FormatException("отсутствует пароль до '@'");
 
-        var credential = Uri.UnescapeDataString(parts.UserInfo);
+        var credential = UnescapeLenient(parts.UserInfo);
         if (string.IsNullOrWhiteSpace(credential))
             throw new FormatException("пустой пароль до '@'");
 
         var q = parts.Query;
+        var cq = new CanonicalQuery(q);
 
         return new ProxyServer
         {
@@ -300,11 +307,12 @@ public static class ProxyUriParser
             Credential = credential,
             Transport = "tcp",
             Security = "tls",
-            Sni = Get(q, "sni") ?? Get(q, "peer"),
-            Fingerprint = Get(q, "fp"),
-            Alpn = SplitAlpn(Get(q, "alpn")),
-            AllowInsecure = IsTruthy(Get(q, "allow_insecure")) || IsTruthy(Get(q, "insecure"))
-                || IsTruthy(Get(q, "allowInsecure")),
+            Sni = ReadSni(cq),
+            Fingerprint = cq.Get("fp", "fingerprint"),
+            Alpn = SplitAlpn(cq.Get("alpn")),
+            AllowInsecure = ReadAllowInsecure(cq),
+            EchConfig = ReadEchConfig(cq),
+            CertPublicKeySha256 = ReadCertPinSha256(cq),
             Extra = q,
         };
     }
@@ -318,9 +326,9 @@ public static class ProxyUriParser
     /// (<see cref="SplitUserPassword"/>). <c>socks5h</c> — та же пятая версия:
     /// sing-box и так отдаёт прокси имя, а не адрес.
     /// </remarks>
-    private static ProxyServer ParseSocks(string rest, string version)
+    private static ProxyServer ParseSocks(string scheme, string rest, string version)
     {
-        var parts = UriParts.Split(rest);
+        var parts = UriParts.Split(scheme, rest);
         var (user, password) = SplitUserPassword(parts.UserInfo);
 
         return new ProxyServer
@@ -347,12 +355,12 @@ public static class ProxyUriParser
     /// Прокси — только с явным портом, без пути и без query
     /// (<see cref="LooksLikeHttpProxy"/>); у подписок путь есть всегда.
     /// </remarks>
-    private static ProxyServer ParseHttp(string rest, bool tls)
+    private static ProxyServer ParseHttp(string scheme, string rest, bool tls)
     {
         if (!LooksLikeHttpProxy(rest))
             throw new FormatException("похоже на адрес сайта или подписки, а не на прокси: у прокси есть порт и нет пути");
 
-        var parts = UriParts.Split(rest);
+        var parts = UriParts.Split(scheme, rest);
         var (user, password) = SplitUserPassword(parts.UserInfo);
 
         return new ProxyServer
@@ -376,7 +384,7 @@ public static class ProxyUriParser
     /// <param name="link">Ссылка целиком или её часть после <c>://</c>.</param>
     public static bool LooksLikeHttpProxy(string link)
     {
-        var text = link.Trim();
+        var text = CleanInput(link);
         int scheme = text.IndexOf("://", StringComparison.Ordinal);
 
         if (scheme >= 0)
@@ -388,7 +396,7 @@ public static class ProxyUriParser
             text = text[(scheme + 3)..];
         }
 
-        int hash = text.IndexOf('#');
+        int hash = FindFragmentStart("http", text);
         if (hash >= 0)
             text = text[..hash];
 
@@ -426,11 +434,11 @@ public static class ProxyUriParser
         // содержать что угодно, кроме сырого «:» в имени.
         int colon = userInfo.IndexOf(':');
         if (colon >= 0)
-            return (Uri.UnescapeDataString(userInfo[..colon]), Uri.UnescapeDataString(userInfo[(colon + 1)..]));
+            return (UnescapeLenient(userInfo[..colon]), UnescapeLenient(userInfo[(colon + 1)..]));
 
         // Имя без пароля тоже бывает «похожим на base64» — верим раскодированному,
         // только если это читаемый текст с двоеточием.
-        var decoded = Base64.DecodeToString(Uri.UnescapeDataString(userInfo));
+        var decoded = Base64.DecodeToString(UnescapeLenient(userInfo));
         if (decoded is not null
             && decoded.IndexOf(':') is var inner and >= 0
             && decoded.All(c => !char.IsControl(c) && c != '�'))
@@ -438,7 +446,7 @@ public static class ProxyUriParser
             return (decoded[..inner], decoded[(inner + 1)..]);
         }
 
-        return (Uri.UnescapeDataString(userInfo), null);
+        return (UnescapeLenient(userInfo), null);
     }
 
     /// <summary>
@@ -450,7 +458,7 @@ public static class ProxyUriParser
     /// поэтому читаются все встречающиеся. Параметры AmneziaWG (Jc, S1, H1, I1…)
     /// в той же строке — см. <see cref="AmneziaSettings"/>.
     /// </remarks>
-    private static ProxyServer ParseWireGuard(string rest)
+    private static ProxyServer ParseWireGuard(string scheme, string rest)
     {
         // Закрытый ключ — base64, и «/» в нём примерно у каждого второго.
         // Общий разбор отрезает путь по первой «/» раньше, чем отделяет
@@ -461,21 +469,22 @@ public static class ProxyUriParser
         if (at > 0)
             rest = rest[..at].Replace("/", "%2F", StringComparison.Ordinal) + rest[at..];
 
-        var parts = UriParts.Split(rest);
+        var parts = UriParts.Split(scheme, rest);
 
         if (parts.UserInfo is null)
             throw new FormatException("отсутствует закрытый ключ до '@'");
 
-        var credential = Uri.UnescapeDataString(parts.UserInfo);
+        var credential = UnescapeLenient(parts.UserInfo);
         if (string.IsNullOrWhiteSpace(credential))
             throw new FormatException("пустой закрытый ключ до '@'");
 
         var q = parts.Query;
+        var cq = new CanonicalQuery(q);
 
-        var publicKey = Get(q, "publickey") ?? Get(q, "public_key") ?? Get(q, "peer_public_key") ?? Get(q, "pbk")
+        var publicKey = cq.Get("publickey", "peerpublickey", "pbk")
             ?? throw new FormatException("у WireGuard не указан открытый ключ сервера (publickey)");
 
-        var addresses = WireGuardConf.Addresses(Get(q, "address") ?? Get(q, "ip") ?? Get(q, "local_address"));
+        var addresses = WireGuardConf.Addresses(cq.Get("address", "ip", "localaddress"));
 
         if (addresses.Count == 0)
             throw new FormatException("у WireGuard не указан свой адрес в туннеле (address)");
@@ -489,14 +498,14 @@ public static class ProxyUriParser
             Credential = credential,
             Transport = "udp",
             PeerPublicKey = publicKey,
-            PreSharedKey = Get(q, "presharedkey") ?? Get(q, "pre_shared_key") ?? Get(q, "psk"),
+            PreSharedKey = cq.Get("presharedkey", "psk"),
             LocalAddresses = addresses,
-            Mtu = int.TryParse(Get(q, "mtu"), NumberStyles.None, CultureInfo.InvariantCulture, out var mtu)
+            Mtu = int.TryParse(cq.Get("mtu"), NumberStyles.None, CultureInfo.InvariantCulture, out var mtu)
                 && mtu is >= 576 and <= 9000 ? mtu : 1280,
-            KeepaliveSeconds = int.TryParse(Get(q, "keepalive") ?? Get(q, "persistent_keepalive"),
+            KeepaliveSeconds = int.TryParse(cq.Get("keepalive", "persistentkeepalive"),
                 NumberStyles.None, CultureInfo.InvariantCulture, out var keep)
                 && keep > 0 ? keep : 30,
-            AmneziaOptions = AmneziaSettings.From(key => Get(q, key)),
+            AmneziaOptions = AmneziaSettings.From(key => cq.Get(CanonicalKey(key))),
             Extra = q,
         };
     }
@@ -521,7 +530,7 @@ public static class ProxyUriParser
     /// <summary>vmess — base64 от JSON, без query-параметров вовсе.</summary>
     private static ProxyServer ParseVmess(string rest)
     {
-        var json = Base64.DecodeToString(StripFragment(rest, out var fragment))
+        var json = Base64.DecodeToString(StripFragment("vmess", rest, out var fragment))
             ?? throw new FormatException("тело vmess не декодируется из base64");
 
         using var document = JsonDocument.Parse(json);
@@ -574,6 +583,8 @@ public static class ProxyUriParser
             Alpn = SplitAlpn(Field("alpn")),
             AllowInsecure = IsTruthy(Field("allowInsecure")) || IsTruthy(Field("allow_insecure"))
                 || IsTruthy(Field("insecure")) || IsTruthy(Field("skip-cert-verify")),
+            EchConfig = NormalizeEchValue(Field("ech") ?? Field("echConfigList")),
+            CertPublicKeySha256 = NonEmptyTrim(Field("pcs") ?? Field("pinnedPeerCertSha256")),
             AlterId = int.TryParse(Field("aid"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var aid) && aid > 0 ? aid : 0,
             Extra = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
         };
@@ -585,7 +596,7 @@ public static class ProxyUriParser
     /// </summary>
     private static ProxyServer ParseShadowsocks(string rest)
     {
-        var body = StripFragment(rest, out var fragment);
+        var body = StripFragment("ss", rest, out var fragment);
 
         // Отделяем query, если он есть (плагины).
         var query = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -605,7 +616,7 @@ public static class ProxyUriParser
         {
             // SIP002 допускает percent-кодирование символов base64 (%3D, %2B, %2F):
             // сначала снимаем %-кодирование, затем пробуем base64.
-            var raw = Uri.UnescapeDataString(body[..at]);
+            var raw = UnescapeLenient(body[..at]);
             var userInfo = Base64.DecodeToString(raw) ?? raw;
             hostPort = body[(at + 1)..];
             (method, password) = SplitMethodPassword(userInfo);
@@ -668,24 +679,459 @@ public static class ProxyUriParser
         return (method, userInfo[(colon + 1)..]);
     }
 
-    private static string StripFragment(string text, out string? fragment)
+    /// <summary>
+    /// Очищает строку от BOM, невидимых символов форматирования (zero-width, мягкий перенос,
+    /// маркеры направления) и обрамляющих Markdown-кавычек/скобок.
+    /// </summary>
+    public static string CleanInput(string? value)
     {
-        int hash = text.IndexOf('#');
+        if (string.IsNullOrEmpty(value))
+            return string.Empty;
+
+        StringBuilder? sb = null;
+        for (int i = 0; i < value.Length; i++)
+        {
+            char c = value[i];
+            if (IsInvisibleFormatChar(c))
+            {
+                sb ??= new StringBuilder(value, 0, i, value.Length);
+                continue;
+            }
+
+            sb?.Append(c);
+        }
+
+        var cleaned = (sb?.ToString() ?? value).Trim();
+
+        // Снимаем парную обёртку из чатов и Markdown: `vless://…`, <vless://…>, "vless://…", 'vless://…'.
+        while (cleaned.Length >= 2)
+        {
+            char first = cleaned[0];
+            char last = cleaned[^1];
+            bool paired = (first == '`' && last == '`')
+                || (first == '<' && last == '>')
+                || (first == '"' && last == '"')
+                || (first == '\'' && last == '\'');
+            if (!paired)
+                break;
+
+            cleaned = cleaned[1..^1].Trim();
+        }
+
+        return cleaned;
+    }
+
+    private static bool IsInvisibleFormatChar(char c) =>
+        c is '\uFEFF' or '\u200B' or '\u200C' or '\u200D' or '\u2060' or '\u00AD' or '\u200E' or '\u200F';
+
+    /// <summary>
+    /// Мягко раскодирует percent-escape (<c>%XX</c> → UTF-8), оставляя битые <c>%</c>
+    /// (например «#USA 100%» или «/path%2») как есть вместо <see cref="UriFormatException"/>.
+    /// </summary>
+    public static string UnescapeLenient(string value)
+    {
+        if (string.IsNullOrEmpty(value) || !value.Contains('%'))
+            return value;
+
+        var result = new StringBuilder(value.Length);
+        List<byte>? bytes = null;
+        int i = 0;
+
+        void FlushBytes()
+        {
+            if (bytes is not { Count: > 0 })
+                return;
+
+            result.Append(Encoding.UTF8.GetString(bytes.ToArray()));
+            bytes.Clear();
+        }
+
+        while (i < value.Length)
+        {
+            if (value[i] == '%'
+                && i + 2 < value.Length
+                && TryHexValue(value[i + 1], out int hi)
+                && TryHexValue(value[i + 2], out int lo))
+            {
+                bytes ??= new List<byte>(16);
+                bytes.Add((byte)((hi << 4) | lo));
+                i += 3;
+                continue;
+            }
+
+            FlushBytes();
+            result.Append(value[i]);
+            i++;
+        }
+
+        FlushBytes();
+        return result.ToString();
+    }
+
+    private static bool TryHexValue(char c, out int value)
+    {
+        if (c is >= '0' and <= '9') { value = c - '0'; return true; }
+        if (c is >= 'a' and <= 'f') { value = c - 'a' + 10; return true; }
+        if (c is >= 'A' and <= 'F') { value = c - 'A' + 10; return true; }
+        value = 0;
+        return false;
+    }
+
+    /// <summary>
+    /// Каноническое имя параметра query: убирает <c>-</c> и <c>_</c> и приводит ASCII к нижнему регистру.
+    /// Позволяет читать <c>allowInsecure</c>, <c>allow_insecure</c> и <c>allow-insecure</c> одним ключом.
+    /// </summary>
+    public static string CanonicalKey(string key)
+    {
+        if (string.IsNullOrEmpty(key))
+            return string.Empty;
+
+        var sb = new StringBuilder(key.Length);
+        foreach (var c in key)
+        {
+            if (c is '-' or '_')
+                continue;
+
+            sb.Append(c is >= 'A' and <= 'Z' ? (char)(c + ('a' - 'A')) : char.ToLowerInvariant(c));
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Находит индекс <c>#</c>, с которого начинается название (fragment) ссылки,
+    /// не путая его с сырым <c>#</c> внутри пароля до <c>@host:port</c>.
+    /// </summary>
+    internal static int FindFragmentStart(string scheme, string rest)
+    {
+        int firstHash = IndexOfRealHash(rest);
+        if (firstHash < 0)
+            return -1;
+
+        if (scheme is "vmess" or "wireguard" or "wg")
+            return firstHash;
+
+        // Если до первого '#' уже есть '@' или '?' — '#' стоит после учётных данных или в query.
+        var beforeHash = rest.AsSpan(0, firstHash);
+        if (beforeHash.IndexOf('@') >= 0 || beforeHash.IndexOf('?') >= 0)
+            return firstHash;
+
+        // Ищем '@' после '#' (без пробелов, переводов строк и '?' между началом и '@'),
+        // за которым сразу стоит валидный host:port — значит '#' был частью пароля.
+        int search = firstHash + 1;
+        while (search < rest.Length)
+        {
+            int at = rest.IndexOf('@', search);
+            if (at < 0)
+                break;
+
+            var candidateUser = rest.AsSpan(0, at);
+            if (candidateUser.IndexOfAny([' ', '\t', '\r', '\n', '?']) >= 0)
+                break;
+
+            if (LooksLikeAuthorityAt(rest, at + 1, allowPortHopping: scheme is "hysteria2" or "hy2"))
+                return IndexOfRealHash(rest, at + 1);
+
+            search = at + 1;
+        }
+
+        return firstHash;
+    }
+
+    private static int IndexOfRealHash(string text, int startIndex = 0)
+    {
+        int pos = startIndex;
+        while (pos < text.Length)
+        {
+            int hash = text.IndexOf('#', pos);
+            if (hash < 0)
+                return -1;
+
+            // Пропускаем HTML-сущности &#38; и &#x26; (экранированный '&' в query).
+            if (hash > 0 && text[hash - 1] == '&')
+            {
+                var tail = text.AsSpan(hash);
+                if (tail.StartsWith("#38;", StringComparison.Ordinal)
+                    || tail.StartsWith("#x26;", StringComparison.OrdinalIgnoreCase))
+                {
+                    pos = hash + 1;
+                    continue;
+                }
+            }
+
+            return hash;
+        }
+
+        return -1;
+    }
+
+    private static bool LooksLikeAuthorityAt(string text, int start, bool allowPortHopping)
+    {
+        if (start >= text.Length)
+            return false;
+
+        int end = text.AsSpan(start).IndexOfAny(['/', '?', '#']);
+        var authority = end >= 0 ? text.AsSpan(start, end) : text.AsSpan(start);
+        if (authority.IsEmpty || authority.IndexOf('@') >= 0)
+            return false;
+
+        foreach (char c in authority)
+        {
+            if (char.IsWhiteSpace(c) || char.IsControl(c))
+                return false;
+        }
+
+        if (authority[0] == '[')
+        {
+            int close = authority.IndexOf(']');
+            if (close <= 1 || close + 2 >= authority.Length || authority[close + 1] != ':')
+                return false;
+
+            return IsValidPortSpec(authority[(close + 2)..], allowPortHopping);
+        }
+
+        int colon = authority.LastIndexOf(':');
+        if (colon <= 0 || colon + 1 >= authority.Length)
+            return false;
+
+        return IsValidPortSpec(authority[(colon + 1)..], allowPortHopping);
+    }
+
+    private static bool IsValidPortSpec(ReadOnlySpan<char> spec, bool allowPortHopping)
+    {
+        if (ushort.TryParse(spec, NumberStyles.None, CultureInfo.InvariantCulture, out var port) && port > 0)
+            return true;
+
+        if (!allowPortHopping)
+            return false;
+
+        int sep = spec.IndexOfAny([',', '-']);
+        return sep > 0
+            && ushort.TryParse(spec[..sep], NumberStyles.None, CultureInfo.InvariantCulture, out var first)
+            && first > 0;
+    }
+
+    /// <summary>
+    /// Заменяет или добавляет название (fragment) ссылки, не ломая сырые <c>#</c> в пароле.
+    /// При пустом <paramref name="newTag"/> удаляет фрагмент.
+    /// </summary>
+    public static string ReplaceFragment(string uri, string? newTag)
+    {
+        var cleaned = CleanInput(uri);
+        int schemeEnd = cleaned.IndexOf("://", StringComparison.Ordinal);
+        if (schemeEnd <= 0)
+            return cleaned;
+
+        var scheme = cleaned[..schemeEnd].ToLowerInvariant();
+        var rest = cleaned[(schemeEnd + 3)..];
+        int hash = FindFragmentStart(scheme, rest);
+        var withoutFragment = hash >= 0 ? cleaned[..(schemeEnd + 3 + hash)] : cleaned;
+
+        return string.IsNullOrWhiteSpace(newTag)
+            ? withoutFragment
+            : withoutFragment + "#" + Uri.EscapeDataString(newTag.Trim());
+    }
+
+    private static readonly string[] BuiltInSchemesByLength =
+    [
+        "wireguard", "hysteria2", "hysteria", "socks5h", "socks4a", "anytls",
+        "trojan", "socks5", "socks4", "vless", "vmess", "socks", "https",
+        "tuic", "http", "hy2", "wg", "ss",
+    ];
+
+    /// <summary>
+    /// Извлекает прокси-ссылки из произвольного текста (посты Telegram, Markdown,
+    /// склеенные без переносов строки из <c>PasswordBox</c>).
+    /// Обычные веб-адреса <c>http(s)://</c> отсеиваются через <see cref="LooksLikeHttpProxy"/>.
+    /// </summary>
+    public static IReadOnlyList<string> ExtractLinks(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return [];
+
+        var customSchemes = CustomKeyProtocols.Schemes;
+        string[] schemes = customSchemes.Count == 0
+            ? BuiltInSchemesByLength
+            : BuiltInSchemesByLength
+                .Concat(customSchemes)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(s => s.Length)
+                .ToArray();
+
+        // Находим начала всех ссылок за один линейный проход по "://" (без ReDoS).
+        var starts = new List<(int Start, string Scheme)>();
+        int pos = 0;
+        while (pos < text.Length)
+        {
+            int sep = text.IndexOf("://", pos, StringComparison.Ordinal);
+            if (sep < 0)
+                break;
+
+            string? matched = null;
+            foreach (var scheme in schemes)
+            {
+                if (sep >= scheme.Length
+                    && text.AsSpan(sep - scheme.Length, scheme.Length).Equals(scheme, StringComparison.OrdinalIgnoreCase))
+                {
+                    matched = scheme;
+                    break;
+                }
+            }
+
+            if (matched is not null)
+                starts.Add((sep - matched.Length, matched));
+
+            pos = sep + 3;
+        }
+
+        if (starts.Count == 0)
+            return [];
+
+        var result = new List<string>(starts.Count);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        for (int i = 0; i < starts.Count; i++)
+        {
+            int start = starts[i].Start;
+            int limit = i + 1 < starts.Count ? starts[i + 1].Start : text.Length;
+
+            // Обрезаем до первого пробела/перевода строки внутри сегмента.
+            int end = start;
+            while (end < limit && !char.IsWhiteSpace(text[end]))
+                end++;
+
+            var candidate = TrimExtractedToken(CleanInput(text[start..end]));
+            if (candidate.Length <= starts[i].Scheme.Length + 3)
+                continue;
+
+            var scheme = starts[i].Scheme;
+            if ((scheme.Equals("http", StringComparison.OrdinalIgnoreCase)
+                    || scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
+                && !LooksLikeHttpProxy(candidate))
+            {
+                continue;
+            }
+
+            if (seen.Add(candidate))
+                result.Add(candidate);
+        }
+
+        return result;
+    }
+
+    private static string TrimExtractedToken(string token)
+    {
+        int end = token.Length;
+        while (end > 0)
+        {
+            char c = token[end - 1];
+            if (c is '`' or '"' or '\'' or ',' or ';')
+            {
+                end--;
+                continue;
+            }
+
+            // Закрывающую скобку/уголок снимаем только если она непарная в самой ссылке,
+            // чтобы теги вида «#DE (1)» или «#EU [2]» не теряли скобку.
+            if (c == ')' && HasExcessClosing(token, end, '(', ')'))
+            {
+                end--;
+                continue;
+            }
+
+            if (c == ']' && HasExcessClosing(token, end, '[', ']'))
+            {
+                end--;
+                continue;
+            }
+
+            if (c == '>' && HasExcessClosing(token, end, '<', '>'))
+            {
+                end--;
+                continue;
+            }
+
+            break;
+        }
+
+        return end == token.Length ? token : token[..end];
+    }
+
+    private static bool HasExcessClosing(string text, int length, char open, char close)
+    {
+        int opens = 0, closes = 0;
+        for (int i = 0; i < length; i++)
+        {
+            if (text[i] == open) opens++;
+            else if (text[i] == close) closes++;
+        }
+
+        return closes > opens;
+    }
+
+    private static string StripFragment(string scheme, string text, out string? fragment)
+    {
+        int hash = FindFragmentStart(scheme, text);
         if (hash < 0)
         {
             fragment = null;
             return text;
         }
 
-        fragment = Uri.UnescapeDataString(text[(hash + 1)..]).Trim();
+        fragment = UnescapeLenient(text[(hash + 1)..]).Trim();
         if (fragment.Length == 0)
             fragment = null;
 
         return text[..hash];
     }
 
-    private static string? Get(IReadOnlyDictionary<string, string> query, string key) =>
-        query.TryGetValue(key, out var value) && value.Length > 0 ? value : null;
+    private static string? ReadSni(CanonicalQuery cq) =>
+        cq.Get("sni", "servername", "peer");
+
+    private static bool ReadAllowInsecure(CanonicalQuery cq) =>
+        IsTruthy(cq.Get("allowinsecure", "insecure", "skipcertverify"));
+
+    private static bool ReadRealityMlkemHint(CanonicalQuery cq)
+    {
+        var value = cq.Get("pqv", "mldsa65verify", "mlkem", "supportx25519mlkem768");
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+
+        var trimmed = value.Trim();
+        return !trimmed.Equals("0", StringComparison.Ordinal)
+            && !trimmed.Equals("false", StringComparison.OrdinalIgnoreCase)
+            && !trimmed.Equals("none", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? ReadEchConfig(CanonicalQuery cq) =>
+        NormalizeEchValue(cq.Get("ech", "echconfiglist", "echconfig"));
+
+    private static string? NormalizeEchValue(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+
+        var trimmed = value.Trim();
+        if (trimmed.Equals("0", StringComparison.Ordinal)
+            || trimmed.Equals("false", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("none", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return trimmed;
+    }
+
+    private static string? ReadCertPinSha256(CanonicalQuery cq) =>
+        NonEmptyTrim(cq.Get(
+            "pcs",
+            "pinnedpeercertsha256",
+            "pinnedpeercertificatechainsha256",
+            "certificatepublickeysha256",
+            "pinsha256"));
+
+    private static string? NonEmptyTrim(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     private static IReadOnlyList<string> SplitAlpn(string? alpn) =>
         string.IsNullOrWhiteSpace(alpn)
@@ -695,6 +1141,44 @@ public static class ProxyUriParser
     private static bool IsTruthy(string? value) =>
         value is not null && (value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>Словарь параметров query по каноническим ключам (<see cref="CanonicalKey"/>).</summary>
+    private readonly struct CanonicalQuery
+    {
+        private readonly Dictionary<string, string> _map;
+
+        public CanonicalQuery(IReadOnlyDictionary<string, string> query)
+        {
+            _map = new Dictionary<string, string>(query.Count, StringComparer.Ordinal);
+            foreach (var (key, value) in query)
+            {
+                if (string.IsNullOrEmpty(value))
+                    continue;
+
+                var canonical = CanonicalKey(key);
+                if (canonical.Length > 0)
+                    _map.TryAdd(canonical, value);
+            }
+        }
+
+        public string? Get(string canonicalKey) =>
+            _map.TryGetValue(canonicalKey, out var value) && value.Length > 0 ? value : null;
+
+        public string? Get(string k1, string k2) => Get(k1) ?? Get(k2);
+
+        public string? Get(string k1, string k2, string k3) => Get(k1) ?? Get(k2) ?? Get(k3);
+
+        public string? Get(params string[] keys)
+        {
+            foreach (var key in keys)
+            {
+                if (Get(key) is { } value)
+                    return value;
+            }
+
+            return null;
+        }
+    }
+
     /// <summary>Разложенная на части ссылка.</summary>
     private readonly record struct UriParts(
         string? UserInfo,
@@ -703,9 +1187,9 @@ public static class ProxyUriParser
         Dictionary<string, string> Query,
         string? Fragment)
     {
-        public static UriParts Split(string rest)
+        public static UriParts Split(string scheme, string rest)
         {
-            var body = StripFragment(rest, out var fragment);
+            var body = StripFragment(scheme, rest, out var fragment);
 
             var query = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             int queryStart = body.IndexOf('?');
@@ -737,23 +1221,54 @@ public static class ProxyUriParser
 
         public static Dictionary<string, string> ParseQuery(string query)
         {
+            var normalized = NormalizeHtmlAmpersands(query);
             var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-            foreach (var pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+            foreach (var pair in normalized.Split('&', StringSplitOptions.RemoveEmptyEntries))
             {
                 int equals = pair.IndexOf('=');
 
                 if (equals < 0)
                 {
-                    result[Uri.UnescapeDataString(pair)] = string.Empty;
+                    result[UnescapeLenient(pair)] = string.Empty;
                     continue;
                 }
 
-                var key = Uri.UnescapeDataString(pair[..equals]);
-                result[key] = Uri.UnescapeDataString(pair[(equals + 1)..]);
+                var key = UnescapeLenient(pair[..equals]);
+                result[key] = UnescapeLenient(pair[(equals + 1)..]);
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// В публичных списках и HTML-страницах ссылки часто содержат <c>&amp;amp;</c>
+        /// вместо <c>&amp;</c> — без этого следующий ключ читается как <c>amp;security</c>.
+        /// </summary>
+        private static string NormalizeHtmlAmpersands(string query)
+        {
+            if (!query.Contains("&amp;", StringComparison.OrdinalIgnoreCase)
+                && !query.Contains("&#38;", StringComparison.Ordinal)
+                && !query.Contains("&#x26;", StringComparison.OrdinalIgnoreCase))
+            {
+                return query;
+            }
+
+            var current = query;
+            for (int pass = 0; pass < 3; pass++)
+            {
+                var next = current
+                    .Replace("&amp;", "&", StringComparison.OrdinalIgnoreCase)
+                    .Replace("&#38;", "&", StringComparison.Ordinal)
+                    .Replace("&#x26;", "&", StringComparison.OrdinalIgnoreCase);
+
+                if (ReferenceEquals(next, current) || next.Equals(current, StringComparison.Ordinal))
+                    break;
+
+                current = next;
+            }
+
+            return current;
         }
 
         public static (string Host, ushort Port) SplitHostPort(string hostPort)

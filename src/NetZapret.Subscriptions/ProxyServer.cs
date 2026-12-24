@@ -140,6 +140,31 @@ public sealed record ProxyServer
     /// <summary>Короткий идентификатор REALITY (<c>sid</c>).</summary>
     public string? RealityShortId { get; init; }
 
+    /// <summary>
+    /// Явная подсказка из ссылки или конфига (<c>pqv</c>, <c>mldsa65Verify</c>, <c>support_x25519mlkem768</c>),
+    /// что сервер использует постквантовый REALITY и требует <c>support_x25519mlkem768: true</c> сразу.
+    /// </summary>
+    public bool RealityMlkemHint { get; init; }
+
+    /// <summary>
+    /// Параметр ECH из ссылки/конфига (<c>ech</c> / <c>echConfigList</c>): base64 ECHConfigList, PEM
+    /// либо «true»/«1» для динамического ECH в TLS.
+    /// </summary>
+    public string? EchConfig { get; init; }
+
+    /// <summary>
+    /// SHA-256 отпечаток публичного ключа сертификата сервера (<c>pcs</c> / <c>pinnedPeerCertSha256</c> /
+    /// <c>certificate_public_key_sha256</c>), base64 или hex.
+    /// </summary>
+    public string? CertPublicKeySha256 { get; init; }
+
+    /// <summary>
+    /// Санитизированный сырой JSON-объект outbound из готового конфига <c>sing-box</c>
+    /// (без чужих полей маршрутизации/интерфейсов) — для сквозной передачи новых полей движка
+    /// без потери при пересборке. Секрет: не логируется и не попадает в отчёты.
+    /// </summary>
+    public string? RawSingBoxOutboundJson { get; init; }
+
     /// <summary>Путь для ws / xhttp / httpupgrade.</summary>
     public string? Path { get; init; }
 

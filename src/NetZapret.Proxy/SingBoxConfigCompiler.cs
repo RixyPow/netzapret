@@ -3277,7 +3277,8 @@ public sealed class SingBoxConfigCompiler
         foreach (var server in servers.Where(s => !s.IsEndpoint))
         {
             var tag = tags[server];
-            bool mlkem = options.RealityMlkem
+            bool mlkem = server.RealityMlkemHint
+                || options.RealityMlkem
                 || options.RealityMlkemTags.Contains(tag)
                 || options.RealityMlkemTags.Contains(server.Tag);
             outbounds.Add(Fragment(BuildOutbound(server, tag, mlkem), options.TlsFragment));
@@ -3576,6 +3577,12 @@ public sealed class SingBoxConfigCompiler
             };
         }
 
+        if (server.RawSingBoxOutboundJson is { Length: > 0 } rawJson
+            && TryBuildRawSingBoxOutbound(rawJson, server, tag, realityMlkem) is { } passThrough)
+        {
+            return passThrough;
+        }
+
         var outbound = new JsonObject
         {
             ["tag"] = tag,
@@ -3723,6 +3730,146 @@ public sealed class SingBoxConfigCompiler
         return outbound;
     }
 
+    /// <summary>
+    /// Собирает исходящий на базе санитизированного JSON из подписки sing-box (pass-through):
+    /// сохраняет неизвестные будущие поля (например <c>multiplex</c>, <c>tcp_fast_open</c>,
+    /// новые опции протоколов и TLS), одновременно нормализуя тег, числовой порт, шифры,
+    /// <c>flow</c>/<c>packet_encoding</c> и блок <c>tls</c>.
+    /// </summary>
+    private static JsonObject? TryBuildRawSingBoxOutbound(
+        string rawJson,
+        ProxyServer server,
+        string tag,
+        bool realityMlkem)
+    {
+        JsonObject? outbound;
+        try
+        {
+            outbound = JsonNode.Parse(rawJson) as JsonObject;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+
+        if (outbound is null)
+            return null;
+
+        outbound["tag"] = tag;
+        outbound["server"] = server.Host;
+        outbound["server_port"] = (int)server.Port;
+
+        switch (server.Protocol)
+        {
+            case ProxyProtocol.Vless:
+                if (VlessFlows.ForSingBox(server.Flow) is { Length: > 0 } flow)
+                    outbound["flow"] = flow;
+                else
+                    outbound.Remove("flow");
+
+                if (VlessEncryption.ForSingBox(server.Encryption) is { Length: > 0 } encryption)
+                    outbound["encryption"] = encryption;
+
+                if (VlessPacketEncoding.ForSingBox(server.PacketEncoding) is { Length: > 0 } packetEncoding)
+                    outbound["packet_encoding"] = packetEncoding;
+                break;
+
+            case ProxyProtocol.Shadowsocks:
+                outbound["method"] = ShadowsocksMethods.ForSingBox(server.Method) ?? ShadowsocksMethods.Default;
+                break;
+
+            case ProxyProtocol.Hysteria2:
+                if (PortHopping.Normalize(server.HopPorts) is { } hopPorts)
+                {
+                    var ports = new JsonArray();
+                    foreach (var range in PortHopping.Ranges(hopPorts))
+                        ports.Add(range);
+                    outbound["server_ports"] = ports;
+                }
+                else
+                {
+                    outbound.Remove("server_ports");
+                }
+                break;
+
+            case ProxyProtocol.Hysteria:
+                outbound["up_mbps"] = server.UpMbps;
+                outbound["down_mbps"] = server.DownMbps;
+                break;
+
+            case ProxyProtocol.Socks:
+                outbound["version"] = server.SocksVersion ?? "5";
+                break;
+        }
+
+        var builtTls = BuildTls(server, realityMlkem);
+        if (builtTls is not null)
+        {
+            if (outbound["tls"] is JsonObject rawTls)
+                MergeTls(rawTls, builtTls, realityMlkem);
+            else
+                outbound["tls"] = builtTls;
+        }
+
+        return outbound;
+    }
+
+    private static void MergeTls(JsonObject target, JsonObject built, bool realityMlkem)
+    {
+        target["enabled"] = true;
+
+        if (built["server_name"] is { } sni)
+            target["server_name"] = sni.DeepClone();
+
+        if (built["insecure"] is { } insecure)
+            target["insecure"] = insecure.DeepClone();
+
+        if (built["alpn"] is { } alpn && target["alpn"] is null)
+            target["alpn"] = alpn.DeepClone();
+
+        if (built["utls"] is JsonObject builtUtls)
+        {
+            target["utls"] = builtUtls.DeepClone();
+        }
+        else if (target["utls"] is JsonObject rawUtls)
+        {
+            var rawFp = rawUtls["fingerprint"]?.GetValueKind() == JsonValueKind.String
+                ? rawUtls["fingerprint"]!.GetValue<string>()
+                : null;
+            if (Fingerprint(rawFp) is null)
+                target.Remove("utls");
+        }
+
+        if (built["reality"] is JsonObject builtReality)
+        {
+            if (target["reality"] is JsonObject rawReality)
+            {
+                rawReality["enabled"] = true;
+                if (builtReality["public_key"] is { } pbk)
+                    rawReality["public_key"] = pbk.DeepClone();
+                if (builtReality["short_id"] is { } sid)
+                    rawReality["short_id"] = sid.DeepClone();
+                if (realityMlkem)
+                    rawReality["support_x25519mlkem768"] = true;
+                else
+                    rawReality.Remove("support_x25519mlkem768");
+            }
+            else
+            {
+                target["reality"] = builtReality.DeepClone();
+            }
+        }
+
+        if (built["ech"] is JsonObject builtEch && target["ech"] is null)
+            target["ech"] = builtEch.DeepClone();
+
+        if (built["certificate_public_key_sha256"] is JsonArray builtPin
+            && target["certificate_public_key_sha256"] is null)
+        {
+            target["certificate_public_key_sha256"] = builtPin.DeepClone();
+        }
+    }
+
     /// <summary>Имя и пароль прокси SOCKS или HTTP, если они есть.</summary>
     private static void AddLogin(JsonObject outbound, ProxyServer server)
     {
@@ -3853,8 +4000,120 @@ public sealed class SingBoxConfigCompiler
 
             block["reality"] = realityBlock;
         }
+        else
+        {
+            if (BuildEchBlock(server.EchConfig) is { } echBlock)
+                block["ech"] = echBlock;
+
+            if (NormalizeCertSha256Base64(server.CertPublicKeySha256) is { } certPin)
+                block["certificate_public_key_sha256"] = new JsonArray { certPin };
+        }
 
         return block;
+    }
+
+    /// <summary>
+    /// Строит блок <c>tls.ech</c> для sing-box 1.14 из строки параметра ссылки или конфига.
+    /// Принимает <c>true</c>/<c>1</c>, готовый PEM (<c>-----BEGIN ECH CONFIGS-----</c>)
+    /// или сырой base64 (оборачивается в PEM); сторонние строки вроде Xray <c>outer+https://…</c>
+    /// переводятся в <c>{ "enabled": true }</c> без поля <c>config</c>, чтобы не ломать <c>sing-box check</c>.
+    /// </summary>
+    internal static JsonObject? BuildEchBlock(string? echConfig)
+    {
+        if (string.IsNullOrWhiteSpace(echConfig))
+            return null;
+
+        var trimmed = echConfig.Trim();
+        if (trimmed.Equals("0", StringComparison.Ordinal)
+            || trimmed.Equals("false", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("none", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var ech = new JsonObject { ["enabled"] = true };
+
+        if (trimmed.Equals("1", StringComparison.Ordinal)
+            || trimmed.Equals("true", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("auto", StringComparison.OrdinalIgnoreCase))
+        {
+            return ech;
+        }
+
+        if (trimmed.Contains("BEGIN ECH CONFIGS", StringComparison.OrdinalIgnoreCase))
+        {
+            ech["config"] = new JsonArray { trimmed };
+            return ech;
+        }
+
+        // Сырой base64 без пробелов и URL-схемы (например из ?ech=AEX+DQB...):
+        // sing-box 1.14 ждёт PEM-обёртку в массиве config.
+        if (!trimmed.Contains("://", StringComparison.Ordinal)
+            && TryDecodeRawBase64(trimmed, out var rawBytes)
+            && rawBytes.Length >= 8)
+        {
+            var pem = $"-----BEGIN ECH CONFIGS-----\n{Convert.ToBase64String(rawBytes)}\n-----END ECH CONFIGS-----";
+            ech["config"] = new JsonArray { pem };
+        }
+
+        return ech;
+    }
+
+    private static bool TryDecodeRawBase64(string value, out byte[] bytes)
+    {
+        bytes = [];
+        if (value.Length < 12 || value.Any(char.IsWhiteSpace))
+            return false;
+
+        var normalized = value.Replace('-', '+').Replace('_', '/');
+        int mod = normalized.Length % 4;
+        if (mod == 1)
+            return false;
+        if (mod > 0)
+            normalized += new string('=', 4 - mod);
+
+        try
+        {
+            bytes = Convert.FromBase64String(normalized);
+            return bytes.Length > 0;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Приводит SHA-256 отпечаток сертификата/ключа к 32-байтному base64,
+    /// который принимает поле <c>tls.certificate_public_key_sha256</c> в sing-box.
+    /// Понимает 64-значный hex (в том числе с двоеточиями) и base64 (обычный и URL-safe).
+    /// </summary>
+    internal static string? NormalizeCertSha256Base64(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+
+        var text = raw.Trim();
+        if (text.StartsWith("sha256/", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+        {
+            text = text[7..].Trim();
+        }
+
+        // Вариант 1: 64-символьный hex (с возможными двоеточиями или дефисами).
+        var hexCandidate = text.Replace(":", string.Empty, StringComparison.Ordinal)
+            .Replace("-", string.Empty, StringComparison.Ordinal);
+        if (hexCandidate.Length == 64 && hexCandidate.All(Uri.IsHexDigit))
+        {
+            var hexBytes = Convert.FromHexString(hexCandidate);
+            return Convert.ToBase64String(hexBytes);
+        }
+
+        // Вариант 2: base64 от ровно 32 байт.
+        if (TryDecodeRawBase64(text, out var b64Bytes) && b64Bytes.Length == 32)
+            return Convert.ToBase64String(b64Bytes);
+
+        return null;
     }
 
     // Имена отпечатков, которые знает sing-box 1.14 (проверено `sing-box check`

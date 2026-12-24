@@ -90,15 +90,34 @@ public static class SubscriptionParser
 
         foreach (var rawLine in text.Split('\n'))
         {
-            var line = rawLine.Trim();
+            var line = ProxyUriParser.CleanInput(rawLine);
 
             if (line.Length == 0 || line.StartsWith('#'))
                 continue;
 
             if (ProxyUriParser.TryParse(line, out var server, out var error))
+            {
                 servers.Add(server!);
-            else
-                errors.Add($"{Preview(line)}: {error}");
+                continue;
+            }
+
+            // В публичных списках и постах Telegram в одной строке может быть текст/разметка
+            // вокруг ссылки или сразу несколько ссылок: пробуем вытянуть известные схемы.
+            var extracted = ProxyUriParser.ExtractLinks(rawLine);
+            if (extracted.Count > 0)
+            {
+                foreach (var candidate in extracted)
+                {
+                    if (ProxyUriParser.TryParse(candidate, out var parsed, out var candidateError))
+                        servers.Add(parsed!);
+                    else
+                        errors.Add($"{Preview(candidate)}: {candidateError}");
+                }
+
+                continue;
+            }
+
+            errors.Add($"{Preview(line)}: {error}");
         }
 
         return (servers, errors);

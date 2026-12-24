@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace NetZapret.Subscriptions;
 
@@ -101,6 +102,7 @@ internal static class SingBoxOutboundReader
         var tls = Section(outbound, "tls");
         var reality = Section(tls, "reality");
         var utls = Section(tls, "utls");
+        var ech = Section(tls, "ech");
 
         // Hysteria2 без TLS не бывает: он встроен в протокол, и в конфиге
         // секция может стоять без enabled. Так же его помечает и разбор ссылок.
@@ -111,6 +113,13 @@ internal static class SingBoxOutboundReader
         var security = Flag(reality, "enabled") ? "reality"
             : Flag(tls, "enabled") || builtInTls ? "tls"
             : "none";
+
+        var echConfig = security != "reality" && Flag(ech, "enabled")
+            ? Strings(ech, "config").FirstOrDefault() ?? "true"
+            : null;
+        var certPin = security != "reality"
+            ? Strings(tls, "certificate_public_key_sha256").FirstOrDefault()
+            : null;
 
         var transportSection = Section(outbound, "transport");
         var transport = kind is ProxyProtocol.Hysteria2 or ProxyProtocol.Tuic or ProxyProtocol.Hysteria
@@ -144,6 +153,9 @@ internal static class SingBoxOutboundReader
                 : null,
             RealityPublicKey = Empty(Text(reality, "public_key")),
             RealityShortId = Empty(Text(reality, "short_id")),
+            RealityMlkemHint = security == "reality" && Flag(reality, "support_x25519mlkem768"),
+            EchConfig = echConfig,
+            CertPublicKeySha256 = certPin,
             Path = Empty(Text(transportSection, "path")),
             HostHeader = HostHeader(transportSection),
             ServiceName = Empty(Text(transportSection, "service_name")),
@@ -176,9 +188,53 @@ internal static class SingBoxOutboundReader
             DownMbps = kind == ProxyProtocol.Hysteria
                 ? Positive(Number(outbound, "down_mbps"), 50)
                 : kind == ProxyProtocol.Hysteria2 ? Math.Max(0, Number(outbound, "down_mbps")) : 0,
+
+            // Сохраняем санитизированную копию исходного outbound для pass-through:
+            // неизвестные будущие поля sing-box (multiplex, tcp_fast_open, новые опции TLS)
+            // переживут сборку, а чужие ссылки маршрутизации и привязки к адаптеру срезаны.
+            RawSingBoxOutboundJson = SanitizeRawOutbound(outbound),
         };
 
         return true;
+    }
+
+    /// <summary>
+    /// Поля чужого конфига sing-box, которые нельзя переносить в наш конфиг:
+    /// чужой <c>detour</c>/<c>domain_resolver</c> ссылаются на несуществующие теги,
+    /// а привязки интерфейса и стратегии сети ломают наш TUN.
+    /// </summary>
+    private static readonly HashSet<string> ForbiddenRawOutboundFields = new(StringComparer.Ordinal)
+    {
+        "detour",
+        "bind_interface",
+        "inet4_bind_address",
+        "inet6_bind_address",
+        "routing_mark",
+        "reuse_addr",
+        "connect_timeout",
+        "domain_resolver",
+        "domain_strategy",
+        "fallback_delay",
+        "network_strategy",
+        "network_type",
+        "fallback_network_type",
+    };
+
+    private static string? SanitizeRawOutbound(JsonElement outbound)
+    {
+        if (outbound.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var copy = new JsonObject();
+        foreach (var prop in outbound.EnumerateObject())
+        {
+            if (ForbiddenRawOutboundFields.Contains(prop.Name))
+                continue;
+
+            copy[prop.Name] = JsonNode.Parse(prop.Value.GetRawText());
+        }
+
+        return copy.ToJsonString();
     }
 
     /// <summary>

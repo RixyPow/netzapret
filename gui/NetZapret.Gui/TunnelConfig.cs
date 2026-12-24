@@ -401,7 +401,7 @@ internal static class TunnelConfig
             }
 
             var compileSw = System.Diagnostics.Stopwatch.StartNew();
-            var result = new SingBoxConfigCompiler().Compile(ruleSet, servers, new SingBoxOptions
+            var singBoxOptions = new SingBoxOptions
             {
                 ClashApiListen = $"127.0.0.1:{clashPort}",
                 Scope = narrow ? TunnelScope.ProxyOnly : TunnelScope.Everything,
@@ -538,7 +538,25 @@ internal static class TunnelConfig
                 FakeIpInFullTunnel = settings.FakeIpInFullTunnel,
                 AutoPickPerEntry = Math.Max(0, settings.AutoPickPerEntry),
                 KnownLatency = health.Latencies(),
-            });
+            };
+
+            var validated = await SingBoxOutboundValidator.CompileAndValidateAsync(
+                new SingBoxConfigCompiler(),
+                ruleSet,
+                servers,
+                singBoxOptions,
+                SingBoxExecutable.Find(),
+                cancellationToken);
+            var result = validated.Compilation;
+
+            if (validated.Rejected.Count > 0)
+            {
+                var summary = string.Join("; ", validated.Rejected.Take(5).Select(r =>
+                    $"«{LogSecrets.Scrub(r.Server.Tag)}» ({LogSecrets.Scrub(r.Reason)})"));
+                var more = validated.Rejected.Count > 5 ? $" и ещё {validated.Rejected.Count - 5}" : string.Empty;
+                Journal.Write("Туннель",
+                    $"sing-box check отсеял {validated.Rejected.Count} неисправн. выходов за {validated.CheckCalls} пров.: {summary}{more}");
+            }
 
             // Если все пришедшие записи оказались заглушками (например «Limit of devices reached» на 0.0.0.0:1)
             // или неподдерживаемыми — не перезаписываем прежний рабочий singbox.json пустым конфигом с одним direct
@@ -603,6 +621,9 @@ internal static class TunnelConfig
 
             if (result.SkippedServers.Count > 0)
                 note += $", {result.SkippedServers.Count} пропущено";
+
+            if (validated.Rejected.Count > 0)
+                note += $", {validated.Rejected.Count} отклонено проверкой sing-box";
 
             // Не ждём: запуск идёт следом и не должен стоять за панелью.
             if (deferred.Count > 0)

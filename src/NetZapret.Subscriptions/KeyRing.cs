@@ -59,62 +59,12 @@ public static class KeyRing
         return false;
     }
 
-    private static readonly TimeSpan SplitTimeout = TimeSpan.FromMilliseconds(500);
-
-    private const string BuiltInSplitPattern =
-        @"(?=(?:vless|trojan|hysteria2|hy2|vmess|tuic|hysteria|anytls|wireguard|wg|socks5h|socks5|socks4a|socks4|socks)://)|(?<!vle|vme)(?=ss://)";
-
-    private static readonly System.Text.RegularExpressions.Regex BuiltInSplitRegex = new(
-        BuiltInSplitPattern,
-        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
-        SplitTimeout);
-
     /// <summary>
-    /// Ключи из вставленного текста: по одному на строку или через пробел.
+    /// Ключи из вставленного текста: по одному на строку, через пробел,
+    /// склеенные в одну строку или окружённые текстом/разметкой.
     /// </summary>
-    public static IReadOnlyList<string> Split(string text)
-    {
-        if (string.IsNullOrWhiteSpace(text) || !text.Contains("://", StringComparison.Ordinal))
-            return [];
-
-        var customSchemes = CustomKeyProtocols.Schemes;
-        System.Text.RegularExpressions.Regex splitter = customSchemes.Count == 0
-            ? BuiltInSplitRegex
-            : new System.Text.RegularExpressions.Regex(
-                BuiltInSplitPattern + "|(?=(?:"
-                    + string.Join('|', customSchemes.OrderByDescending(s => s.Length).Select(System.Text.RegularExpressions.Regex.Escape))
-                    + ")://)",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
-                SplitTimeout);
-
-        var result = new List<string>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-
-        foreach (var chunk in text.Split(['\r', '\n', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries))
-        {
-            if (!chunk.Contains("://", StringComparison.Ordinal))
-                continue;
-
-            string[] parts;
-            try
-            {
-                parts = splitter.Split(chunk);
-            }
-            catch (System.Text.RegularExpressions.RegexMatchTimeoutException)
-            {
-                parts = [chunk];
-            }
-
-            foreach (var raw in parts)
-            {
-                var trimmed = raw.Trim();
-                if (IsKey(trimmed) && seen.Add(trimmed))
-                    result.Add(trimmed);
-            }
-        }
-
-        return result;
-    }
+    public static IReadOnlyList<string> Split(string text) =>
+        ProxyUriParser.ExtractLinks(text);
 
     /// <summary>
     /// Разбирает ключи по одному, чтобы у каждого сервера остался его ключ:

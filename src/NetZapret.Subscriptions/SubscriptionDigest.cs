@@ -55,9 +55,84 @@ public static class SubscriptionDigest
 
             foreach (var server in servers)
                 text.AppendLine("  " + Line(server));
+
+            if (UnknownQueryKeys(servers) is { Count: > 0 } unknown)
+            {
+                var summary = string.Join(", ", unknown.Take(12).Select(kv => $"{kv.Key} ({kv.Value})"));
+                text.AppendLine($"  неизвестные параметры ссылок (только имена): {summary}");
+            }
         }
 
         return text.ToString();
+    }
+
+    /// <summary>
+    /// Известные канонизированные имена query-ключей (без <c>-</c>/<c>_</c>, в нижнем регистре).
+    /// Всё сверх этого попадает в сводку неизвестных параметров (только имена, без значений).
+    /// </summary>
+    private static readonly HashSet<string> KnownCanonicalQueryKeys = new(StringComparer.Ordinal)
+    {
+        "type", "security", "sni", "peer", "servername", "fp", "fingerprint", "alpn",
+        "flow", "encryption", "packetencoding", "pbk", "sid", "spx", "pqv", "mldsa65verify", "mlkem",
+        "x25519mlkem768", "supportx25519mlkem768", "ech", "echconfiglist", "echconfig",
+        "pcs", "vcn", "certsha256", "pinnedpeercertsha256", "pinnedpeercertificatechainsha256",
+        "certificatepublickeysha256", "pinsha256", "path", "host", "servicename", "mode",
+        "extra", "headertype", "seed", "allowinsecure", "insecure", "skipcertverify",
+        "obfs", "obfspassword", "obfsparam", "mport", "password", "congestioncontrol",
+        "udprelaymode", "protocol", "auth", "authstr", "upmbps", "downmbps", "up", "down",
+        "publickey", "peerpublickey", "address", "ip", "localaddress", "presharedkey", "psk",
+        "mtu", "keepalive", "persistentkeepalive", "reserved", "jc", "jmin", "jmax",
+        "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4", "i1", "i2", "i3", "i4", "i5",
+        "outline", "plugin", "authority", "multimode", "xver", "fastopen", "tfo",
+    };
+
+    /// <summary>
+    /// Собирает частоту неизвестных query-ключей (строго только безопасные ASCII-имена, никогда значения),
+    /// чтобы в отчёте сразу было видно новые параметры панелей.
+    /// </summary>
+    public static IReadOnlyList<KeyValuePair<string, int>> UnknownQueryKeys(IReadOnlyList<ProxyServer> servers)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var server in servers)
+        {
+            if (server.Extra.Count == 0)
+                continue;
+
+            var seenOnServer = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var key in server.Extra.Keys)
+            {
+                var trimmed = key.Trim();
+                if (trimmed.Length == 0 || trimmed.Length > 40)
+                    continue;
+
+                if (!IsSafeKeyName(trimmed))
+                    continue;
+
+                var canonical = ProxyUriParser.CanonicalKey(trimmed);
+                if (canonical.Length == 0 || KnownCanonicalQueryKeys.Contains(canonical))
+                    continue;
+
+                if (seenOnServer.Add(canonical))
+                    counts[canonical] = counts.TryGetValue(canonical, out int c) ? c + 1 : 1;
+            }
+        }
+
+        return counts
+            .OrderByDescending(kv => kv.Value)
+            .ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private static bool IsSafeKeyName(string key)
+    {
+        foreach (char ch in key)
+        {
+            if (!(char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_' or '.'))
+                return false;
+        }
+
+        return char.IsAsciiLetter(key[0]);
     }
 
     /// <summary>Строка сервера: имя, описание, протокол, адрес — и причина, если отброшен.</summary>

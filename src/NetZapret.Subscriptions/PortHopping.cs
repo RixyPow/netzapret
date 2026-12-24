@@ -79,10 +79,11 @@ public static class PortHopping
     /// <exception cref="FormatException">Список в адресе не разбирается.</exception>
     public static (string Link, string? Ports) FromAddress(string rest)
     {
-        // Сначала отделяем фрагмент и параметры запроса; «/» ищем только после «@»,
-        // иначе «/» внутри пароля режет ссылку посреди учётных данных и может
-        // утечь в текст FormatException.
-        int meta = rest.IndexOfAny(['#', '?']);
+        // Сначала отделяем фрагмент (не путая его с '#' внутри пароля) и параметры запроса;
+        // «/» ищем только после «@», иначе «/» внутри пароля режет ссылку посреди учётных данных.
+        int hash = ProxyUriParser.FindFragmentStart("hy2", rest);
+        int query = hash >= 0 ? rest.AsSpan(0, hash).IndexOf('?') : rest.IndexOf('?');
+        int meta = query >= 0 ? query : hash;
         var beforeMeta = meta < 0 ? rest : rest[..meta];
         int at = beforeMeta.LastIndexOf('@');
         int pathStart = beforeMeta.IndexOf('/', at + 1);

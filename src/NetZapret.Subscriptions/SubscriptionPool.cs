@@ -540,6 +540,9 @@ public static class SubscriptionPool
                 || !Eq(x.Encryption, y.Encryption)
                 || !Eq(x.RealityPublicKey, y.RealityPublicKey)
                 || !Eq(x.RealityShortId, y.RealityShortId)
+                || x.RealityMlkemHint != y.RealityMlkemHint
+                || !Eq(x.EchConfig, y.EchConfig)
+                || !Eq(x.CertPublicKeySha256, y.CertPublicKeySha256)
                 || !Eq(x.Path, y.Path)
                 || !Eq(x.HostHeader, y.HostHeader)
                 || !Eq(x.ServiceName, y.ServiceName)
@@ -578,6 +581,9 @@ public static class SubscriptionPool
             AddStr(ref hc, s.Encryption);
             AddStr(ref hc, s.RealityPublicKey);
             AddStr(ref hc, s.RealityShortId);
+            hc.Add(s.RealityMlkemHint);
+            AddStr(ref hc, s.EchConfig);
+            AddStr(ref hc, s.CertPublicKeySha256);
             AddStr(ref hc, s.Path);
             AddStr(ref hc, s.HostHeader);
             AddStr(ref hc, s.ServiceName);
@@ -645,7 +651,8 @@ public static class SubscriptionPool
         server.Protocol, server.Host.Trim().ToLowerInvariant(), server.Port,
         server.Credential, server.Password, server.Method, server.SocksVersion,
         server.Transport, server.Security, server.Sni, server.Flow, server.Encryption,
-        server.RealityPublicKey, server.RealityShortId, server.Path, server.HostHeader, server.ServiceName,
+        server.RealityPublicKey, server.RealityShortId, server.RealityMlkemHint,
+        server.EchConfig, server.CertPublicKeySha256, server.Path, server.HostHeader, server.ServiceName,
         server.XhttpMode, server.XhttpOptions, server.KcpOptions,
         server.ObfsType, server.ObfsPassword, server.HopPorts,
         server.PeerPublicKey, server.PreSharedKey,
