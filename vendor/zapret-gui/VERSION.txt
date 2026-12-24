@@ -1,2 +1,2 @@
-Zapret GUI 21.1.7.323
-Снято 17.12.2026 03:06 из C:\Zapret\Dev командой nz zapret-gui take.
+Zapret GUI 22.0.1.95
+Снято 24.12.2026 17:15 из C:\Zapret\Dev командой nz zapret-gui take.
