@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Net.Http;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Media;
 using NetZapret.Core;
@@ -176,6 +177,8 @@ public sealed record PinPick(
 /// </remarks>
 public partial class PinWindow : Window
 {
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+
     /// <summary>
     /// Что прибиваем и куда пишем маршрут.
     /// </summary>
@@ -287,6 +290,7 @@ public partial class PinWindow : Window
     private PinWindow(PinTarget target)
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         _target = target;
 

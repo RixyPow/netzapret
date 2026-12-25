@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Input;
 using NetZapret.Core.Rules;
 
@@ -13,6 +14,8 @@ namespace NetZapret.Gui.Views;
 /// </remarks>
 public partial class ListNameWindow : Window
 {
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+
     /// <summary>Выбранное название, уже приведённое к имени файла; <c>null</c> — отказались.</summary>
     public string? Chosen { get; private set; }
 
@@ -28,6 +31,7 @@ public partial class ListNameWindow : Window
     public ListNameWindow(string domain, IReadOnlyList<string> clashes, bool address = false)
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         Head.Text = $"Списка у «{domain}» нет";
 

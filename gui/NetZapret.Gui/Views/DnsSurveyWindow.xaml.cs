@@ -60,9 +60,13 @@ public partial class DnsSurveyWindow : Window
     /// <summary>Обзор оборвался ошибкой.</summary>
     public event Action<string>? Failed;
 
+    /// <summary>Пользователь кликнул строку таблицы, чтобы выбрать резолвера для DNS движка.</summary>
+    public event Action<DnsProvider>? ResolverChosen;
+
     public DnsSurveyWindow()
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         StatusText.Text = "Нажмите «Проверить», чтобы замерить резолверы мимо туннеля.";
 
@@ -107,6 +111,7 @@ public partial class DnsSurveyWindow : Window
         Survey.ItemsSource = collection;
         _rowsView = CollectionViewSource.GetDefaultView(collection);
         _rowsView.Filter = MatchesSearch;
+        UpdateEmptyState();
     }
 
     private bool MatchesSearch(object item)
@@ -125,6 +130,37 @@ public partial class DnsSurveyWindow : Window
     {
         _query = SearchBox.Text.Trim();
         _rowsView?.Refresh();
+        UpdateEmptyState();
+    }
+
+    private void UpdateEmptyState()
+    {
+        if (_rows is null || _rows.Count == 0 || string.IsNullOrEmpty(_query))
+        {
+            EmptyText.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        bool any = _rowsView is not null && !_rowsView.IsEmpty;
+        EmptyText.Visibility = any ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void OnRowClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: SurveyRow row })
+            return;
+
+        var provider = row.Source?.Provider
+            ?? DnsSurvey.All.FirstOrDefault(p => string.Equals(p.Name, row.Name, StringComparison.OrdinalIgnoreCase));
+
+        if (provider is null || !provider.Choosable || string.IsNullOrWhiteSpace(provider.TlsAddress))
+        {
+            StatusText.Text = $"«{row.Name}» не подходит для выбора в DNS движка (нет адреса DoH).";
+            return;
+        }
+
+        ResolverChosen?.Invoke(provider);
+        StatusText.Text = $"Выбран резолвер «{provider.Name}» ({provider.TlsAddress}).";
     }
 
     /// <summary>

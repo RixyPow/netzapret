@@ -205,7 +205,7 @@
     -->
     <Grid>
         <Grid.ColumnDefinitions>
-            <ColumnDefinition x:Name="ContentColumn" Width="100*" MinWidth="560" MaxWidth="940" />
+            <ColumnDefinition x:Name="ContentColumn" Width="100*" MinWidth="420" MaxWidth="940" />
             <ColumnDefinition x:Name="ArtColumn" Width="*" />
         </Grid.ColumnDefinitions>
 
@@ -339,23 +339,27 @@
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition x:Name="UpdateButtonsCol" Width="Auto" />
                         </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
 
-                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
-                            <TextBlock x:Name="UpdateTitle" FontWeight="SemiBold" FontSize="15" />
+                        <StackPanel Grid.Row="0" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                            <TextBlock x:Name="UpdateTitle" FontWeight="SemiBold" FontSize="15" TextWrapping="Wrap" />
                             <TextBlock x:Name="UpdateWhat" Style="{StaticResource Caption}"
                                        Margin="0,6,0,0" TextWrapping="Wrap" />
                         </StackPanel>
 
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <WrapPanel x:Name="UpdateButtons" Grid.Row="0" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button Style="{StaticResource Ghost}" Content="Что нового"
-                                    Click="OnUpdateNotes" Margin="0,0,8,0" />
+                                    Click="OnUpdateNotes" Margin="0,0,8,4" />
                             <Button Style="{StaticResource Ghost}" Content="Не сейчас"
-                                    Click="OnUpdateLater" Margin="0,0,8,0" />
+                                    Click="OnUpdateLater" Margin="0,0,8,4" />
                             <Button x:Name="UpdateNowButton" Style="{StaticResource Primary}" Content="Обновить"
-                                    Click="OnUpdateNow" />
-                        </StackPanel>
+                                    Click="OnUpdateNow" Margin="0,0,0,4" />
+                        </WrapPanel>
                     </Grid>
                 </local:Card>
 
@@ -585,8 +589,13 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition x:Name="CardsGap" Width="14" />
-                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition x:Name="CardsRightCol" Width="*" />
                     </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition x:Name="CardsGapRow" Height="0" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
 
                     <!--
                         Подпись «Текущий пресет» и описание — только в подробном виде:

@@ -343,6 +343,15 @@ public partial class MainWindow
     /// </summary>
     private void OnLogoClick(object sender, MouseButtonEventArgs e) => SetRail(!_railCompact);
 
+    private void OnLogoKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.Enter or Key.Space)
+        {
+            e.Handled = true;
+            SetRail(!_railCompact);
+        }
+    }
+
     private void OnRailToggle(object sender, RoutedEventArgs e) => SetRail(!_railCompact);
 
     /// <summary>Свернуть или развернуть меню — с движением — и запомнить.</summary>

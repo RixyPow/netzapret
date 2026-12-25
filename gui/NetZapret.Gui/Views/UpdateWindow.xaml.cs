@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
@@ -70,6 +71,8 @@ public partial class UpdateWindow : Window
     public UpdateWindow(ReleaseInfo latest)
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
+        Themes.Changed += OnThemeChanged;
 
         _latest = latest;
         _selectedRelease = latest;
@@ -144,11 +147,44 @@ public partial class UpdateWindow : Window
 
         Closed += (_, _) =>
         {
+            Themes.Changed -= OnThemeChanged;
             _work.Cancel();
             _work.Dispose();
         };
 
         AutoUpdateSwitch.IsChecked = AppSettings.Load(AppSettings.DefaultPath).AutoInstallUpdates;
+    }
+
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+
+    private void OnThemeChanged()
+    {
+        if (!Dispatcher.CheckAccess() || !IsLoaded || _shown is null)
+            return;
+
+        if (_dots.TryGetValue(_shown, out var lit))
+            ApplyDotGlow(lit.Dot);
+    }
+
+    private void ApplyDotGlow(System.Windows.Shapes.Ellipse dot)
+    {
+        // Свечение красиво на тёмном фоне; в светлых темах оно даёт грязный ореол вокруг точки.
+        if (Themes.IsDark)
+        {
+            var glow = new System.Windows.Media.Effects.DropShadowEffect
+            {
+                Color = TryFindResource("AccentColor") is Color accent ? accent : Colors.White,
+                BlurRadius = 22,
+                ShadowDepth = 0,
+                Opacity = 1,
+            };
+            glow.Freeze();
+            dot.Effect = glow;
+        }
+        else
+        {
+            dot.Effect = null;
+        }
     }
 
     /// <summary>
@@ -165,6 +201,8 @@ public partial class UpdateWindow : Window
     private UpdateWindow(IReadOnlyList<ReleaseInfo> candidates)
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
+        Themes.Changed += OnThemeChanged;
 
         _rollback = true;
         _newer = false;
@@ -189,6 +227,7 @@ public partial class UpdateWindow : Window
 
         Closed += (_, _) =>
         {
+            Themes.Changed -= OnThemeChanged;
             _work.Cancel();
             _work.Dispose();
         };
@@ -711,24 +750,7 @@ public partial class UpdateWindow : Window
         {
             lit.Dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "Accent");
             Size(lit.Dot, lit.Size + 4);
-
-            // Свечение красиво на тёмном фоне; в светлых темах оно даёт грязный ореол вокруг точки.
-            if (Themes.IsDark)
-            {
-                var glow = new System.Windows.Media.Effects.DropShadowEffect
-                {
-                    Color = TryFindResource("AccentColor") is Color accent ? accent : Colors.White,
-                    BlurRadius = 22,
-                    ShadowDepth = 0,
-                    Opacity = 1,
-                };
-                glow.Freeze();
-                lit.Dot.Effect = glow;
-            }
-            else
-            {
-                lit.Dot.Effect = null;
-            }
+            ApplyDotGlow(lit.Dot);
         }
     }
 

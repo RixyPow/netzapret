@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Text;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -108,6 +109,8 @@ internal sealed class ProgramPickRow : INotifyPropertyChanged
 /// </summary>
 public partial class RouteAddWindow : Window
 {
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+
     private readonly RuleEngine? _engine;
     private readonly IReadOnlyList<UserRuleEntry> _own;
     private readonly IReadOnlyCollection<string> _reservedFolders;
@@ -167,6 +170,7 @@ public partial class RouteAddWindow : Window
         IReadOnlyCollection<string>? existingPrograms = null)
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         MaxHeight = Math.Min(860, SystemParameters.WorkArea.Height - 40);
 

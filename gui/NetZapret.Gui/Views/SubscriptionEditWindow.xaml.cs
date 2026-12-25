@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using NetZapret.Subscriptions;
 
 namespace NetZapret.Gui.Views;
@@ -12,6 +13,8 @@ namespace NetZapret.Gui.Views;
 /// </remarks>
 public partial class SubscriptionEditWindow : Window
 {
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+
     private readonly IReadOnlyCollection<string> _taken;
     private readonly bool _isLocal;
 
@@ -29,6 +32,7 @@ public partial class SubscriptionEditWindow : Window
     public SubscriptionEditWindow(string name, IReadOnlyCollection<string> taken, bool isLocal = false)
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         _taken = taken;
         _isLocal = isLocal;

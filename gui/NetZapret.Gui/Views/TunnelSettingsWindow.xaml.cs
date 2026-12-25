@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Media.Imaging;
 using NetZapret.Core;
@@ -40,6 +41,8 @@ namespace NetZapret.Gui.Views;
 /// </remarks>
 public partial class TunnelSettingsWindow : Window
 {
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+
 
     private int _memoryGen;
     private bool _closed;
@@ -56,6 +59,7 @@ public partial class TunnelSettingsWindow : Window
     public TunnelSettingsWindow()
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         PopulateTunnelServerDesyncRecipes();
 

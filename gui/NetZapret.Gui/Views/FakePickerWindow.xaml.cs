@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using NetZapret.Zapret;
 
@@ -18,6 +19,8 @@ public sealed record FakePickItem(string? Blob, string Title, string Note, strin
 /// </remarks>
 public partial class FakePickerWindow : Window
 {
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+
     private readonly IReadOnlyList<FakePickItem> _all;
 
     /// <summary>Выбранный образец; <c>null</c> — как в пресете. Смотреть при <c>DialogResult == true</c>.</summary>
@@ -27,6 +30,7 @@ public partial class FakePickerWindow : Window
     public FakePickerWindow(FakeSlot slot, IReadOnlyList<FakeBlob> offer, string? chosen, string? zapretRoot)
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         Head.Text = $"Подделка для «{slot.Section}»";
         Step.Text = slot.StepLabel;

@@ -36,6 +36,8 @@
         с тёмной подписью сливается в грязь.
     -->
     <Color x:Key="AccentFillColor">#FF2EA043</Color>
+    <Color x:Key="AccentFillHoverColor">#FF37B44E</Color>
+    <Color x:Key="AccentFillPressedColor">#FF258537</Color>
     <Color x:Key="OnAccentColor">#FF06110A</Color>
     <Color x:Key="WarnFillColor">#FFD29922</Color>
 
@@ -55,6 +57,8 @@
     <SolidColorBrush x:Key="Warn" Color="{StaticResource WarnColor}" po:Freeze="True" />
 
     <SolidColorBrush x:Key="AccentFill" Color="{StaticResource AccentFillColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="AccentFillHover" Color="{StaticResource AccentFillHoverColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="AccentFillPressed" Color="{StaticResource AccentFillPressedColor}" po:Freeze="True" />
     <SolidColorBrush x:Key="OnAccent" Color="{StaticResource OnAccentColor}" po:Freeze="True" />
     <SolidColorBrush x:Key="WarnFill" Color="{StaticResource WarnFillColor}" po:Freeze="True" />
 

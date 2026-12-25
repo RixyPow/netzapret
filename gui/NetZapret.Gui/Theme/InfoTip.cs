@@ -47,6 +47,9 @@ public static class InfoTip
     private static readonly DependencyProperty ClickTipProperty = DependencyProperty.RegisterAttached(
         "ClickTip", typeof(ToolTip), typeof(InfoTip), new PropertyMetadata(null));
 
+    private static readonly DependencyProperty CleanupProperty = DependencyProperty.RegisterAttached(
+        "Cleanup", typeof(Action), typeof(InfoTip), new PropertyMetadata(null));
+
     /// <summary>Открытая щелчком подсказка значка; <c>null</c> — не открыта. Для тестов.</summary>
     internal static ToolTip? ClickTipOf(DependencyObject element) => (ToolTip?)element.GetValue(ClickTipProperty);
 
@@ -105,9 +108,55 @@ public static class InfoTip
             Placement = PlacementMode.Bottom,
         };
 
+        // Закрываем открытую кликом подсказку при Alt+Tab, Escape или прокрутке,
+        // чтобы она не повисала поверх других окон без события MouseLeave.
+        var window = Window.GetWindow(element);
+        var scroller = FindAncestorScrollViewer(element);
+
+        void OnDeactivated(object? _, EventArgs __) => Close(element);
+        void OnKeyDown(object _, KeyEventArgs ke)
+        {
+            if (ke.Key == Key.Escape)
+                Close(element);
+        }
+        void OnScroll(object _, ScrollChangedEventArgs se)
+        {
+            if (Math.Abs(se.VerticalChange) > 0.5 || Math.Abs(se.HorizontalChange) > 0.5)
+                Close(element);
+        }
+
+        if (window is not null)
+        {
+            window.Deactivated += OnDeactivated;
+            window.PreviewKeyDown += OnKeyDown;
+        }
+        if (scroller is not null)
+            scroller.ScrollChanged += OnScroll;
+
+        element.SetValue(CleanupProperty, (Action)(() =>
+        {
+            if (window is not null)
+            {
+                window.Deactivated -= OnDeactivated;
+                window.PreviewKeyDown -= OnKeyDown;
+            }
+            if (scroller is not null)
+                scroller.ScrollChanged -= OnScroll;
+        }));
+
         ToolTipService.SetIsEnabled(element, false);
         element.SetValue(ClickTipProperty, tip);
         tip.IsOpen = true;
+    }
+
+    private static ScrollViewer? FindAncestorScrollViewer(DependencyObject start)
+    {
+        for (var cur = System.Windows.Media.VisualTreeHelper.GetParent(start); cur is not null; cur = System.Windows.Media.VisualTreeHelper.GetParent(cur))
+        {
+            if (cur is ScrollViewer sv)
+                return sv;
+        }
+        return null;
     }
 
     // Открытая щелчком живёт, пока мышь над значком: так же, как наведённая.
@@ -119,6 +168,12 @@ public static class InfoTip
 
     private static void Close(FrameworkElement element)
     {
+        if (element.GetValue(CleanupProperty) is Action cleanup)
+        {
+            element.ClearValue(CleanupProperty);
+            cleanup();
+        }
+
         if (element.GetValue(ClickTipProperty) is not ToolTip tip)
             return;
 

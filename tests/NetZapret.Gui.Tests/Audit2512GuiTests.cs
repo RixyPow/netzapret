@@ -439,6 +439,213 @@ public sealed class Audit2512GuiTests
         });
     }
 
+    [Fact]
+    public void ConfirmDialog_destructive_defaults_to_cancel_and_exposes_AutomationPeer()
+    {
+        Sta.Run(() =>
+        {
+            var danger = new ConfirmDialog("Удалить?", "Действие необратимо.", "Удалить", "Отмена", ConfirmTone.Danger, destructive: true);
+            var confirmBtn = (Button)danger.FindName("ConfirmButton");
+            var cancelBtn = (Button)danger.FindName("CancelButton");
+
+            Assert.False(confirmBtn.IsDefault);
+            Assert.True(cancelBtn.IsDefault);
+            Assert.True(cancelBtn.IsCancel);
+            Assert.NotNull(System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(danger));
+            danger.Close();
+
+            var neutral = new ConfirmDialog("Сохранить?", "Применить правки.", "Да", "Отмена", ConfirmTone.Neutral, destructive: false);
+            Assert.True(((Button)neutral.FindName("ConfirmButton")).IsDefault);
+            Assert.False(((Button)neutral.FindName("CancelButton")).IsDefault);
+            neutral.Close();
+        });
+    }
+
+    [Fact]
+    public void DerivedAccentFill_preserves_AA_contrast_for_all_shipped_themes()
+    {
+        var themesRoot = FindThemesRoot();
+
+        Sta.Run(() =>
+        {
+            foreach (var id in ThemeLoader.Shipped)
+            {
+                var loaded = ThemeLoader.Load(id, themesRoot);
+                Assert.True(loaded.Ok, $"Тема {id} не загрузилась: {string.Join("; ", loaded.Problems)}");
+
+                var problems = new List<string>();
+                var dict = Themes.Build(loaded.Theme!, problems, skipBackdrop: true);
+                var onAccent = Assert.IsType<Color>(dict["OnAccentColor"]);
+                var hover = Assert.IsType<Color>(dict["AccentFillHoverColor"]);
+                var pressed = Assert.IsType<Color>(dict["AccentFillPressedColor"]);
+
+                var tcOn = new ThemeColor(onAccent.A, onAccent.R, onAccent.G, onAccent.B);
+                var tcHover = new ThemeColor(hover.A, hover.R, hover.G, hover.B);
+                var tcPressed = new ThemeColor(pressed.A, pressed.R, pressed.G, pressed.B);
+
+                double hoverRatio = ThemeContrast.Ratio(tcOn.Luminance, tcHover.Luminance);
+                double pressedRatio = ThemeContrast.Ratio(tcOn.Luminance, tcPressed.Luminance);
+
+                Assert.True(hoverRatio >= 4.5,
+                    $"Контраст OnAccent на AccentFillHover в теме «{id}» ниже 4.5: {hoverRatio:0.00}");
+                Assert.True(pressedRatio >= 4.5,
+                    $"Контраст OnAccent на AccentFillPressed в теме «{id}» ниже 4.5: {pressedRatio:0.00}");
+            }
+        });
+    }
+
+    [Fact]
+    public void Emblem_SingleTrayIco_renders_one_frame_at_requested_size_and_caches()
+    {
+        Sta.Run(() =>
+        {
+            var (top, band, bottom) = Emblem.Default;
+            var a = Emblem.SingleTrayIco(20, top, band, bottom);
+            var b = Emblem.SingleTrayIco(20, top, band, bottom);
+
+            Assert.Same(a, b);
+            using var ms = new MemoryStream(a);
+            var decoder = new IconBitmapDecoder(ms, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+            var frame = Assert.Single(decoder.Frames);
+            Assert.Equal(20, frame.PixelWidth);
+            Assert.Equal(20, frame.PixelHeight);
+        });
+    }
+
+    [Fact]
+    public void LogView_filters_loaded_lines_and_toggles_word_wrap()
+    {
+        Sta.Run(() =>
+        {
+            var view = new LogView { Width = 840, Height = 520 };
+            var window = OffScreenWindow(view);
+            window.Show();
+            Pump(60);
+
+            typeof(LogView).GetField("_loadedExists", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(view, true);
+            typeof(LogView).GetField("_loadedPath", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(view, "runtime\\test.log");
+            typeof(LogView).GetField("_loadedLines", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(view, new[]
+            {
+                "INFO startup ok",
+                "WARN dns timeout on cloudflare",
+                "ERROR winws2 failed to start",
+            });
+
+            var searchBox = (TextBox)view.FindName("SearchBox");
+            var textBox = (TextBox)view.FindName("Text");
+            var wrapToggle = (ToggleButton)view.FindName("WrapToggle");
+
+            searchBox.Text = "cloudflare";
+            Pump(30);
+            Assert.Contains("cloudflare", textBox.Text);
+            Assert.DoesNotContain("winws2", textBox.Text);
+
+            wrapToggle.IsChecked = true;
+            typeof(LogView).GetMethod("OnWrapToggle", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(view, [wrapToggle, new RoutedEventArgs()]);
+            Assert.Equal(TextWrapping.Wrap, textBox.TextWrapping);
+
+            window.Hide();
+        });
+    }
+
+    [Fact]
+    public void DnsSurveyWindow_shows_empty_state_and_emits_ResolverChosen()
+    {
+        Sta.Run(() =>
+        {
+            var win = new DnsSurveyWindow { Left = -6000, Top = 0, ShowInTaskbar = false };
+            try
+            {
+                var cf = NetZapret.Proxy.DnsSurvey.All.First(p => p.Name == "Cloudflare");
+                var row = new NetZapret.Proxy.DnsSurveyRow { Provider = cf, DohMs = 12.0, DotMs = 9.0, UdpMs = 4.0 };
+                win.DisplaySnapshot([row], "OK", DateTime.Now);
+
+                var search = (TextBox)win.FindName("SearchBox");
+                var empty = (TextBlock)win.FindName("EmptyText");
+
+                search.Text = "нет-такого-провайдера";
+                Assert.Equal(Visibility.Visible, empty.Visibility);
+
+                search.Text = "Cloud";
+                Assert.Equal(Visibility.Collapsed, empty.Visibility);
+
+                NetZapret.Proxy.DnsProvider? chosen = null;
+                win.ResolverChosen += p => chosen = p;
+
+                var surveyRow = SurveyRow.From(row);
+                var btn = new Button { DataContext = surveyRow };
+                typeof(DnsSurveyWindow).GetMethod("OnRowClick", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(win, [btn, new RoutedEventArgs()]);
+                Assert.NotNull(chosen);
+                Assert.Equal("Cloudflare", chosen!.Name);
+            }
+            finally
+            {
+                win.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public void All_Gui_Windows_override_OnCreateAutomationPeer()
+    {
+        var windowTypes = typeof(MainWindow).Assembly
+            .GetTypes()
+            .Where(t => !t.IsAbstract && typeof(Window).IsAssignableFrom(t))
+            .OrderBy(t => t.Name, StringComparer.Ordinal)
+            .ToList();
+
+        Assert.NotEmpty(windowTypes);
+
+        var missing = windowTypes
+            .Where(t => t.GetMethod("OnCreateAutomationPeer", BindingFlags.Instance | BindingFlags.NonPublic)?.DeclaringType != t)
+            .Select(t => t.Name)
+            .ToList();
+
+        Assert.Empty(missing);
+    }
+
+    [Fact]
+    public void ThemeEditorWindow_disables_HomeResetButton_when_HomeWide_is_true()
+    {
+        var themesRoot = FindThemesRoot();
+
+        Sta.Run(() =>
+        {
+            var prev = Themes.Current;
+            try
+            {
+                var dark = ThemeLoader.Load("dark", themesRoot).Theme!;
+                var editor = new ThemeEditorWindow(dark with { HomeFullWidth = true }, editing: null);
+                try
+                {
+                    var resetBtn = (Button)editor.FindName("HomeResetButton");
+                    Assert.False(resetBtn.IsEnabled);
+                }
+                finally
+                {
+                    editor.Close();
+                }
+            }
+            finally
+            {
+                Themes.Apply(prev);
+            }
+        });
+    }
+
+    private static string FindThemesRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            var candidate = System.IO.Path.Combine(dir.FullName, "themes");
+            if (File.Exists(System.IO.Path.Combine(dir.FullName, "NetZapret.sln")) && Directory.Exists(candidate))
+                return candidate;
+            dir = dir.Parent;
+        }
+        throw new DirectoryNotFoundException("Не найдена папка themes репозитория.");
+    }
+
     private static Window OffScreenWindow(UIElement content) => new()
     {
         SizeToContent = SizeToContent.WidthAndHeight,

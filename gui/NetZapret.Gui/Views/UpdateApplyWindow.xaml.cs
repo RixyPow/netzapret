@@ -81,6 +81,7 @@ public partial class UpdateApplyWindow : Window
     public UpdateApplyWindow(ApplyOptions options)
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         _options = options;
         _rollback = UpdateRollback.IsDowngrade(options.From, options.To);

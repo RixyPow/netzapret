@@ -22,7 +22,16 @@ internal static class ModUiBridge
             createCard: CreateNativeCard,
             configureTextBox: ConfigureTextBox,
             configurePasswordBox: ConfigurePasswordBox,
-            setLeadGlyph: ButtonGlyph.SetLead);
+            setLeadGlyph: ButtonGlyph.SetLead,
+            confirm: (owner, title, message, confirmText, cancelText, destructive) =>
+                Views.ConfirmDialog.Ask(
+                    owner,
+                    title,
+                    message,
+                    confirmText,
+                    cancelText,
+                    destructive ? Views.ConfirmTone.Danger : Views.ConfirmTone.Warn,
+                    destructive));
     }
 
     private static Border CreateNativeCard()

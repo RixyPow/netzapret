@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -104,6 +105,8 @@ internal sealed record TrayStatus(
 /// </remarks>
 public partial class TrayMenu : Window
 {
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+
     private readonly Action _toggle;
     private readonly Action<WorkMode> _chooseMode;
     private readonly Action _showWindow;
@@ -418,6 +421,7 @@ public partial class TrayMenu : Window
         Card.Background = backdrop ?? (Brush)Brushes.Transparent;
         Plate.Background = Tint(density);
 
+        UiStallWatch.NotifyWindowVisible();
         Show();
         Activate();
         Motion.PopupOpen(Card, CardSlide, fromY: 8, ms: 150);

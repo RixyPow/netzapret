@@ -167,10 +167,10 @@ internal static class TextCopy
     }
 
     /// <summary>
-    /// В буфер обмена, с повтором: его держит другая программа — частое дело
-    /// у менеджеров буфера, и тогда Windows отказывает на долю секунды.
+    /// В буфер обмена, с асинхронным повтором без <c>Thread.Sleep</c> на потоке окна:
+    /// менеджеры буфера иногда держат его долю секунды, но поток WPF при этом не замирает.
     /// </summary>
-    private static void Copy(string text)
+    private static async void Copy(string text)
     {
         for (int attempt = 0; attempt < 5; attempt++)
         {
@@ -179,9 +179,14 @@ internal static class TextCopy
                 Clipboard.SetText(text);
                 return;
             }
-            catch (ExternalException)
+            catch (ExternalException) when (attempt < 4)
             {
-                Thread.Sleep(60);
+                try { await Task.Delay(60); }
+                catch (Exception) { return; }
+            }
+            catch (Exception)
+            {
+                return;
             }
         }
     }

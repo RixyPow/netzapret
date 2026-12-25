@@ -536,6 +536,7 @@ public partial class CheckView : UserControl
             // кнопок: уйти и вернуться не должно выглядеть как «ничего не было».
             Status.Text = _status;
             Sections.ItemsSource = _sections;
+            RefreshThemeIfNeeded();
             Search.Text = _query;
             Recount();
             ShowTiles();
@@ -567,17 +568,91 @@ public partial class CheckView : UserControl
         };
     }
 
+    private readonly record struct ThemePalette(Brush Accent, Brush Warn, Brush Danger, Brush Muted, Brush Faint, Brush Text);
+
+    private static ThemePalette? _lastThemePalette;
+
+    private ThemePalette CapturePalette() => new(
+        (Brush)FindResource("Accent"),
+        (Brush)FindResource("Warn"),
+        (Brush)FindResource("Danger"),
+        (Brush)FindResource("Muted"),
+        (Brush)FindResource("Faint"),
+        (Brush)FindResource("Text"));
+
+    private static Brush RemapBrush(Brush current, ThemePalette prev, ThemePalette next)
+    {
+        if (ReferenceEquals(current, prev.Accent)) return next.Accent;
+        if (ReferenceEquals(current, prev.Warn)) return next.Warn;
+        if (ReferenceEquals(current, prev.Danger)) return next.Danger;
+        if (ReferenceEquals(current, prev.Muted)) return next.Muted;
+        if (ReferenceEquals(current, prev.Faint)) return next.Faint;
+        if (ReferenceEquals(current, prev.Text)) return next.Text;
+
+        if (current is SolidColorBrush scb)
+        {
+            var c = scb.Color;
+            if (prev.Accent is SolidColorBrush a && a.Color == c) return next.Accent;
+            if (prev.Warn is SolidColorBrush w && w.Color == c) return next.Warn;
+            if (prev.Danger is SolidColorBrush d && d.Color == c) return next.Danger;
+            if (prev.Muted is SolidColorBrush m && m.Color == c) return next.Muted;
+            if (prev.Faint is SolidColorBrush f && f.Color == c) return next.Faint;
+            if (prev.Text is SolidColorBrush t && t.Color == c) return next.Text;
+        }
+
+        return current;
+    }
+
+    private void RefreshThemeIfNeeded()
+    {
+        var next = CapturePalette();
+        if (_lastThemePalette is not { } prev)
+        {
+            _lastThemePalette = next;
+            return;
+        }
+
+        if (ReferenceEquals(prev.Accent, next.Accent) && ReferenceEquals(prev.Text, next.Text))
+            return;
+
+        _lastThemePalette = next;
+
+        Brush Find(string key) => (Brush)FindResource(key);
+        foreach (var row in Collected)
+        {
+            row.RefreshTheme(Find, Tint);
+
+            for (int i = 0; i < row.Paths.Count; i++)
+                row.Paths[i] = row.Paths[i] with { Ink = RemapBrush(row.Paths[i].Ink, prev, next) };
+
+            for (int i = 0; i < row.FixLines.Count; i++)
+                row.FixLines[i] = row.FixLines[i] with { Ink = RemapBrush(row.FixLines[i].Ink, prev, next) };
+
+            if (row.FixInk is { } fixInk)
+                row.FixInk = RemapBrush(fixInk, prev, next);
+        }
+
+        if (_setupRow is not null)
+            _setupRow = _setupRow with { Color = RemapBrush(_setupRow.Color, prev, next) };
+
+        if (_sections.Count > 0)
+        {
+            _sections = _sections
+                .Select(s => s with { Color = RemapBrush(s.Color, prev, next) })
+                .ToList();
+            Sections.ItemsSource = _sections;
+        }
+
+        if (_selected is not null)
+            ShowPanel(_selected);
+    }
+
     private void OnThemeChanged()
     {
         if (!Dispatcher.CheckAccess() || !IsLoaded)
             return;
 
-        Brush Find(string key) => (Brush)FindResource(key);
-        foreach (var row in Collected)
-            row.RefreshTheme(Find, Tint);
-
-        if (_selected is not null)
-            ShowPanel(_selected);
+        RefreshThemeIfNeeded();
     }
 
     private void OnCollected(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)

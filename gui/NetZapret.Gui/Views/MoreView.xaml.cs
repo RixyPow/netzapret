@@ -316,13 +316,8 @@ public partial class MoreView : UserControl
         return state is not null && state.IsSupervisorAlive();
     }
 
-    private static bool Confirm(string question) =>
-        MessageBox.Show(
-            question,
-            "NetZapret",
-            MessageBoxButton.YesNo,
-            MessageBoxImage.Warning,
-            MessageBoxResult.No) == MessageBoxResult.Yes;
+    private bool Confirm(string question) =>
+        ConfirmDialog.Ask(this, "Подтверждение сброса", question, "Сбросить", "Отмена", ConfirmTone.Warn, destructive: true);
 
     /// <summary>
     /// Отодвигает файл в сторону вместо удаления.
@@ -569,16 +564,15 @@ public partial class MoreView : UserControl
             return;
 
         var fileName = Path.GetFileName(dialog.FileName);
-        var answer = MessageBox.Show(
-            Window.GetWindow(this),
-            $"Установить NetZapret из архива «{fileName}»?\n\n"
-            + "Движки остановятся на время замены файлов — соединения на несколько секунд оборвутся. "
-            + "Подписки, настройки, свои маршруты и пины сохранятся.",
-            "Установка из файла .zip",
-            MessageBoxButton.YesNo,
-            MessageBoxImage.Question);
-
-        if (answer != MessageBoxResult.Yes)
+        if (!ConfirmDialog.Ask(
+                this,
+                "Установка из файла .zip",
+                $"Установить NetZapret из архива «{fileName}»?\n\n"
+                + "Движки остановятся на время замены файлов — соединения на несколько секунд оборвутся. "
+                + "Подписки, настройки, свои маршруты и пины сохранятся.",
+                "Установить",
+                "Отмена",
+                ConfirmTone.Warn))
             return;
 
         LocalUpdateButton.IsEnabled = false;

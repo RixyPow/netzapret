@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using NetZapret.Core;
@@ -34,6 +35,8 @@ internal sealed record RoutesSettingsActions(
 /// </remarks>
 public partial class RoutesSettingsWindow : Window
 {
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+
     private readonly RoutesSettingsActions? _actions;
     private bool _syncingSort;
     /// <summary>
@@ -60,6 +63,7 @@ public partial class RoutesSettingsWindow : Window
     {
         _actions = actions;
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         MaxHeight = Math.Min(MaxHeight, SystemParameters.WorkArea.Height - 40);
 

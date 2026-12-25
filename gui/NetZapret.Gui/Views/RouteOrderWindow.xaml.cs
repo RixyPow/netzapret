@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
@@ -17,6 +18,8 @@ namespace NetZapret.Gui.Views;
 /// </summary>
 public partial class RouteOrderWindow : Window
 {
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+
     private readonly Action? _onReordered;
     private readonly string _rulesPath;
     private readonly string _settingsPath;
@@ -43,6 +46,7 @@ public partial class RouteOrderWindow : Window
         Func<AppSettings, UserRulesFile, RuleEngine>? reloadEngine = null)
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         MaxHeight = Math.Min(860, SystemParameters.WorkArea.Height - 40);
         _onReordered = onReordered;

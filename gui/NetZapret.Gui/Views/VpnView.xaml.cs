@@ -169,6 +169,7 @@ public sealed record QuickTile(
 
 /// <summary>Строка «Недавних серверов»: флаг, а нет его — буквы страны; у WARP — логотип Cloudflare.</summary>
 public sealed record RecentRow(
+    string Tag,
     string Name,
     string Mark,
     FontFamily MarkFont,
@@ -1774,15 +1775,26 @@ public partial class VpnView : UserControl, IConfigRefreshable
     /// сервера вместе с отступами — ~800 точек, и имени нужно ещё ~250.
     /// </remarks>
     private const double WideFrom = 1100;
+    private const double ReliabilityFrom = 680;
     private const double CompactRowBelow = 1040;
     private const double StackRecentBelow = 720;
     private const double StackSubsHeaderBelow = 760;
     private const double StackTwoFeaturesBelow = 960;
-    private const double StackThreeFeaturesBelow = 1180;
+    private const double StackThreeFeaturesBelow = 1280;
+
+    public static readonly DependencyProperty ReliabilityShownProperty = DependencyProperty.Register(
+        nameof(ReliabilityShown), typeof(Visibility), typeof(VpnView), new PropertyMetadata(Visibility.Visible));
+
+    public Visibility ReliabilityShown
+    {
+        get => (Visibility)GetValue(ReliabilityShownProperty);
+        private set => SetValue(ReliabilityShownProperty, value);
+    }
 
     private double _lastWidth;
     private bool _hasRecent;
     private bool? _lastWide;
+    private bool? _lastReliability;
     private bool? _lastCompactHeader;
     private bool? _lastStackedRecent;
     private bool? _lastNarrowTop;
@@ -1802,6 +1814,13 @@ public partial class VpnView : UserControl, IConfigRefreshable
             _lastWide = wide;
             WideShown = wide ? Visibility.Visible : Visibility.Collapsed;
             NarrowShown = wide ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        bool showReliability = width >= ReliabilityFrom;
+        if (_lastReliability != showReliability)
+        {
+            _lastReliability = showReliability;
+            ReliabilityShown = showReliability ? Visibility.Visible : Visibility.Collapsed;
         }
 
         bool narrowTop = width < 660;
@@ -2989,13 +3008,14 @@ public partial class VpnView : UserControl, IConfigRefreshable
 
     private void ConfirmRemoveKeys()
     {
-        var answer = MessageBox.Show(
-            $"Удалить все отдельные ключи ({_book.Keys.Count})? Их серверы уйдут из пула, а ключи придётся вставлять заново.",
-            "Удалить ключи",
-            MessageBoxButton.OKCancel,
-            MessageBoxImage.Question);
-
-        if (answer != MessageBoxResult.OK)
+        if (!ConfirmDialog.Ask(
+                this,
+                "Удалить ключи?",
+                $"Удалить все отдельные ключи ({_book.Keys.Count})? Их серверы уйдут из пула, а ключи придётся вставлять заново.",
+                "Удалить",
+                "Отмена",
+                ConfirmTone.Danger,
+                destructive: true))
             return;
 
         SubscriptionBook.SaveKeys([], true);
@@ -3009,14 +3029,15 @@ public partial class VpnView : UserControl, IConfigRefreshable
         bool isLocal = _rows.FirstOrDefault(r => r.Entry.Name == name) is { } row
             && LocalSubscriptions.IsLocal(row.Entry.Url);
 
-        var answer = MessageBox.Show(
-            $"Удалить подписку «{name}»? Её серверы уйдут из пула, а "
-            + (isLocal ? "файл придётся загрузить заново." : "ссылку придётся вставлять заново."),
-            "Удалить подписку",
-            MessageBoxButton.OKCancel,
-            MessageBoxImage.Question);
-
-        if (answer == MessageBoxResult.OK)
+        if (ConfirmDialog.Ask(
+                this,
+                "Удалить подписку?",
+                $"Удалить подписку «{name}»? Её серверы уйдут из пула, а "
+                + (isLocal ? "файл придётся загрузить заново." : "ссылку придётся вставлять заново."),
+                "Удалить",
+                "Отмена",
+                ConfirmTone.Danger,
+                destructive: true))
             Remove(name);
     }
 
@@ -3772,6 +3793,7 @@ public partial class VpnView : UserControl, IConfigRefreshable
         // до двадцати пяти штук. Замер 10.11: перекладки окна при заходе —
         // 144–163 мс вместо 204–219. Плитка — запись, сравнивается по значению;
         // кисти, шрифты и флаги у равных плиток — те же объекты.
+        QuickCard.Visibility = _rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         QuickStrip.Visibility = tiles.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
 
         if (QuickServers.ItemsSource is not List<QuickTile> shown || !shown.SequenceEqual(tiles))
@@ -3905,6 +3927,19 @@ public partial class VpnView : UserControl, IConfigRefreshable
         }
     }
 
+    private void OnRecentClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: string tag } || string.IsNullOrWhiteSpace(tag))
+            return;
+
+        if (_paused)
+            return;
+
+        var row = _rows.SelectMany(r => r.Servers).FirstOrDefault(s => s.Tag == tag);
+        if (row is not null)
+            Choose(row);
+    }
+
     private string? _recentShown;
 
     /// <summary>«Недавние серверы»: последние выходы из журнала с прокруткой, свежие первыми.</summary>
@@ -3937,6 +3972,7 @@ public partial class VpnView : UserControl, IConfigRefreshable
             var flag = !warp && country.Length == 2 ? FlagImages.For(country) : null;
 
             return new RecentRow(
+                seen.Tag,
                 Short(name.Length > 0 ? name : seen.Tag),
                 country.Length == 2 ? country : "•",
                 text,

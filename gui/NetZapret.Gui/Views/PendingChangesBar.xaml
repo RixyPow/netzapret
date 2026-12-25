@@ -9,7 +9,7 @@
         <!-- Стиль компактной кнопки отката в Popover и карточки статуса в сайдбаре. -->
         <Style x:Key="PendingStatusButton" TargetType="Button">
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Focusable" Value="False" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -42,7 +42,7 @@
 
         <Style x:Key="PendingIconSquare" TargetType="Button">
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Focusable" Value="False" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
             <Setter Property="Height" Value="36" />
             <Setter Property="Foreground" Value="{DynamicResource Muted}" />
             <Setter Property="Template">
@@ -76,7 +76,7 @@
 
         <Style x:Key="PendingRevertButton" TargetType="Button">
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Focusable" Value="False" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
             <Setter Property="Width" Value="30" />
             <Setter Property="Height" Value="30" />
             <Setter Property="ToolTip" Value="Отменить изменение" />
@@ -116,7 +116,7 @@
 
         <Style x:Key="PendingLinkButton" TargetType="Button">
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Focusable" Value="False" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
             <Setter Property="Foreground" Value="{DynamicResource Muted}" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="Template">

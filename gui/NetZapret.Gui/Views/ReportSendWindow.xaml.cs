@@ -36,6 +36,7 @@ public partial class ReportSendWindow : Window
         string? initialDescription = null)
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         _report = report;
         _tunnelProxy = tunnelProxy;

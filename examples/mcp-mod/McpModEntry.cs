@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
@@ -363,11 +364,10 @@ public sealed class McpModEntry : IMod
 
         var rollbackLastBtn = ModUi.DangerButton("Откатить последний снимок", () =>
         {
-            if (MessageBox.Show(
-                    "Откатить настройки к последнему снимку перед правками ИИ и перезапустить движки?",
+            if (!ConfirmDestructive(
                     "Откат снимка",
-                    MessageBoxButton.YesNo,
-                    MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                    "Откатить настройки к последнему снимку перед правками ИИ и перезапустить движки?",
+                    "Откатить"))
                 return;
 
             rollbackStatus.Text = "Выполняется откат к последнему снимку…";
@@ -465,8 +465,9 @@ public sealed class McpModEntry : IMod
         permsCard.Margin = new Thickness(0, 0, 0, 14);
         root.Children.Add(permsCard);
 
-        // --- Карточка 3: Подключение ИИ-клиентов (Segment + предпросмотр + 1 Primary) ---
+        // --- Карточка 3: Подключение ИИ-клиентов (Segment + предпросмотр с маскировкой токена) ---
         int connectIdx = 0;
+        bool revealToken = false;
         var connectBody = new StackPanel();
         var connectHead = new TextBlock { FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) };
         connectHead.Inlines.Add(new Run("Подключение ИИ-клиентов"));
@@ -486,30 +487,51 @@ public sealed class McpModEntry : IMod
         snippetBox.SetResourceReference(TextBox.FontFamilyProperty, "MonoFont");
         snippetBox.FontSize = 11.5;
 
-        string CurrentSnippet() => connectIdx switch
+        string CurrentSnippet(bool masked) => connectIdx switch
         {
             1 => BuildStdioClientConfigJson(),
-            2 => BuildClaudeCodeCliCommand(),
+            2 => BuildClaudeCodeCliCommand(masked),
             3 => BuildCodexCliCommand(),
-            _ => BuildHttpClientConfigJson(),
+            _ => BuildHttpClientConfigJson(masked),
         };
 
         var copyStatus = ModUi.Caption(string.Empty);
         copyStatus.Margin = new Thickness(0, 8, 0, 0);
         copyStatus.Visibility = Visibility.Collapsed;
 
+        Button? revealTokenBtn = null;
+        void UpdateSnippetDisplay()
+        {
+            bool hasToken = connectIdx is 0 or 2;
+            if (revealTokenBtn is not null)
+            {
+                revealTokenBtn.Visibility = hasToken ? Visibility.Visible : Visibility.Collapsed;
+                revealTokenBtn.Content = revealToken ? "Скрыть токен" : "Показать токен";
+            }
+
+            snippetBox.Text = CurrentSnippet(masked: !revealToken);
+        }
+
         var connectBar = new WrapPanel { Orientation = Orientation.Horizontal };
         var (clientSegBox, _) = ModUi.SegmentGroup(["HTTP JSON", "stdio-мостик", "Claude Code", "Codex CLI"], 0, idx =>
         {
             connectIdx = idx;
-            snippetBox.Text = CurrentSnippet();
+            UpdateSnippetDisplay();
         });
         clientSegBox.Margin = new Thickness(0, 0, 10, 4);
         connectBar.Children.Add(clientSegBox);
 
+        revealTokenBtn = ModUi.GhostButton("Показать токен", () =>
+        {
+            revealToken = !revealToken;
+            UpdateSnippetDisplay();
+        }, ModIcon.FromGlyph("\uE7B3"), "Показать или скрыть Bearer-токен в предпросмотре (при копировании всегда копируется настоящий токен)");
+        revealTokenBtn.Margin = new Thickness(0, 0, 8, 4);
+        connectBar.Children.Add(revealTokenBtn);
+
         var copyConfigBtn = ModUi.PrimaryButton("Скопировать", () =>
         {
-            var ok = CopyText(CurrentSnippet());
+            var ok = CopyText(CurrentSnippet(masked: false));
             copyStatus.Text = ok
                 ? "Конфигурация скопирована в буфер обмена."
                 : "Не удалось записать в буфер обмена.";
@@ -610,8 +632,22 @@ public sealed class McpModEntry : IMod
         var logCard = ModUi.Card(logBody);
         root.Children.Add(logCard);
 
-        // Живой 1-секундный таймер тикает только пока открыта плашка ожидания подтверждения.
+        // Живой 1-секундный таймер тикает только пока окно видно и открыта плашка подтверждения.
         var pendingTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        Window? hostWindow = null;
+
+        bool IsWindowShown() =>
+            root.IsLoaded
+            && (hostWindow is null || (hostWindow.IsVisible && hostWindow.WindowState != WindowState.Minimized));
+
+        void SyncPendingTimer()
+        {
+            bool shouldRun = pendingPanel.Visibility == Visibility.Visible && IsWindowShown();
+            if (shouldRun && !pendingTimer.IsEnabled)
+                pendingTimer.Start();
+            else if (!shouldRun && pendingTimer.IsEnabled)
+                pendingTimer.Stop();
+        }
 
         void Refresh()
         {
@@ -633,7 +669,7 @@ public sealed class McpModEntry : IMod
             if (!portBox.IsKeyboardFocusWithin)
                 portBox.Text = _settings.Port.ToString();
 
-            snippetBox.Text = CurrentSnippet();
+            UpdateSnippetDisplay();
 
             var (traceFiles, traceBytes) = _traces?.GetStats() ?? (0, 0);
             traceStatsText.Text = traceFiles == 0
@@ -666,15 +702,17 @@ public sealed class McpModEntry : IMod
             {
                 pendingText.Text = $"Ожидается подтверждение: «{pending.Reason}» (автооткат через ~{pending.SecondsRemaining} с).";
                 pendingPanel.Visibility = Visibility.Visible;
-                if (root.IsLoaded && !pendingTimer.IsEnabled)
-                    pendingTimer.Start();
+                // Пока открыта плашка подтверждения с главной кнопкой, понижаем «Скопировать» до Ghost,
+                // чтобы на экране всегда оставалась одна Primary-кнопка.
+                copyConfigBtn.SetResourceReference(FrameworkElement.StyleProperty, "Ghost");
             }
             else
             {
                 pendingPanel.Visibility = Visibility.Collapsed;
-                if (pendingTimer.IsEnabled)
-                    pendingTimer.Stop();
+                copyConfigBtn.SetResourceReference(FrameworkElement.StyleProperty, "Primary");
             }
+
+            SyncPendingTimer();
 
             List<McpCallRecord> snap;
             int totalCalls;
@@ -699,11 +737,14 @@ public sealed class McpModEntry : IMod
 
         pendingTimer.Tick += (_, _) =>
         {
-            if (root.IsLoaded)
+            if (IsWindowShown())
                 Refresh();
             else
                 pendingTimer.Stop();
         };
+
+        void OnWindowVisibilityChanged(object? sender, DependencyPropertyChangedEventArgs e) => SyncPendingTimer();
+        void OnWindowStateChanged(object? sender, EventArgs e) => SyncPendingTimer();
 
         void OnRefresh() => root.Dispatcher.BeginInvoke(() =>
         {
@@ -715,11 +756,34 @@ public sealed class McpModEntry : IMod
         {
             UiRefreshRequested -= OnRefresh;
             UiRefreshRequested += OnRefresh;
+
+            var nextWindow = Window.GetWindow(root);
+            if (!ReferenceEquals(hostWindow, nextWindow))
+            {
+                if (hostWindow is not null)
+                {
+                    hostWindow.IsVisibleChanged -= OnWindowVisibilityChanged;
+                    hostWindow.StateChanged -= OnWindowStateChanged;
+                }
+                hostWindow = nextWindow;
+                if (hostWindow is not null)
+                {
+                    hostWindow.IsVisibleChanged += OnWindowVisibilityChanged;
+                    hostWindow.StateChanged += OnWindowStateChanged;
+                }
+            }
+
             Refresh();
         };
         root.Unloaded += (_, _) =>
         {
             UiRefreshRequested -= OnRefresh;
+            if (hostWindow is not null)
+            {
+                hostWindow.IsVisibleChanged -= OnWindowVisibilityChanged;
+                hostWindow.StateChanged -= OnWindowStateChanged;
+                hostWindow = null;
+            }
             pendingTimer.Stop();
         };
 
@@ -727,7 +791,10 @@ public sealed class McpModEntry : IMod
         return ModUi.PageScroll(root);
     }
 
-    private string BuildHttpClientConfigJson()
+    private string DisplayToken(bool masked) =>
+        masked ? "••••••••••••••••" : _settings.AuthToken;
+
+    private string BuildHttpClientConfigJson(bool masked = false)
     {
         var payload = new
         {
@@ -738,7 +805,7 @@ public sealed class McpModEntry : IMod
                     url = _server?.EndpointUrl ?? $"http://127.0.0.1:{_settings.Port}/mcp",
                     headers = new Dictionary<string, string>
                     {
-                        ["Authorization"] = $"Bearer {_settings.AuthToken}",
+                        ["Authorization"] = $"Bearer {DisplayToken(masked)}",
                     },
                 },
             },
@@ -777,11 +844,32 @@ public sealed class McpModEntry : IMod
         });
     }
 
-    private string BuildClaudeCodeCliCommand()
+    private string BuildClaudeCodeCliCommand(bool masked = false)
     {
         var url = _server?.EndpointUrl ?? $"http://127.0.0.1:{_settings.Port}/mcp";
-        return $"claude mcp add --transport http netzapret \"{url}\" --header \"Authorization: Bearer {_settings.AuthToken}\"";
+        return $"claude mcp add --transport http netzapret \"{url}\" --header \"Authorization: Bearer {DisplayToken(masked)}\"";
     }
+
+    // Изолированный вызов NoInlining сохраняет совместимость со старыми версиями NetZapret без ModUi.Confirm.
+    private static bool ConfirmDestructive(string title, string message, string confirmLabel)
+    {
+        try
+        {
+            return ConfirmDestructiveCore(title, message, confirmLabel);
+        }
+        catch (MissingMethodException)
+        {
+            return MessageBox.Show(message, title, MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+        }
+        catch (TypeLoadException)
+        {
+            return MessageBox.Show(message, title, MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool ConfirmDestructiveCore(string title, string message, string confirmLabel) =>
+        ModUi.Confirm(title, message, confirmLabel, "Отмена", destructive: true);
 
     private string BuildCodexCliCommand()
     {

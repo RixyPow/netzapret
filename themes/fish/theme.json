@@ -8,9 +8,10 @@
   "base": "dark",
   "homeFullWidth": true,
   "colors": {
-    "surface": "#CC161B22",
+    "surface": "#D9161B22",
     "muted": "#C9D1D9",
-    "faint": "#A3ACB6"
+    "faint": "#A3ACB6",
+    "danger": "#FF726B"
   },
   "background": {
     "image": "background.mp4",

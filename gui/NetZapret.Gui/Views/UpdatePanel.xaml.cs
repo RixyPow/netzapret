@@ -332,26 +332,24 @@ public partial class UpdatePanel : UserControl
             if (vanguardWarning is not null)
                 body += "\n\nВнимание: " + vanguardWarning;
 
-            var answer = MessageBox.Show(
-                body,
-                "NetZapret",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Warning,
-                MessageBoxResult.No);
-
-            if (answer != MessageBoxResult.Yes)
+            if (!ConfirmDialog.Ask(
+                    this,
+                    rollback ? "Подтверждение отката" : "Подтверждение обновления",
+                    body,
+                    "Продолжить",
+                    "Отмена",
+                    ConfirmTone.Warn))
                 return;
         }
         else if (vanguardWarning is not null)
         {
-            var answer = MessageBox.Show(
-                vanguardWarning + (rollback ? "\n\nПродолжить откат сейчас?" : "\n\nПродолжить установку обновления сейчас?"),
-                "NetZapret",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Warning,
-                MessageBoxResult.No);
-
-            if (answer != MessageBoxResult.Yes)
+            if (!ConfirmDialog.Ask(
+                    this,
+                    rollback ? "Подтверждение отката" : "Подтверждение обновления",
+                    vanguardWarning + (rollback ? "\n\nПродолжить откат сейчас?" : "\n\nПродолжить установку обновления сейчас?"),
+                    "Продолжить",
+                    "Отмена",
+                    ConfirmTone.Warn))
                 return;
         }
 

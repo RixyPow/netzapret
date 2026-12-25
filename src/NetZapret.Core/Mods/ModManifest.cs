@@ -262,7 +262,7 @@ public sealed record InstalledMod
 }
 
 /// <summary>Поиск установленных модов в папке <c>mods\</c>.</summary>
-public static class ModDiscovery
+public static partial class ModDiscovery
 {
     /// <summary>Папка модов по умолчанию относительно корня установки.</summary>
     public static string DefaultDirectory => "mods";
@@ -292,12 +292,16 @@ public static class ModDiscovery
     /// <summary>Проверяет, является ли файл или папка символической ссылкой / NTFS junction.</summary>
     public static bool IsReparsePoint(string path)
     {
+        if (string.IsNullOrEmpty(path))
+            return false;
+
         try
         {
-            if (!File.Exists(path) && !Directory.Exists(path))
-                return false;
-
             return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
         }
         catch (Exception)
         {
@@ -305,11 +309,11 @@ public static class ModDiscovery
         }
     }
 
-    private static readonly System.Text.RegularExpressions.Regex PresetArgSplitter =
-        new(@"\s+(?=--[A-Za-z])", System.Text.RegularExpressions.RegexOptions.Compiled);
+    [GeneratedRegex(@"\s+(?=--[A-Za-z])")]
+    private static partial Regex PresetArgSplitter();
 
-    private static readonly System.Text.RegularExpressions.Regex WhitespaceSplitter =
-        new(@"\s+", System.Text.RegularExpressions.RegexOptions.Compiled);
+    [GeneratedRegex(@"\s+")]
+    private static partial Regex WhitespaceSplitter();
 
     private static readonly HashSet<string> AllowedModWinwsFlags = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -378,7 +382,7 @@ public static class ModDiscovery
                 if (line.Length == 0 || line.StartsWith('#'))
                     continue;
 
-                foreach (var rawArg in PresetArgSplitter.Split(line))
+                foreach (var rawArg in PresetArgSplitter().Split(line))
                 {
                     var arg = rawArg.Trim();
                     if (arg.Length == 0)
@@ -391,7 +395,7 @@ public static class ModDiscovery
                             && !arg["--wf-raw-filter=".Length..].TrimStart().StartsWith('@'));
                     var tokens = allowSpaces
                         ? [arg]
-                        : WhitespaceSplitter.Split(arg);
+                        : WhitespaceSplitter().Split(arg);
 
                     foreach (var token in tokens)
                     {
@@ -846,57 +850,52 @@ public static class ModDiscovery
         }
 
         var files = new List<(string RelPath, string FullPath, long Length, long LastWriteTicksUtc)>();
-        var stack = new Stack<string>();
-        stack.Push(modDirectory);
+        var stack = new Stack<DirectoryInfo>();
+        stack.Push(new DirectoryInfo(modDirectory));
         bool allSettled = true;
         long settleThresholdTicks = DateTime.UtcNow.AddSeconds(-2).Ticks;
 
         while (stack.Count > 0)
         {
             var current = stack.Pop();
+            bool isRoot = string.Equals(current.FullName, modDirectory, StringComparison.OrdinalIgnoreCase);
 
-            foreach (var dir in Directory.EnumerateDirectories(current))
+            // Читаем FileSystemInfo за один проход FindNextFile: атрибуты (ReparsePoint),
+            // длина и LastWriteTimeUtc уже приходят из WIN32_FIND_DATA без повторных stat-вызовов.
+            foreach (var entry in current.EnumerateFileSystemInfos())
             {
-                if (IsReparsePoint(dir))
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
                 {
                     hasReparsePoint = true;
                     return null;
                 }
 
-                // Пользовательские настройки мода в корневой data\ не входят в хэш целостности.
-                if (string.Equals(current, modDirectory, StringComparison.OrdinalIgnoreCase)
-                    && string.Equals(Path.GetFileName(dir), "data", StringComparison.OrdinalIgnoreCase))
+                if (entry is DirectoryInfo subDir)
                 {
-                    continue;
+                    // Пользовательские настройки мода в корневой data\ не входят в хэш целостности.
+                    if (isRoot && string.Equals(subDir.Name, "data", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    stack.Push(subDir);
                 }
-
-                stack.Push(dir);
-            }
-
-            foreach (var file in Directory.EnumerateFiles(current))
-            {
-                if (IsReparsePoint(file))
+                else if (entry is FileInfo fileInfo)
                 {
-                    hasReparsePoint = true;
-                    return null;
+                    if (files.Count >= MaxModFiles)
+                    {
+                        tooManyFiles = true;
+                        return null;
+                    }
+
+                    long ticks = fileInfo.LastWriteTimeUtc.Ticks;
+
+                    // Файлы, изменённые менее 2 с назад, всегда пересчитываем с диска
+                    // (защита от перезаписи файла той же длины в пределах кванта NTFS).
+                    if (ticks > settleThresholdTicks)
+                        allSettled = false;
+
+                    var rel = Path.GetRelativePath(modDirectory, fileInfo.FullName).Replace('\\', '/').ToLowerInvariant();
+                    files.Add((rel, fileInfo.FullName, fileInfo.Length, ticks));
                 }
-
-                if (files.Count >= MaxModFiles)
-                {
-                    tooManyFiles = true;
-                    return null;
-                }
-
-                var info = new FileInfo(file);
-                long ticks = info.LastWriteTimeUtc.Ticks;
-
-                // Файлы, изменённые менее 2 с назад, всегда пересчитываем с диска
-                // (защита от перезаписи файла той же длины в пределах кванта NTFS).
-                if (ticks > settleThresholdTicks)
-                    allSettled = false;
-
-                var rel = Path.GetRelativePath(modDirectory, file).Replace('\\', '/').ToLowerInvariant();
-                files.Add((rel, file, info.Length, ticks));
             }
         }
 

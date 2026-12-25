@@ -117,6 +117,7 @@ public static class Emblem
     /// </remarks>
     private static readonly object IcoCacheLock = new();
     private static readonly Dictionary<(Color Top, Color Band, Color Bottom, bool TrayOnly), byte[]> IcoCache = [];
+    private static readonly Dictionary<(int Size, Color Top, Color Band, Color Bottom), byte[]> SingleIcoCache = [];
     private static readonly Dictionary<(int Size, Color Top, Color Band, Color Bottom), byte[]> EntryCache = [];
 
     public static byte[] Ico(Color top, Color band, Color bottom) =>
@@ -125,6 +126,51 @@ public static class Emblem
     /// <summary>Облегчённый .ico с размерами до 48×48 для трея и заголовка окна (без PNG 64/128/256).</summary>
     internal static byte[] TrayIco(Color top, Color band, Color bottom) =>
         BuildIco(TrayIconSizes, top, band, bottom, trayOnly: true);
+
+    /// <summary>
+    /// Одноразмерный .ico точно под <c>SystemInformation.SmallIconSize</c> трея:
+    /// один <c>RenderTargetBitmap</c> вместо шести на холодном старте и смене темы (25.12).
+    /// </summary>
+    internal static byte[] SingleTrayIco(int size, Color top, Color band, Color bottom)
+    {
+        int clamped = Math.Clamp(size, 16, 48);
+        var key = (clamped, top, band, bottom);
+
+        lock (IcoCacheLock)
+        {
+            if (SingleIcoCache.TryGetValue(key, out var cached))
+                return cached;
+        }
+
+        byte[]? data;
+        lock (IcoCacheLock)
+            EntryCache.TryGetValue(key, out data);
+
+        if (data is null)
+        {
+            data = Entry(Render(clamped, top, band, bottom));
+
+            lock (IcoCacheLock)
+            {
+                if (EntryCache.Count >= 96)
+                    EntryCache.Clear();
+
+                EntryCache[key] = data;
+            }
+        }
+
+        var bytes = PackIco([(clamped, data)]);
+
+        lock (IcoCacheLock)
+        {
+            if (SingleIcoCache.Count >= 32)
+                SingleIcoCache.Clear();
+
+            SingleIcoCache[key] = bytes;
+        }
+
+        return bytes;
+    }
 
     private static byte[] BuildIco(IReadOnlyList<int> sizes, Color top, Color band, Color bottom, bool trayOnly)
     {
@@ -162,6 +208,21 @@ public static class Emblem
             images.Add((size, data));
         }
 
+        var bytes = PackIco(images);
+
+        lock (IcoCacheLock)
+        {
+            if (IcoCache.Count >= 16)
+                IcoCache.Clear();
+
+            IcoCache[key] = bytes;
+        }
+
+        return bytes;
+    }
+
+    private static byte[] PackIco(IReadOnlyList<(int Size, byte[] Data)> images)
+    {
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream);
 
@@ -188,17 +249,7 @@ public static class Emblem
             writer.Write(data);
 
         writer.Flush();
-        var bytes = stream.ToArray();
-
-        lock (IcoCacheLock)
-        {
-            if (IcoCache.Count >= 16)
-                IcoCache.Clear();
-
-            IcoCache[key] = bytes;
-        }
-
-        return bytes;
+        return stream.ToArray();
     }
 
     private static byte[] Entry(BitmapSource image)

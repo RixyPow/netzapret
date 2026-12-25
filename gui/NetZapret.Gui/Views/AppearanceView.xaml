@@ -24,7 +24,7 @@
                 </Style>
             </Style.Resources>
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Focusable" Value="False" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -112,6 +112,7 @@
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
                                     <Button Tag="{Binding Id, Mode=OneTime}" Click="OnTheme" Margin="0,0,12,10" Cursor="Hand"
+                                            FocusVisualStyle="{StaticResource FocusRing}"
                                             ToolTip="{Binding Tip, Mode=OneTime}" Opacity="{Binding Fade, Mode=OneTime}">
                                         <Button.Template>
                                             <ControlTemplate TargetType="Button">

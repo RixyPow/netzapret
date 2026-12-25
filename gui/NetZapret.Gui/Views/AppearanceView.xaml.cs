@@ -26,6 +26,9 @@ public partial class AppearanceView : UserControl
 
         Loaded += async (_, _) =>
         {
+            Themes.Changed -= OnThemeChanged;
+            Themes.Changed += OnThemeChanged;
+
             int gen = ++_themeLoadGen;
             try
             {
@@ -47,6 +50,17 @@ public partial class AppearanceView : UserControl
                     Status.Text = "Темы не читаются: " + ex.GetBaseException().Message;
             }
         };
+
+        Unloaded += (_, _) => Themes.Changed -= OnThemeChanged;
+    }
+
+    private void OnThemeChanged()
+    {
+        if (!Dispatcher.CheckAccess() || !IsLoaded || _loadedThemes is null)
+            return;
+
+        // Перекрашиваем рамки и подписи плиток тем при живой смене палитры (в т. ч. из редактора тем).
+        ShowTiles(_loadedThemes, Themes.Current);
     }
 
     /// <summary>
@@ -559,11 +573,7 @@ public partial class AppearanceView : UserControl
         var owner = Window.GetWindow(this);
         var prompt = $"Удалить тему «{name}»?\n\nПапка themes\\{id} уйдёт в корзину Windows — оттуда её можно вернуть. Вместо неё встанет тёмная.";
 
-        var answer = owner is not null
-            ? MessageBox.Show(owner, prompt, "Удалить тему", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No)
-            : MessageBox.Show(prompt, "Удалить тему", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
-
-        if (answer != MessageBoxResult.Yes)
+        if (!ConfirmDialog.Ask(owner ?? (DependencyObject)this, "Удалить тему", prompt, "Удалить", "Отмена", ConfirmTone.Danger, destructive: true))
             return;
 
         _loadedThemes = null;

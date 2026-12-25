@@ -50,22 +50,46 @@ public static class ModUi
     private static Action<TextBox, string?, bool, bool>? _configureTextBox;
     private static Action<PasswordBox, string?>? _configurePasswordBox;
     private static Action<Button, string>? _setLeadGlyph;
+    private static Func<DependencyObject?, string, string, string, string, bool, bool>? _confirm;
 
     /// <summary>
     /// Регистрирует фабрики хоста NetZapret (настоящая карточка <c>Card</c> со стеклом и тенью,
-    /// встроенные подсказки <c>Hint</c> и значки <c>ButtonGlyph.Lead</c>).
+    /// встроенные подсказки <c>Hint</c>, значки <c>ButtonGlyph.Lead</c> и тематический <c>ConfirmDialog</c>).
     /// Вызывается самим приложением при запуске; сторонним модам вызывать не нужно.
     /// </summary>
     public static void ConfigureHost(
         Func<Border>? createCard = null,
         Action<TextBox, string?, bool, bool>? configureTextBox = null,
         Action<PasswordBox, string?>? configurePasswordBox = null,
-        Action<Button, string>? setLeadGlyph = null)
+        Action<Button, string>? setLeadGlyph = null,
+        Func<DependencyObject?, string, string, string, string, bool, bool>? confirm = null)
     {
         _createCard = createCard;
         _configureTextBox = configureTextBox;
         _configurePasswordBox = configurePasswordBox;
         _setLeadGlyph = setLeadGlyph;
+        if (confirm is not null)
+            _confirm = confirm;
+    }
+
+    /// <summary>Показывает тематическое окно подтверждения в стиле NetZapret (с откатом на MessageBox без хоста).</summary>
+    public static bool Confirm(
+        string title,
+        string message,
+        string confirmText = "Продолжить",
+        string cancelText = "Отмена",
+        bool destructive = false,
+        DependencyObject? owner = null)
+    {
+        if (_confirm is not null)
+            return _confirm(owner, title, message, confirmText, cancelText, destructive);
+
+        var ownerWindow = owner as Window ?? (owner is not null ? Window.GetWindow(owner) : null);
+        var image = destructive ? MessageBoxImage.Warning : MessageBoxImage.Question;
+        var res = ownerWindow is not null
+            ? MessageBox.Show(ownerWindow, message, title, MessageBoxButton.YesNo, image, MessageBoxResult.No)
+            : MessageBox.Show(message, title, MessageBoxButton.YesNo, image, MessageBoxResult.No);
+        return res == MessageBoxResult.Yes;
     }
 
     /// <summary>Крупный заголовок раздела (<c>Title</c>).</summary>

@@ -135,13 +135,13 @@ internal sealed class TrayIcon : IDisposable
     {
         Current = this;
 
-        // Меню — своё окно WPF (TrayMenu), а не ContextMenuStrip. Системное
-        // меню WinForms не видит словаря ресурсов, и цвета ему приходилось
-        // зашивать второй раз — первой тёмной палитрой, так что при любой
-        // другой теме меню оставалось чужим (владелец 24.09).
-        var (initialIcon, ownsIcon, initialColors) = InitialIcon();
+        // Ставим встроенный значок сразу, а перекраску в цвета темы переносим на
+        // DispatcherPriority.Loaded: синхронный RenderTargetBitmap до показа MainWindow
+        // запускал холодную инициализацию WPF/Direct3D на потоке окна и тормозил старт
+        // до 4,2 с (живой supervisor.log, 25.12).
+        var (initialIcon, ownsIcon) = OwnIcon();
         _ownsIcon = ownsIcon;
-        _lastIconColors = initialColors;
+        _lastIconColors = null;
 
         _icon = new NotifyIcon
         {
@@ -152,6 +152,7 @@ internal sealed class TrayIcon : IDisposable
 
         // Значок — в цветах эмблемы темы (21.10), и сменилась тема — сменился он.
         Themes.Changed += OnThemeChanged;
+        Application.Current?.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, OnThemeChanged);
 
         // Правой кнопкой — меню сразу. Левой — меню, только если второго
         // щелчка не было за время двойного щелчка системы: прежде меню
@@ -289,26 +290,14 @@ internal sealed class TrayIcon : IDisposable
     {
         try
         {
-            using var ico = new MemoryStream(Emblem.TrayIco(colors.Top, colors.Band, colors.Bottom));
-            return new Icon(ico, SystemInformation.SmallIconSize);
+            var size = SystemInformation.SmallIconSize;
+            using var ico = new MemoryStream(Emblem.SingleTrayIco(Math.Max(size.Width, size.Height), colors.Top, colors.Band, colors.Bottom));
+            return new Icon(ico, size);
         }
         catch (Exception)
         {
             return null;
         }
-    }
-
-    private static (
-        Icon Icon,
-        bool Owned,
-        (System.Windows.Media.Color Top, System.Windows.Media.Color Band, System.Windows.Media.Color Bottom)? Colors) InitialIcon()
-    {
-        var colors = Emblem.Current();
-        if (ThemedIcon(colors) is { } themed)
-            return (themed, true, colors);
-
-        var (own, owned) = OwnIcon();
-        return (own, owned, null);
     }
 
     private void OnThemeChanged()

@@ -1061,15 +1061,15 @@ public partial class DesyncView : UserControl, IConfigRefreshable
             return;
         }
 
-        var answer = MessageBox.Show(
-            $"Дописать в пресет «{settings.DescribePreset()}» строку подключения модуля {module}?\n\n"
-                + "Меняется одна строка в шапке файла, остальное остаётся как есть. "
-                + "Новые рецепты станут доступны при следующем запуске движков.",
-            "Подключить модуль",
-            MessageBoxButton.OKCancel,
-            MessageBoxImage.Question);
-
-        if (answer != MessageBoxResult.OK)
+        if (!ConfirmDialog.Ask(
+                this,
+                "Подключить модуль",
+                $"Дописать в пресет «{settings.DescribePreset()}» строку подключения модуля {module}?\n\n"
+                    + "Меняется одна строка в шапке файла, остальное остаётся как есть. "
+                    + "Новые рецепты станут доступны при следующем запуске движков.",
+                "Подключить",
+                "Отмена",
+                ConfirmTone.Neutral))
             return;
 
         try
@@ -1562,13 +1562,13 @@ public partial class DesyncView : UserControl, IConfigRefreshable
                     && !string.Equals(Path.GetFullPath(target), Path.GetFullPath(file),
                         StringComparison.OrdinalIgnoreCase))
                 {
-                    var answer = MessageBox.Show(
-                        $"Пресет «{Path.GetFileNameWithoutExtension(file)}» уже есть. Заменить?",
-                        "NetZapret",
-                        MessageBoxButton.YesNo,
-                        MessageBoxImage.Question);
-
-                    if (answer != MessageBoxResult.Yes)
+                    if (!ConfirmDialog.Ask(
+                            this,
+                            "Заменить пресет?",
+                            $"Пресет «{Path.GetFileNameWithoutExtension(file)}» уже есть. Заменить?",
+                            "Заменить",
+                            "Оставить прежний",
+                            ConfirmTone.Warn))
                     {
                         refused.Add($"{Path.GetFileName(file)} — оставлен прежний");
                         continue;

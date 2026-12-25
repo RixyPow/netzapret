@@ -2327,6 +2327,11 @@ public partial class DnsView : UserControl, IConfigRefreshable
             return;
         }
 
+        ChooseResolver(address);
+    }
+
+    private void ChooseResolver(string address)
+    {
         try
         {
             var settings = AppSettings.Load(AppSettings.DefaultPath);
@@ -2747,6 +2752,7 @@ public partial class DnsView : UserControl, IConfigRefreshable
         window.CryptMeasured += OnSurveyCryptMeasured;
         window.Finished += OnSurveyFinished;
         window.Failed += OnSurveyFailed;
+        window.ResolverChosen += OnSurveyResolverChosen;
         window.Closed += OnSurveyWindowClosed;
     }
 
@@ -2760,8 +2766,17 @@ public partial class DnsView : UserControl, IConfigRefreshable
         window.CryptMeasured -= OnSurveyCryptMeasured;
         window.Finished -= OnSurveyFinished;
         window.Failed -= OnSurveyFailed;
+        window.ResolverChosen -= OnSurveyResolverChosen;
         window.Closed -= OnSurveyWindowClosed;
         _surveyWindow = null;
+    }
+
+    private void OnSurveyResolverChosen(DnsProvider provider)
+    {
+        if (!IsLoaded || string.IsNullOrWhiteSpace(provider.TlsAddress))
+            return;
+
+        ChooseResolver(provider.TlsAddress);
     }
 
     private void OnSurveyWindowClosed(object? sender, EventArgs e)
@@ -3074,30 +3089,35 @@ public partial class DnsView : UserControl, IConfigRefreshable
     }
 
     private bool? _narrowLayout;
+    private bool? _narrowTopCards;
 
     /// <summary>
-    /// Адаптивная перестройка на узком окне (&lt; 780): складываем верхние карточки,
-    /// переносим тумблеры шапки DNS-движка на вторую строку и укладываем 3 плитки
-    /// режимов / 3 апстрима в один столбец, чтобы ни один тумблер или заголовок не обрезался.
+    /// Адаптивная перестройка на узком окне: верхние карточки («Обзор резолверов» +
+    /// «Адреса в hosts») складываются ниже 900 пкс, чтобы кнопки «Таблица» и «Проверить»
+    /// не теснили заголовок на окне 1080×720; остальной макет перестраивается ниже 780 пкс.
     /// </summary>
     private void OnPageSize(object sender, SizeChangedEventArgs e)
     {
         if (e.NewSize.Width <= 0)
             return;
 
+        bool narrowTop = e.NewSize.Width < 900;
+        if (_narrowTopCards != narrowTop)
+        {
+            _narrowTopCards = narrowTop;
+            TopGapCol.Width = narrowTop ? new GridLength(0) : new GridLength(14);
+            TopRightCol.Width = narrowTop ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+            TopGapRow.Height = narrowTop ? new GridLength(12) : new GridLength(0);
+            Grid.SetRow(PinsCard, narrowTop ? 2 : 0);
+            Grid.SetColumn(PinsCard, narrowTop ? 0 : 2);
+            Grid.SetColumnSpan(PinsCard, narrowTop ? 3 : 1);
+        }
+
         bool narrow = e.NewSize.Width < 780;
         if (_narrowLayout == narrow)
             return;
 
         _narrowLayout = narrow;
-
-        // Верхние две карточки: Обзор резолверов + Адреса в hosts.
-        TopGapCol.Width = narrow ? new GridLength(0) : new GridLength(14);
-        TopRightCol.Width = narrow ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
-        TopGapRow.Height = narrow ? new GridLength(12) : new GridLength(0);
-        Grid.SetRow(PinsCard, narrow ? 2 : 0);
-        Grid.SetColumn(PinsCard, narrow ? 0 : 2);
-        Grid.SetColumnSpan(PinsCard, narrow ? 3 : 1);
 
         // Шапка DNS движка: переносим тумблеры под заголовок.
         EngineTogglesCol.Width = narrow ? new GridLength(0) : GridLength.Auto;

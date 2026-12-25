@@ -1,4 +1,4 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
@@ -6,6 +6,7 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Media;
 using NetZapret.Core;
@@ -167,6 +168,8 @@ public sealed class RecipeRow : INotifyPropertyChanged
 /// </remarks>
 public partial class RecipeWindow : Window
 {
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+
     private readonly string _domain;
     private readonly ZapretPreset _preset;
     private readonly bool _presetOnlyIfKnown;
@@ -202,6 +205,7 @@ public partial class RecipeWindow : Window
     public RecipeWindow(string title, string domain, ZapretPreset preset, bool presetOnlyIfKnown = false, bool byAddress = false)
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         _domain = domain;
         _preset = preset;

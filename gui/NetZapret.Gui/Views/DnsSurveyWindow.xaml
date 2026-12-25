@@ -70,54 +70,84 @@
                 <Border Grid.Row="0" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource Border}" Padding="16,10,24,10">
                     <Grid>
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="180" />
-                            <ColumnDefinition Width="82" />
-                            <ColumnDefinition Width="82" />
-                            <ColumnDefinition Width="96" />
+                            <ColumnDefinition Width="156" />
+                            <ColumnDefinition Width="76" />
+                            <ColumnDefinition Width="76" />
+                            <ColumnDefinition Width="108" />
                             <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="68" />
+                            <ColumnDefinition Width="72" />
                         </Grid.ColumnDefinitions>
 
-                        <TextBlock Grid.Column="0" Text="ПРОВАЙДЕР" Style="{StaticResource Caption}" />
+                        <TextBlock Grid.Column="0" Text="ПРОВАЙДЕР" Style="{StaticResource Caption}" Margin="0,0,8,0" TextTrimming="CharacterEllipsis" />
                         <TextBlock Grid.Column="1" Text="DoH" Style="{StaticResource Caption}" />
                         <TextBlock Grid.Column="2" Text="DoT" Style="{StaticResource Caption}" />
                         <TextBlock Grid.Column="3" Text="UDP" Style="{StaticResource Caption}" />
-                        <TextBlock Grid.Column="4" Text="КТО ОТВЕЧАЕТ НА UDP" Style="{StaticResource Caption}" />
+                        <TextBlock Grid.Column="4" Text="КТО ОТВЕЧАЕТ НА UDP" Style="{StaticResource Caption}" Margin="0,0,8,0" TextTrimming="CharacterEllipsis" />
                         <TextBlock Grid.Column="5" Text="ПОДМЕНА" Style="{StaticResource Caption}" />
                     </Grid>
                 </Border>
 
-                <ScrollViewer Grid.Row="1" Style="{StaticResource PageScroll}" Padding="16,8,24,12">
-                    <ItemsControl x:Name="Survey">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <Grid Margin="0,3,0,3">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="180" />
-                                        <ColumnDefinition Width="82" />
-                                        <ColumnDefinition Width="82" />
-                                        <ColumnDefinition Width="96" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="68" />
-                                    </Grid.ColumnDefinitions>
+                <ScrollViewer Grid.Row="1" Style="{StaticResource PageScroll}" Padding="12,8,20,12">
+                    <StackPanel>
+                        <TextBlock x:Name="EmptyText" Text="По этому запросу ничего не нашлось."
+                                   Style="{StaticResource Caption}" Margin="8,12" Visibility="Collapsed" />
 
-                                    <TextBlock Grid.Column="0" Text="{Binding Name, Mode=OneTime}" FontWeight="SemiBold"
-                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Name, Mode=OneTime}" Margin="0,0,8,0" />
-                                    <TextBlock Grid.Column="1" Text="{Binding Doh, Mode=OneTime}" Style="{StaticResource Mono}"
-                                               Foreground="{Binding DohColor}" />
-                                    <TextBlock Grid.Column="2" Text="{Binding Dot, Mode=OneTime}" Style="{StaticResource Mono}"
-                                               Foreground="{Binding DotColor}" />
-                                    <TextBlock Grid.Column="3" Text="{Binding Udp, Mode=OneTime}" Style="{StaticResource Mono}"
-                                               Foreground="{Binding UdpColor}" />
-                                    <TextBlock Grid.Column="4" Text="{Binding Real, Mode=OneTime}" Style="{StaticResource Mono}"
-                                               Foreground="{Binding RealColor}"
-                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Real, Mode=OneTime}" Margin="0,0,8,0" />
-                                    <TextBlock Grid.Column="5" Text="{Binding Spoof, Mode=OneTime}" Style="{StaticResource Mono}"
-                                               Foreground="{Binding SpoofColor}" />
-                                </Grid>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
+                        <ItemsControl x:Name="Survey" Focusable="False">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Button Click="OnRowClick" HorizontalContentAlignment="Stretch"
+                                            FocusVisualStyle="{StaticResource FocusRing}"
+                                            ToolTip="Нажмите, чтобы выбрать этого резолвера для DNS движка (если доступен по DoH)">
+                                        <Button.Style>
+                                            <Style TargetType="Button">
+                                                <Setter Property="Cursor" Value="Hand" />
+                                                <Setter Property="Background" Value="Transparent" />
+                                                <Setter Property="Template">
+                                                    <Setter.Value>
+                                                        <ControlTemplate TargetType="Button">
+                                                            <Border x:Name="RowBox" Background="{TemplateBinding Background}"
+                                                                    CornerRadius="7" Padding="4,4,4,4">
+                                                                <ContentPresenter />
+                                                            </Border>
+                                                            <ControlTemplate.Triggers>
+                                                                <Trigger Property="IsMouseOver" Value="True">
+                                                                    <Setter TargetName="RowBox" Property="Background" Value="{DynamicResource Raised}" />
+                                                                </Trigger>
+                                                            </ControlTemplate.Triggers>
+                                                        </ControlTemplate>
+                                                    </Setter.Value>
+                                                </Setter>
+                                            </Style>
+                                        </Button.Style>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="156" />
+                                                <ColumnDefinition Width="76" />
+                                                <ColumnDefinition Width="76" />
+                                                <ColumnDefinition Width="108" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="72" />
+                                            </Grid.ColumnDefinitions>
+
+                                            <TextBlock Grid.Column="0" Text="{Binding Name, Mode=OneTime}" FontWeight="SemiBold"
+                                                       TextTrimming="CharacterEllipsis" ToolTip="{Binding Name, Mode=OneTime}" Margin="0,0,8,0" />
+                                            <TextBlock Grid.Column="1" Text="{Binding Doh, Mode=OneTime}" Style="{StaticResource Mono}"
+                                                       Foreground="{Binding DohColor}" />
+                                            <TextBlock Grid.Column="2" Text="{Binding Dot, Mode=OneTime}" Style="{StaticResource Mono}"
+                                                       Foreground="{Binding DotColor}" />
+                                            <TextBlock Grid.Column="3" Text="{Binding Udp, Mode=OneTime}" Style="{StaticResource Mono}"
+                                                       Foreground="{Binding UdpColor}" />
+                                            <TextBlock Grid.Column="4" Text="{Binding Real, Mode=OneTime}" Style="{StaticResource Mono}"
+                                                       Foreground="{Binding RealColor}"
+                                                       TextTrimming="CharacterEllipsis" ToolTip="{Binding Real, Mode=OneTime}" Margin="0,0,8,0" />
+                                            <TextBlock Grid.Column="5" Text="{Binding Spoof, Mode=OneTime}" Style="{StaticResource Mono}"
+                                                       Foreground="{Binding SpoofColor}" />
+                                        </Grid>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
                 </ScrollViewer>
             </Grid>
         </gui:Card>

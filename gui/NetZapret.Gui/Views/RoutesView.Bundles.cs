@@ -142,8 +142,13 @@ public partial class RoutesView
                 return;
             }
 
-            if (MessageBox.Show(Window.GetWindow(this), BundleQuestion(plan), "Загрузить маршрут из файла?",
-                    MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+            if (!ConfirmDialog.Ask(
+                    this,
+                    "Загрузить маршрут из файла?",
+                    BundleQuestion(plan),
+                    "Загрузить",
+                    "Отмена",
+                    ConfirmTone.Neutral))
             {
                 return;
             }

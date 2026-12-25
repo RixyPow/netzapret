@@ -183,8 +183,13 @@ public partial class RoutesView
                 return;
             }
 
-            if (MessageBox.Show(owner ?? Window.GetWindow(this), Question(diff, incoming), "Загрузить маршруты из файла?",
-                    MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK)
+            if (!ConfirmDialog.Ask(
+                    owner ?? (DependencyObject)this,
+                    "Загрузить маршруты из файла?",
+                    Question(diff, incoming),
+                    "Загрузить",
+                    "Отмена",
+                    ConfirmTone.Warn))
             {
                 return;
             }

@@ -416,15 +416,16 @@ public partial class VpnView
     {
         int routed = PoolRoutes().TryGetValue(pool.Id, out var n) ? n : 0;
 
-        var answer = MessageBox.Show(
-            routed > 0
-                ? $"Удалить пул «{pool.Name}»? Маршруты, ведущие в него ({routed}), пойдут в пул по умолчанию. Серверы останутся в своих подписках."
-                : $"Удалить пул «{pool.Name}»? Серверы останутся в своих подписках.",
-            "Удалить пул",
-            MessageBoxButton.OKCancel,
-            MessageBoxImage.Question);
-
-        if (answer != MessageBoxResult.OK)
+        if (!ConfirmDialog.Ask(
+                this,
+                "Удалить пул?",
+                routed > 0
+                    ? $"Удалить пул «{pool.Name}»? Маршруты, ведущие в него ({routed}), пойдут в пул по умолчанию. Серверы останутся в своих подписках."
+                    : $"Удалить пул «{pool.Name}»? Серверы останутся в своих подписках.",
+                "Удалить",
+                "Отмена",
+                ConfirmTone.Danger,
+                destructive: true))
             return;
 
         try

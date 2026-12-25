@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
@@ -15,6 +16,8 @@ namespace NetZapret.Gui.Views;
 /// </summary>
 public partial class YoutubeTuneWindow : Window
 {
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+
     private static readonly string[] Steps = ["Симптомы", "Замер", "Решение", "Проверка"];
 
     private sealed record SymptomItem(YoutubeSymptoms Flag, string Title, string Hint, string Glyph);
@@ -68,6 +71,7 @@ public partial class YoutubeTuneWindow : Window
     public YoutubeTuneWindow()
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         try
         {

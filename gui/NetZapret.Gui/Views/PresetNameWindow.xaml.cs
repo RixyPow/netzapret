@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Input;
 using NetZapret.Zapret;
 
@@ -10,6 +11,8 @@ namespace NetZapret.Gui.Views;
 /// <remarks>Отказ — «Отмена» и крестик: файлы не трогаются.</remarks>
 public partial class PresetNameWindow : Window
 {
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+
     private readonly string _directory;
     private readonly string? _except;
 
@@ -20,6 +23,7 @@ public partial class PresetNameWindow : Window
     public PresetNameWindow(string head, string note, string confirm, string suggested, string directory, string? except = null)
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         _directory = directory;
         _except = except;

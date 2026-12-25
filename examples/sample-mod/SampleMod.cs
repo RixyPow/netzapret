@@ -31,6 +31,7 @@ public sealed class SampleModEntry : IMod, ISupervisorMod
 
     private IModContext? _context;
     private SampleModSettings _settings = new();
+    private TextBlock? _greetingLabel;
     private TextBlock? _themeLabel;
     private TextBlock? _counterLabel;
 
@@ -115,6 +116,7 @@ public sealed class SampleModEntry : IMod, ISupervisorMod
 
         _context.ThemeChanged -= OnThemeChanged;
         _context.Log("остановлен");
+        _greetingLabel = null;
         _themeLabel = null;
         _counterLabel = null;
     }
@@ -175,6 +177,8 @@ public sealed class SampleModEntry : IMod, ISupervisorMod
             var text = input.Text.Trim();
             _settings = _settings with { Greeting = string.IsNullOrEmpty(text) ? "Привет из мода!" : text };
             SaveSettings(_settings);
+            if (_greetingLabel is { } greeting)
+                greeting.Text = _settings.Greeting;
             ShowStatus("Настройки сохранены в папку data мода.");
         }, ModIcon.FromGlyph("\uE74E"));
         save.Margin = new Thickness(0, 0, 8, 0);
@@ -208,12 +212,13 @@ public sealed class SampleModEntry : IMod, ISupervisorMod
         root.Children.Add(header);
 
         var body = new StackPanel();
-        body.Children.Add(new TextBlock
+        var greetingLabel = new TextBlock
         {
             Text = _settings.Greeting,
             FontWeight = FontWeights.SemiBold,
             TextWrapping = TextWrapping.Wrap,
-        });
+        };
+        body.Children.Add(greetingLabel);
 
         var counterLabel = ModUi.Caption(CounterText());
         counterLabel.Margin = new Thickness(0, 8, 0, 0);
@@ -250,11 +255,15 @@ public sealed class SampleModEntry : IMod, ISupervisorMod
 
         root.Loaded += (_, _) =>
         {
+            _greetingLabel = greetingLabel;
             _counterLabel = counterLabel;
             _themeLabel = themeLabel;
+            greetingLabel.Text = _settings.Greeting;
         };
         root.Unloaded += (_, _) =>
         {
+            if (ReferenceEquals(_greetingLabel, greetingLabel))
+                _greetingLabel = null;
             if (ReferenceEquals(_counterLabel, counterLabel))
                 _counterLabel = null;
             if (ReferenceEquals(_themeLabel, themeLabel))

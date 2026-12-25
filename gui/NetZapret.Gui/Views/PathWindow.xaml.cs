@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -144,6 +145,8 @@ public sealed record PathIpSetOptions
 /// </remarks>
 public partial class PathWindow : Window
 {
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+
     public PathPick Picked { get; private set; }
 
     /// <summary>Пул при «через VPN»; <c>null</c> — пул по умолчанию.</summary>
@@ -224,6 +227,7 @@ public partial class PathWindow : Window
         PathIpSetOptions? ipSet = null)
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         _specials = specials ?? new PathSpecials();
         _program = program;

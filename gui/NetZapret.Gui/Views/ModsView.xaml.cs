@@ -1024,11 +1024,14 @@ public partial class ModsView : UserControl
         var entry = _runtime.Entries.FirstOrDefault(x => string.Equals(x.Installed.Id, id, StringComparison.OrdinalIgnoreCase));
         var displayName = entry?.Installed.DisplayName ?? id;
 
-        if (MessageBox.Show(
+        if (!ConfirmDialog.Ask(
+                this,
+                "Удалить мод?",
                 $"Удалить мод «{displayName}»?\nФайлы мода в папке mods\\ будут удалены.",
-                "Удаление мода",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                "Удалить",
+                "Отмена",
+                ConfirmTone.Danger,
+                destructive: true))
             return;
 
         var result = _runtime.Uninstall(id);

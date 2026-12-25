@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation.Peers;
 using NetZapret.Core.Mods;
 
 namespace NetZapret.Gui.Views;
@@ -8,11 +9,14 @@ namespace NetZapret.Gui.Views;
 /// </summary>
 public partial class ModTrustWindow : Window
 {
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+
     public bool Confirmed { get; private set; }
 
     public ModTrustWindow(InstalledMod mod, bool hashChanged)
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         if (hashChanged)
         {

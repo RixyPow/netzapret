@@ -281,6 +281,14 @@ public partial class StatusView : UserControl, IConfigRefreshable
 
     private void ApplyNarrowHomeRows()
     {
+        UpdateButtonsCol.Width = _narrowHomeRows ? new GridLength(0) : GridLength.Auto;
+        Grid.SetRow(UpdateButtons, _narrowHomeRows ? 1 : 0);
+        Grid.SetColumn(UpdateButtons, _narrowHomeRows ? 0 : 1);
+        Grid.SetColumnSpan(UpdateButtons, _narrowHomeRows ? 2 : 1);
+        UpdateButtons.Margin = _narrowHomeRows ? new Thickness(0, 10, 0, -4) : new Thickness(0, 0, 0, -4);
+
+        ApplyCardsLayout();
+
         bool stackSettings = _advanced && _narrowHomeRows;
         SettingsGap.Width = new GridLength(_advanced && !stackSettings ? 14 : 0);
         SettingsRightCol.Width = stackSettings ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
@@ -1271,8 +1279,7 @@ public partial class StatusView : UserControl, IConfigRefreshable
             PresetCard.Visibility = Visibility.Visible;
             ServerCard.Visibility = Visibility.Collapsed;
             ParamsCard.Visibility = Visibility.Visible;
-            CardsGap.Width = new GridLength(14);
-            Grid.SetColumnSpan(PresetCard, 1);
+            ApplyCardsLayout();
             return;
         }
 
@@ -1284,12 +1291,28 @@ public partial class StatusView : UserControl, IConfigRefreshable
 
         PresetCard.Visibility = preset ? Visibility.Visible : Visibility.Collapsed;
         ServerCard.Visibility = server ? Visibility.Visible : Visibility.Collapsed;
+        ApplyCardsLayout();
+    }
 
-        bool both = preset && server;
-        CardsGap.Width = new GridLength(both ? 14 : 0);
-        Grid.SetColumnSpan(PresetCard, both ? 1 : 3);
-        Grid.SetColumn(ServerCard, both ? 2 : 0);
-        Grid.SetColumnSpan(ServerCard, both ? 1 : 3);
+    private void ApplyCardsLayout()
+    {
+        bool preset = PresetCard.Visibility == Visibility.Visible;
+        FrameworkElement rightCard = _advanced ? ParamsCard : ServerCard;
+        bool right = rightCard.Visibility == Visibility.Visible;
+        bool both = preset && right;
+        bool stack = both && _narrowHomeRows;
+
+        CardsGap.Width = new GridLength(both && !stack ? 14 : 0);
+        CardsRightCol.Width = both && !stack ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        CardsGapRow.Height = new GridLength(stack ? 8 : 0);
+
+        Grid.SetRow(PresetCard, 0);
+        Grid.SetColumn(PresetCard, 0);
+        Grid.SetColumnSpan(PresetCard, both && !stack ? 1 : 3);
+
+        Grid.SetRow(rightCard, stack ? 2 : 0);
+        Grid.SetColumn(rightCard, both && !stack ? 2 : 0);
+        Grid.SetColumnSpan(rightCard, both && !stack ? 1 : 3);
     }
 
     /// <summary>Нагрузка движков между замерами: доля ядра считается по разнице, поэтому замер один на окно.</summary>

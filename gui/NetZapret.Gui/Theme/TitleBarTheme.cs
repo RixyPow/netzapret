@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
 
 namespace NetZapret.Gui;
 
@@ -25,7 +26,7 @@ internal static class TitleBarTheme
 
     /// <summary>
     /// Регистрирует глобальный обработчик для всех окон приложения: включает
-    /// <see cref="UIElement.UseLayoutRoundingProperty"/> и синхронизацию заголовка DWM.
+    /// <see cref="UIElement.UseLayoutRoundingProperty"/>, ClearType и синхронизацию заголовка DWM.
     /// </summary>
     public static void RegisterGlobal()
     {
@@ -36,11 +37,18 @@ internal static class TitleBarTheme
             typeof(Window),
             FrameworkElement.LoadedEvent,
             new RoutedEventHandler(OnAnyWindowLoaded));
+
+        // До Loaded: при создании окна стараемся поймать раннюю активацию, чтобы
+        // диалоги в тёмной теме не вспыхивали белой рамкой DWM.
+        EventManager.RegisterClassHandler(
+            typeof(Window),
+            UIElement.GotFocusEvent,
+            new RoutedEventHandler(OnAnyWindowLoaded));
     }
 
     /// <summary>
     /// Подписывает окно на синхронизацию заголовка DWM (вызывается из конструктора
-    /// главного окна, чтобы окрасить рамку ещё в <c>SourceInitialized</c> без белой вспышки).
+    /// окна, чтобы окрасить рамку ещё в <c>SourceInitialized</c> без белой вспышки).
     /// </summary>
     public static void Follow(Window window)
     {
@@ -51,6 +59,10 @@ internal static class TitleBarTheme
             return;
 
         window.SetValue(AttachedProperty, true);
+        if (!window.UseLayoutRounding)
+            window.UseLayoutRounding = true;
+        TextOptions.SetTextFormattingMode(window, TextFormattingMode.Ideal);
+        TextOptions.SetTextRenderingMode(window, TextRenderingMode.ClearType);
 
         void OnThemeChanged()
         {
@@ -81,9 +93,6 @@ internal static class TitleBarTheme
     {
         if (sender is not Window window || window.WindowStyle == WindowStyle.None)
             return;
-
-        if (!window.UseLayoutRounding)
-            window.UseLayoutRounding = true;
 
         Follow(window);
     }

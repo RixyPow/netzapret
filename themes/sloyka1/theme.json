@@ -3,7 +3,7 @@
   "author": "Слойка",
   "colors": {
     "backdrop": "#110D17",
-    "surface": "#9915111C",
+    "surface": "#B315111C",
     "raised": "#221C2C",
     "border": "#3A3149",
     "text": "#EEE9F5",
@@ -11,7 +11,7 @@
     "faint": "#8E849E",
     "accent": "#7DD69B",
     "accent-dim": "#3B2A55",
-    "danger": "#F2607F",
+    "danger": "#FF7896",
     "warn": "#E6C06A",
     "accent-fill": "#8E5CC7",
     "on-accent": "#FFFFFF",

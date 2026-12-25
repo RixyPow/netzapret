@@ -2944,9 +2944,14 @@ public partial class RoutesView : UserControl, IConfigRefreshable
 
     private void RemoveProgram(string program)
     {
-        if (MessageBox.Show(Window.GetWindow(this),
+        if (!ConfirmDialog.Ask(
+                this,
+                "Убрать программу?",
                 $"Убрать «{program}» вместе со списками доменов и адресов?",
-                "NetZapret", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+                "Убрать",
+                "Отмена",
+                ConfirmTone.Danger,
+                destructive: true))
         {
             return;
         }
@@ -4005,14 +4010,13 @@ public partial class RoutesView : UserControl, IConfigRefreshable
                     ? "Discord запоминает голосовые серверы на весь сеанс и заметит новый маршрут после перезапуска движков и самого Discord.\n\nПерезапустить Discord сейчас?"
                     : "Discord запоминает голосовые серверы на весь сеанс и заметит новый маршрут только после перезапуска.\n\nПерезапустить Discord сейчас?";
 
-                var answer = MessageBox.Show(
-                    Window.GetWindow(this),
-                    note,
-                    "Перезапуск Discord",
-                    MessageBoxButton.YesNo,
-                    MessageBoxImage.Question);
-
-                if (answer != MessageBoxResult.Yes)
+                if (!ConfirmDialog.Ask(
+                        this,
+                        "Перезапуск Discord",
+                        note,
+                        "Перезапустить",
+                        "Позже",
+                        ConfirmTone.Neutral))
                     return;
 
                 if (IsLoaded)

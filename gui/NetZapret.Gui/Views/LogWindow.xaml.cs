@@ -18,6 +18,7 @@ public partial class LogWindow : Window
     public LogWindow()
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         Closed += (_, _) =>
         {

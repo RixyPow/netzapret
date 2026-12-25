@@ -23,6 +23,7 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
     private string? _lastToneBrush;
     private int _stateGen;
     private CancellationTokenSource? _tuneWork;
+    private CancellationTokenSource? _copyFeedbackCts;
 
     public TgProxyView()
     {
@@ -38,6 +39,7 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
             Motion.Changed -= OnMotionChanged;
             _stateGen++;
             Interlocked.Exchange(ref _tuneWork, null)?.Cancel();
+            Interlocked.Exchange(ref _copyFeedbackCts, null)?.Cancel();
         };
 
         // Мерцание только пока вкладка на экране (и не в свёрнутом/скрытом окне).
@@ -139,6 +141,9 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
         TypeText.Text = settings.TelegramProxySocks
             ? "MTProto и SOCKS5 через WebSocket"
             : "MTProto через WebSocket";
+        ManualTypeText.Text = settings.TelegramProxySocks
+            ? "MTProto + SOCKS5 (WS)"
+            : "MTProto (WebSocket)";
 
         DirectMain.IsChecked = settings.TelegramProxyDirect;
         DirectMainWord.Text = settings.TelegramProxyDirect ? "вкл." : "выкл.";
@@ -436,11 +441,14 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
             // движков держит или отпускает свой только с перезапуском.
             EngineControl.SyncTelegramProxy();
 
-            Status.Text = on
-                ? "Прокси будет работать и без движков. Если движки запущены, перезапустите их — тогда прокси перейдёт к программе."
-                : "Прокси снова поднимается вместе с движками — перезапустите их.";
+            bool appliedLive = on && TgWsProxyKeeper.Running;
+            Status.Text = appliedLive
+                ? "Прокси уже работает без движков."
+                : on
+                    ? "Прокси будет работать и без движков. Если движки запущены, перезапустите их — тогда прокси перейдёт к программе."
+                    : "Прокси снова поднимается вместе с движками — перезапустите их.";
 
-            if (EngineControl.IsRunning)
+            if (EngineControl.IsRunning && !appliedLive)
                 this.Offer(on ? "Прокси Telegram — без движков" : "Прокси Telegram — с движками");
         }
         catch (Exception ex)
@@ -565,7 +573,7 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
     private void OnCopyLan(object sender, RoutedEventArgs e)
     {
         if (LanLink() is { } link)
-            Copy(link, "Ссылка для телефона скопирована — отправьте её себе и откройте на телефоне.");
+            Copy(link, "Ссылка для телефона скопирована — отправьте её себе и откройте на телефоне.", sender as Button);
     }
 
     private void OnSocks(object sender, RoutedEventArgs e)
@@ -596,7 +604,7 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
             ? ip.ToString()
             : "127.0.0.1";
         var address = TgWsProxy.SocksAddress(port, host);
-        Copy(address, $"Скопировано: {address}.");
+        Copy(address, $"Скопировано: {address}.", sender as Button);
     }
 
     private void OnDirectOther(object sender, RoutedEventArgs e)
@@ -758,19 +766,39 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
     private void OnCopy(object sender, RoutedEventArgs e)
     {
         if (Link() is { } link)
-            Copy(link, "Ссылка скопирована.");
+            Copy(link, "Ссылка скопирована.", sender as Button);
     }
 
-    private void OnCopyServer(object sender, RoutedEventArgs e) => Copy("127.0.0.1", "Сервер скопирован.");
+    private void OnCopyServer(object sender, RoutedEventArgs e) => Copy("127.0.0.1", "Сервер скопирован.", sender as Button);
 
-    private void OnCopyPort(object sender, RoutedEventArgs e) => Copy(PortText.Text, "Порт скопирован.");
+    private void OnCopyPort(object sender, RoutedEventArgs e) => Copy(PortText.Text, "Порт скопирован.", sender as Button);
 
-    private void Copy(string text, string done)
+    private async void Copy(string text, string done, Button? source = null)
     {
         try
         {
             Clipboard.SetText(text);
             Status.Text = done;
+
+            if (source is not null)
+            {
+                var cts = new CancellationTokenSource();
+                Interlocked.Exchange(ref _copyFeedbackCts, cts)?.Cancel();
+
+                var original = source.Content;
+                bool isGlyph = original is string s && s == "\uE8C8";
+                source.Content = isGlyph ? "\uE73E" : "Скопировано";
+                try
+                {
+                    await Task.Delay(2000, cts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+
+                if (IsLoaded)
+                    source.Content = original;
+            }
         }
         catch (Exception ex)
         {

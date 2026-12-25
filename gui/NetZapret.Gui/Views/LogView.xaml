@@ -8,6 +8,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
@@ -69,10 +70,56 @@
             </WrapPanel>
         </Grid>
 
-        <TextBlock Grid.Row="1" x:Name="Status" Style="{StaticResource Caption}"
-                   Margin="4,18,0,10" TextWrapping="Wrap" />
+        <Grid Grid.Row="1" Margin="0,14,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
 
-        <gui:Card Grid.Row="2" Style="{StaticResource Card}" Padding="0">
+            <TextBox x:Name="SearchBox" Grid.Column="0" VerticalAlignment="Center"
+                     gui:Hint.Search="True" gui:Hint.Clearable="True"
+                     gui:Hint.Text="Фильтр строк…"
+                     TextChanged="OnSearchChanged" />
+
+            <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                <ToggleButton x:Name="WrapToggle" Content="Перенос" Height="34" Margin="0,0,6,0"
+                              Click="OnWrapToggle" Cursor="Hand" FocusVisualStyle="{StaticResource FocusRing}"
+                              ToolTip="Переносить длинные строки по ширине окна">
+                    <ToggleButton.Template>
+                        <ControlTemplate TargetType="ToggleButton">
+                            <Border x:Name="Box" Background="{DynamicResource Raised}"
+                                    BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
+                                    CornerRadius="10" Padding="12,0">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Muted}" />
+                                </Trigger>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                                    <Setter Property="Foreground" Value="{DynamicResource Accent}" />
+                                    <Setter Property="FontWeight" Value="SemiBold" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </ToggleButton.Template>
+                </ToggleButton>
+                <Button x:Name="CopyButton" Style="{StaticResource Ghost}"
+                        Content="Копировать" gui:ButtonGlyph.Lead="&#xE8C8;"
+                        Padding="12,6" Margin="0,0,6,0" Click="OnCopy"
+                        ToolTip="Скопировать показанный текст журнала в буфер обмена" />
+                <Button x:Name="OpenFileButton" Style="{StaticResource Ghost}"
+                        Content="Открыть файл" gui:ButtonGlyph.Lead="&#xE8A7;"
+                        Padding="12,6" Click="OnOpenFile"
+                        ToolTip="Открыть файл журнала в Блокноте" />
+            </WrapPanel>
+        </Grid>
+
+        <TextBlock Grid.Row="2" x:Name="Status" Style="{StaticResource Caption}"
+                   Margin="4,10,0,10" TextWrapping="Wrap" />
+
+        <gui:Card Grid.Row="3" Style="{StaticResource Card}" Padding="0">
             <TextBox x:Name="Text" Style="{x:Null}"
                      Background="Transparent" BorderThickness="0" Padding="16,12"
                      Foreground="{DynamicResource Text}"
@@ -81,7 +128,12 @@
                      FontFamily="{DynamicResource MonoFont}" FontSize="12"
                      IsReadOnly="True" TextWrapping="NoWrap"
                      VerticalScrollBarVisibility="Auto"
-                     HorizontalScrollBarVisibility="Auto" />
+                     HorizontalScrollBarVisibility="Auto">
+                <TextBox.Resources>
+                    <!-- Убирает светлый системный квадрат на стыке горизонтальной и вертикальной полос прокрутки. -->
+                    <SolidColorBrush x:Key="{x:Static SystemColors.ControlBrushKey}" Color="Transparent" />
+                </TextBox.Resources>
+            </TextBox>
         </gui:Card>
     </Grid>
 </UserControl>

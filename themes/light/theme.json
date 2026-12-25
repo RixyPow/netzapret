@@ -10,14 +10,14 @@
     "border": "#D0D7DE",
     "text": "#1F2328",
     "muted": "#636C76",
-    "faint": "#8C959F",
+    "faint": "#6E7781",
     "accent": "#1A7F37",
     "accent-dim": "#116329",
     "danger": "#CF222E",
     "warn": "#8A5C00",
     "accent-fill": "#1A7F37",
     "on-accent": "#FFFFFF",
-    "warn-fill": "#B08800"
+    "warn-fill": "#9A7400"
   },
   "fonts": {
     "ui": "Bahnschrift, Segoe UI",

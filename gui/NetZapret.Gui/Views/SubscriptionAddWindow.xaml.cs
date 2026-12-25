@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using NetZapret.Subscriptions;
@@ -38,6 +39,8 @@ public sealed record AddRequest(AddKind Kind, string? Name, string Input, bool I
 /// </remarks>
 public partial class SubscriptionAddWindow : Window
 {
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+
     private readonly IReadOnlyCollection<string> _taken;
 
     /// <summary>Что выбрано; <c>null</c> — отказались.</summary>
@@ -48,6 +51,7 @@ public partial class SubscriptionAddWindow : Window
     public SubscriptionAddWindow(IReadOnlyCollection<string> taken, bool pasteOnOpen = false)
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         _taken = taken;
 

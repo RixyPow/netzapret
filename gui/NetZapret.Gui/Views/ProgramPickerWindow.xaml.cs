@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Media.Imaging;
 using NetZapret.Core.Programs;
 
@@ -28,6 +29,8 @@ public sealed record ProgramItem(RunningProgram Program, BitmapSource? Icon)
 /// </remarks>
 public partial class ProgramPickerWindow : Window
 {
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+
     private IReadOnlyList<ProgramItem> _all = [];
 
     /// <summary>Выбранная программа; <c>null</c> — отказались.</summary>
@@ -36,6 +39,7 @@ public partial class ProgramPickerWindow : Window
     public ProgramPickerWindow()
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         Loaded += async (_, _) =>
         {

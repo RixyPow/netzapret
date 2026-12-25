@@ -58,11 +58,7 @@ public partial class DesyncView
             + $"{actionLabel} автоматически перезапустит движки и применит все ожидающие изменения заодно.\n\n"
             + "Продолжить?";
 
-        var answer = owner is not null
-            ? MessageBox.Show(owner, text, "NetZapret", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No)
-            : MessageBox.Show(text, "NetZapret", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
-
-        return answer == MessageBoxResult.Yes;
+        return ConfirmDialog.Ask(owner, "Подтверждение", text, "Продолжить", "Отмена", ConfirmTone.Warn);
     }
 
     private void OnYoutubeTune(object sender, RoutedEventArgs e)

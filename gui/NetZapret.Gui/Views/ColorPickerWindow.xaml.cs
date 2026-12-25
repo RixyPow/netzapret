@@ -27,6 +27,7 @@ public partial class ColorPickerWindow : Window
     public ColorPickerWindow(ThemeColor start, string title)
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         _old = start;
         Chosen = start;

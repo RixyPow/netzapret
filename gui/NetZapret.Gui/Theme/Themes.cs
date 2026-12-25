@@ -444,6 +444,17 @@ public static class Themes
             dictionary[key] = Frozen(new SolidColorBrush(color));
         }
 
+        // Производные состояния заливки главной кнопки (наведение и нажатие):
+        // мягкий сдвиг светлоты AccentFill с сохранением контраста OnAccent >= 4.5:1
+        // вместо чужой зелёной рамки Accent в цветных темах и пустого ховера в светлой.
+        var (hoverFill, pressedFill) = DerivedAccentFill(theme[ThemeSlots.AccentFill], theme[ThemeSlots.OnAccent]);
+        var hoverColor = ToColor(hoverFill);
+        var pressedColor = ToColor(pressedFill);
+        dictionary["AccentFillHoverColor"] = hoverColor;
+        dictionary["AccentFillHover"] = Frozen(new SolidColorBrush(hoverColor));
+        dictionary["AccentFillPressedColor"] = pressedColor;
+        dictionary["AccentFillPressed"] = Frozen(new SolidColorBrush(pressedColor));
+
         // Шрифт человека — один на всю программу (владелец, 24.09: «лучше
         // было бы, если бы на всю программу был один шрифт»): интерфейс,
         // заголовки и данные. «Как в теме» — шрифты темы, как задумано.
@@ -791,13 +802,58 @@ public static class Themes
     /// а системное имя стоит запасом: не нашёлся файл — будет Segoe UI,
     /// а не квадраты вместо букв.
     /// </remarks>
+    /// <summary>
+    /// Вычисляет оттенки наведения и нажатия для <c>AccentFill</c>, сохраняя контраст
+    /// подписи <c>OnAccent</c> не ниже 4.5:1 (для всех 14 встроенных и любых чужих тем).
+    /// </summary>
+    internal static (ThemeColor Hover, ThemeColor Pressed) DerivedAccentFill(ThemeColor fill, ThemeColor onAccent)
+    {
+        var (h, s, l) = ColorMath.ToHsl(fill);
+        double onLum = onAccent.Luminance;
+
+        ThemeColor ShiftKeepingContrast(double delta, double fallbackDelta)
+        {
+            foreach (double d in new[] { delta, fallbackDelta, delta * 0.6, fallbackDelta * 0.6 })
+            {
+                double nl = Math.Clamp(l + d, 0.04, 0.96);
+                if (Math.Abs(nl - l) < 0.015)
+                    continue;
+
+                var candidate = ColorMath.FromHsl(h, s, nl, fill.A);
+                if (ThemeContrast.Ratio(candidate.Luminance, onLum) >= ThemeContrast.Text)
+                    return candidate;
+            }
+
+            // Крайний запас: двигаемся в сторону, увеличивающую контраст с OnAccent.
+            double safeDir = onLum > 0.5 ? -0.06 : 0.06;
+            return ColorMath.FromHsl(h, s, Math.Clamp(l + safeDir, 0.04, 0.96), fill.A);
+        }
+
+        bool lightText = onLum > 0.5;
+        // При светлой подписи (белая на тёмно-зелёной/фиолетовой) ховер чуть светлее (или темнее, если на грани AA),
+        // а нажатие уверенно темнее; при тёмной подписи ховер светлее (подъём), нажатие темнее.
+        var hover = lightText
+            ? ShiftKeepingContrast(delta: 0.065, fallbackDelta: -0.065)
+            : ShiftKeepingContrast(delta: 0.075, fallbackDelta: 0.05);
+        var pressed = lightText
+            ? ShiftKeepingContrast(delta: -0.095, fallbackDelta: -0.065)
+            : ShiftKeepingContrast(delta: -0.07, fallbackDelta: 0.11);
+
+        if (pressed == hover)
+            pressed = ColorMath.FromHsl(h, s, Math.Clamp(l + (lightText ? -0.10 : -0.08), 0.04, 0.96), fill.A);
+
+        return (hover, pressed);
+    }
+
     private static FontFamily Font(Theme theme, string names)
     {
-        // Встроенный шрифт (Manrope) — из ресурсов программы: в Windows его нет.
-        // У темы со своими файлами база семейства — её папка, и встроенный
-        // там не находится (BundledFonts.Family); таких тем на 20.10 нет.
+        // Встроенный шрифт (Manrope) — из ресурсов программы: проверяем его всегда,
+        // даже если в папке темы лежат .ttf-файлы для другого слота (например, display).
+        if (BundledFonts.Family(names) is { } bundled)
+            return bundled;
+
         if (theme.Fonts.Files.Count == 0)
-            return BundledFonts.Family(names) ?? new FontFamily(names);
+            return new FontFamily(names);
 
         var folder = new Uri(theme.Folder.TrimEnd('\\') + "\\");
 

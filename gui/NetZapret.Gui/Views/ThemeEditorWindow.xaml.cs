@@ -121,6 +121,7 @@ public partial class ThemeEditorWindow : Window
     /// </summary>
     private readonly DispatcherTimer _settle = new() { Interval = TimeSpan.FromMilliseconds(300) };
     private bool _saved;
+    private bool _dirty;
 
     /// <summary>Тема, которую записали и применили; <c>null</c> — отменили.</summary>
     public string? SavedId { get; private set; }
@@ -135,6 +136,7 @@ public partial class ThemeEditorWindow : Window
     public ThemeEditorWindow(Theme from, string? editing)
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
         MaxHeight = Math.Max(MinHeight, SystemParameters.WorkArea.Height - 40);
         HomeMini.LostMouseCapture += (_, _) => _dragging = false;
 
@@ -186,7 +188,7 @@ public partial class ThemeEditorWindow : Window
         ShowImage();
 
         _ready = true;
-        Changed();
+        Changed(markDirty: false);
 
         Closing += OnClosing;
 
@@ -242,10 +244,13 @@ public partial class ThemeEditorWindow : Window
     /// <summary>
     /// Любая правка: отметить нечитаемое в строках и показать тему на окне.
     /// </summary>
-    private void Changed()
+    private void Changed(bool markDirty = true)
     {
         if (!_ready)
             return;
+
+        if (markDirty)
+            _dirty = true;
 
         var draft = Draft();
         var failing = ThemeFixer.Failing(draft);
@@ -278,6 +283,12 @@ public partial class ThemeEditorWindow : Window
 
     private void OnChanged(object sender, SelectionChangedEventArgs e) => Changed();
 
+    private void OnNameChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_ready)
+            _dirty = true;
+    }
+
     private void ShowImage()
     {
         ImageName.Text = _image is null ? "нет" : Path.GetFileName(_image);
@@ -307,6 +318,7 @@ public partial class ThemeEditorWindow : Window
         HomeMini.Opacity = wide ? 0.45 : 1;
         HomeMini.IsHitTestVisible = !wide;
         SizeSlider.IsEnabled = !wide;
+        HomeResetButton.IsEnabled = !wide;
     }
 
     /// <summary>Картинка для миниатюры: сама картинка в малом размере, у видео — его кадр.</summary>
@@ -752,17 +764,16 @@ public partial class ThemeEditorWindow : Window
 
         if (problems.Count > 0)
         {
-            var answer = MessageBox.Show(
-                "Тема не читается и не применится:\n\n"
-                + string.Join("\n", problems.Take(4).Select(p => "• " + p.Replace("не читается: ", string.Empty)))
-                + "\n\nСохранить её всё равно, чтобы доделать потом?"
-                + (_editingWasFine ? " Рабочая тема не пострадает: правка ляжет копией." : string.Empty),
-                "NetZapret",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Warning,
-                MessageBoxResult.No);
-
-            if (answer != MessageBoxResult.Yes)
+            if (!ConfirmDialog.Ask(
+                    this,
+                    "Сохранить нечитаемую тему?",
+                    "Тема не читается и не применится:\n\n"
+                    + string.Join("\n", problems.Take(4).Select(p => "• " + p.Replace("не читается: ", string.Empty)))
+                    + "\n\nСохранить её всё равно, чтобы доделать потом?"
+                    + (_editingWasFine ? " Рабочая тема не пострадает: правка ляжет копией." : string.Empty),
+                    "Сохранить",
+                    "Отмена",
+                    ConfirmTone.Warn))
                 return;
 
             if (_editingWasFine)
@@ -807,11 +818,27 @@ public partial class ThemeEditorWindow : Window
         }
     }
 
-    private void OnCancel(object sender, RoutedEventArgs e) => DialogResult = false;
+    private void OnCancel(object sender, RoutedEventArgs e) => Close();
 
-    /// <summary>Закрыли без сохранения — вернуть тему, что была до редактора.</summary>
+    /// <summary>Закрыли без сохранения — предупредить при наличии правок и вернуть прежнюю тему.</summary>
     private void OnClosing(object? sender, CancelEventArgs e)
     {
+        if (!_saved && _dirty && IsVisible)
+        {
+            if (!ConfirmDialog.Ask(
+                    this,
+                    "Отменить изменения темы?",
+                    "Несохранённые правки темы будут потеряны, и вернётся прежняя тема.",
+                    "Закрыть без сохранения",
+                    "Вернуться",
+                    ConfirmTone.Warn,
+                    destructive: true))
+            {
+                e.Cancel = true;
+                return;
+            }
+        }
+
         _settle.Stop();
 
         if (!_saved)

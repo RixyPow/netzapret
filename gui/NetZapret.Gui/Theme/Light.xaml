@@ -28,7 +28,7 @@
 
     <Color x:Key="TextColor">#FF1F2328</Color>
     <Color x:Key="MutedColor">#FF636C76</Color>
-    <Color x:Key="FaintColor">#FF8C959F</Color>
+    <Color x:Key="FaintColor">#FF6E7781</Color>
 
     <Color x:Key="AccentColor">#FF1A7F37</Color>
     <Color x:Key="AccentDimColor">#FF116329</Color>
@@ -44,6 +44,8 @@
         пришлось бы писать дважды.
     -->
     <Color x:Key="AccentFillColor">#FF1A7F37</Color>
+    <Color x:Key="AccentFillHoverColor">#FF15692D</Color>
+    <Color x:Key="AccentFillPressedColor">#FF115424</Color>
     <Color x:Key="OnAccentColor">#FFFFFFFF</Color>
 
     <!--
@@ -58,7 +60,7 @@
         стал #8A5C00 (5.22); эти точки на карточке 2.38 при пороге 3 —
         #D4A017 стал #B08800 (3.30).
     -->
-    <Color x:Key="WarnFillColor">#FFB08800</Color>
+    <Color x:Key="WarnFillColor">#FF9A7400</Color>
 
     <SolidColorBrush x:Key="Backdrop" Color="{StaticResource BackdropColor}" po:Freeze="True" />
     <SolidColorBrush x:Key="Surface" Color="{StaticResource SurfaceColor}" po:Freeze="True" />
@@ -76,6 +78,8 @@
     <SolidColorBrush x:Key="Warn" Color="{StaticResource WarnColor}" po:Freeze="True" />
 
     <SolidColorBrush x:Key="AccentFill" Color="{StaticResource AccentFillColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="AccentFillHover" Color="{StaticResource AccentFillHoverColor}" po:Freeze="True" />
+    <SolidColorBrush x:Key="AccentFillPressed" Color="{StaticResource AccentFillPressedColor}" po:Freeze="True" />
     <SolidColorBrush x:Key="OnAccent" Color="{StaticResource OnAccentColor}" po:Freeze="True" />
     <SolidColorBrush x:Key="WarnFill" Color="{StaticResource WarnFillColor}" po:Freeze="True" />
 

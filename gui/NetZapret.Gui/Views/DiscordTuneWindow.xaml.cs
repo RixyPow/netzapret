@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
@@ -14,6 +15,8 @@ namespace NetZapret.Gui.Views;
 /// </summary>
 public partial class DiscordTuneWindow : Window
 {
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+
     private static readonly string[] Steps = ["Симптомы", "Замер", "Решение", "Проверка"];
 
     private sealed record SymptomItem(DiscordSymptoms Flag, string Title, string Hint, string Glyph);
@@ -67,6 +70,7 @@ public partial class DiscordTuneWindow : Window
     public DiscordTuneWindow()
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         // Если раньше уже делали автонастройку — подставим прежние симптомы для удобства.
         try

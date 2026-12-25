@@ -232,7 +232,8 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
 
-                            <TextBlock x:Name="LanLinkText" Margin="14,0,10,0" VerticalAlignment="Center" FontSize="13"
+                            <TextBlock x:Name="LanLinkText" Margin="14,0,10,0" VerticalAlignment="Center"
+                                       FontFamily="{DynamicResource MonoFont}" FontSize="12.5"
                                        TextTrimming="CharacterEllipsis" />
 
                             <Border Grid.Column="1" BorderThickness="1,0,0,0" BorderBrush="{DynamicResource Border}">
@@ -275,7 +276,8 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
 
-                            <TextBlock x:Name="SocksText" Margin="14,0,10,0" VerticalAlignment="Center" FontSize="13"
+                            <TextBlock x:Name="SocksText" Margin="14,0,10,0" VerticalAlignment="Center"
+                                       FontFamily="{DynamicResource MonoFont}" FontSize="12.5"
                                        TextTrimming="CharacterEllipsis" />
 
                             <Border Grid.Column="1" BorderThickness="1,0,0,0" BorderBrush="{DynamicResource Border}">
@@ -343,7 +345,7 @@
 
                         <StackPanel Grid.Column="1">
                             <TextBlock Text="Локальный адрес" />
-                            <TextBlock x:Name="AddressText" FontWeight="SemiBold" FontSize="14" Margin="0,8,0,0" TextWrapping="Wrap" />
+                            <TextBlock x:Name="AddressText" FontFamily="{DynamicResource MonoFont}" FontWeight="SemiBold" FontSize="13.5" Margin="0,8,0,0" TextWrapping="Wrap" />
                         </StackPanel>
                     </Grid>
                 </gui:Card>
@@ -539,7 +541,7 @@
                             </StackPanel>
                         </StackPanel>
 
-                        <ComboBox Grid.Column="2" x:Name="CfTimeoutChoice" Width="240" VerticalAlignment="Center"
+                        <ComboBox Grid.Column="2" x:Name="CfTimeoutChoice" MinWidth="170" MaxWidth="240" VerticalAlignment="Center"
                                   SelectionChanged="OnCfTimeout">
                             <ComboBoxItem Content="3 секунды" Tag="3" />
                             <ComboBoxItem Content="5 секунд" Tag="5" />
@@ -570,7 +572,7 @@
                             </StackPanel>
                         </StackPanel>
 
-                        <ComboBox Grid.Column="2" x:Name="CfTlsChoice" Width="240" VerticalAlignment="Center"
+                        <ComboBox Grid.Column="2" x:Name="CfTlsChoice" MinWidth="170" MaxWidth="240" VerticalAlignment="Center"
                                   SelectionChanged="OnCfTls">
                             <ComboBoxItem Content="TLS — 443 (по умолчанию)" Tag="Tls" />
                             <ComboBoxItem Content="Откат на 80 при таймауте" Tag="HttpFallback" />
@@ -619,7 +621,7 @@
             <gui:Card x:Name="ManualCard" Style="{StaticResource Card}" Margin="0,14,0,0" Padding="0">
                 <StackPanel>
                     <Button x:Name="ManualToggle" Click="OnManualToggle" Cursor="Hand"
-                            HorizontalContentAlignment="Stretch" Focusable="False">
+                            HorizontalContentAlignment="Stretch" FocusVisualStyle="{StaticResource FocusRing}">
                         <Button.Template>
                             <ControlTemplate TargetType="Button">
                                 <Border x:Name="Head" Background="Transparent" CornerRadius="12" Padding="20,14">
@@ -676,7 +678,7 @@
                                 <TextBlock Text="Сервер" Style="{StaticResource FieldLabel}" />
                                 <Button x:Name="ServerCopy" Style="{StaticResource CopyGlyph}" Click="OnCopyServer" Margin="4,0,0,0" />
                             </StackPanel>
-                            <TextBlock Text="127.0.0.1" Style="{StaticResource FieldValue}" />
+                            <TextBlock Text="127.0.0.1" Style="{StaticResource FieldValue}" FontFamily="{DynamicResource MonoFont}" />
                         </StackPanel>
 
                         <Border Grid.Column="1" Style="{StaticResource ColumnLine}" />
@@ -686,7 +688,7 @@
                                 <TextBlock Text="Порт" Style="{StaticResource FieldLabel}" />
                                 <Button x:Name="PortCopy" Style="{StaticResource CopyGlyph}" Click="OnCopyPort" Margin="4,0,0,0" />
                             </StackPanel>
-                            <TextBlock x:Name="PortText" Style="{StaticResource FieldValue}" />
+                            <TextBlock x:Name="PortText" Style="{StaticResource FieldValue}" FontFamily="{DynamicResource MonoFont}" />
                         </StackPanel>
 
                         <Border Grid.Column="3" x:Name="LinkLine" Style="{StaticResource ColumnLine}" />
@@ -703,7 +705,8 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
 
-                                    <TextBlock x:Name="LinkText" Margin="14,0,10,0" VerticalAlignment="Center" FontSize="13"
+                                    <TextBlock x:Name="LinkText" Margin="14,0,10,0" VerticalAlignment="Center"
+                                               FontFamily="{DynamicResource MonoFont}" FontSize="12.5"
                                                TextTrimming="CharacterEllipsis" />
 
                                     <Border Grid.Column="1" BorderThickness="1,0,0,0" BorderBrush="{DynamicResource Border}">
@@ -718,7 +721,7 @@
 
                         <StackPanel Grid.Column="6">
                             <TextBlock Text="Тип" Style="{StaticResource FieldLabel}" />
-                            <TextBlock Text="MTProto (WebSocket)" Style="{StaticResource FieldValue}" />
+                            <TextBlock x:Name="ManualTypeText" Text="MTProto (WebSocket)" Style="{StaticResource FieldValue}" />
                         </StackPanel>
                     </Grid>
                     </StackPanel>

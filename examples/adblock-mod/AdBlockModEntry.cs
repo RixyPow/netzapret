@@ -1781,14 +1781,8 @@ public sealed class AdBlockModEntry : IMod
         var blkPanel = new StackPanel { Visibility = Visibility.Collapsed };
         var clearExBtn = ModUi.DangerButton("Очистить все", () =>
         {
-            if (MessageBox.Show(
-                    "Удалить все исключения AdBlock?",
-                    "Очистка исключений",
-                    MessageBoxButton.YesNo,
-                    MessageBoxImage.Warning) == MessageBoxResult.Yes)
-            {
+            if (ConfirmDestructive("Очистка исключений", "Удалить все исключения AdBlock?", "Удалить"))
                 _ = ClearExceptionsAsync();
-            }
         }, ModIcon.FromGlyph("\uE74D"));
 
         var (segBox, segButtons) = ModUi.SegmentGroup(["Исключения", "Чёрный список"], 0, idx =>
@@ -1902,17 +1896,25 @@ public sealed class AdBlockModEntry : IMod
 
         // Добавление своего HTTPS-источника спрятано в сворачиваемый блок.
         var customSrcWrap = new Grid { Margin = new Thickness(0, 6, 0, 0) };
-        customSrcWrap.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(160) });
-        customSrcWrap.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        customSrcWrap.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var customNameCol = new ColumnDefinition { Width = new GridLength(160) };
+        var customUrlCol = new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) };
+        var customBtnCol = new ColumnDefinition { Width = GridLength.Auto };
+        customSrcWrap.ColumnDefinitions.Add(customNameCol);
+        customSrcWrap.ColumnDefinitions.Add(customUrlCol);
+        customSrcWrap.ColumnDefinitions.Add(customBtnCol);
+        customSrcWrap.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        customSrcWrap.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        customSrcWrap.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         var srcNameBox = ModUi.TextBoxWithHint(string.Empty, "Название списка", clearable: true);
         srcNameBox.Margin = new Thickness(0, 0, 8, 0);
+        Grid.SetRow(srcNameBox, 0);
         Grid.SetColumn(srcNameBox, 0);
         customSrcWrap.Children.Add(srcNameBox);
 
         var srcUrlBox = ModUi.TextBoxWithHint(string.Empty, "https://... ссылка на фильтр", clearable: true);
         srcUrlBox.Margin = new Thickness(0, 0, 8, 0);
+        Grid.SetRow(srcUrlBox, 0);
         Grid.SetColumn(srcUrlBox, 1);
         customSrcWrap.Children.Add(srcUrlBox);
 
@@ -1935,6 +1937,7 @@ public sealed class AdBlockModEntry : IMod
         };
 
         var addSrcBtn = ModUi.GhostButton("Добавить", SubmitCustomSource, ModIcon.FromGlyph("\uE710"));
+        Grid.SetRow(addSrcBtn, 0);
         Grid.SetColumn(addSrcBtn, 2);
         customSrcWrap.Children.Add(addSrcBtn);
         srcBody.Children.Add(ModUi.Expander("Добавить свой список по ссылке", customSrcWrap, isExpanded: false));
@@ -1942,16 +1945,45 @@ public sealed class AdBlockModEntry : IMod
         var srcCard = ModUi.Card(srcBody);
         root.Children.Add(srcCard);
 
-        // Адаптация шапки и формы добавления списка на узком окне.
+        // Адаптация шапки и формы добавления списка на узком окне с защитой от лишних перекладок.
+        bool? lastNarrow = null;
         root.SizeChanged += (_, e) =>
         {
+            if (e.NewSize.Width <= 0)
+                return;
+
             bool narrow = e.NewSize.Width < 620;
+            if (lastNarrow == narrow)
+                return;
+
+            lastNarrow = narrow;
+
             headerActionsCol.Width = narrow ? new GridLength(0) : GridLength.Auto;
             Grid.SetRow(headerActions, narrow ? 1 : 0);
             Grid.SetColumn(headerActions, narrow ? 0 : 1);
             Grid.SetColumnSpan(headerActions, narrow ? 2 : 1);
             headerActions.Margin = narrow ? new Thickness(0, 10, 0, 0) : new Thickness(16, 0, 0, 0);
+
+            customNameCol.Width = narrow ? new GridLength(1, GridUnitType.Star) : new GridLength(160);
+            customUrlCol.Width = narrow ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+            customBtnCol.Width = narrow ? new GridLength(0) : GridLength.Auto;
+            Grid.SetColumnSpan(srcNameBox, narrow ? 3 : 1);
+            srcNameBox.Margin = narrow ? new Thickness(0, 0, 0, 8) : new Thickness(0, 0, 8, 0);
+            Grid.SetRow(srcUrlBox, narrow ? 1 : 0);
+            Grid.SetColumn(srcUrlBox, narrow ? 0 : 1);
+            Grid.SetColumnSpan(srcUrlBox, narrow ? 3 : 1);
+            srcUrlBox.Margin = narrow ? new Thickness(0, 0, 0, 8) : new Thickness(0, 0, 8, 0);
+            Grid.SetRow(addSrcBtn, narrow ? 2 : 0);
+            Grid.SetColumn(addSrcBtn, narrow ? 0 : 2);
+            addSrcBtn.HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
         };
+
+        // Кэш визуальных строк: при переключении тумблера не делаем Children.Clear(),
+        // чтобы не рвать анимацию SmoothSwitch и не сбрасывать прокрутку.
+        string? lastExSignature = null;
+        string? lastBlkSignature = null;
+        string? lastSrcStructureSignature = null;
+        var srcControls = new Dictionary<string, (System.Windows.Controls.Primitives.ToggleButton Switch, TextBlock Word, TextBlock? Subtitle)>(StringComparer.OrdinalIgnoreCase);
 
         void Refresh()
         {
@@ -2049,103 +2081,139 @@ public sealed class AdBlockModEntry : IMod
             segButtons[1].Content = _settings.CustomBlocked.Count > 0 ? $"Чёрный список ({_settings.CustomBlocked.Count})" : "Чёрный список";
             clearExBtn.Visibility = rulesTab == 0 && _settings.Exceptions.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-            // Список исключений
-            exListPanel.Children.Clear();
-            if (_settings.Exceptions.Count == 0)
+            // Список исключений (пересобираем только при изменении состава).
+            var exSig = string.Join("\n", _settings.Exceptions);
+            if (!string.Equals(exSig, lastExSignature, StringComparison.Ordinal))
             {
-                exListPanel.Children.Add(ModUi.Caption("Исключений пока нет."));
+                lastExSignature = exSig;
+                exListPanel.Children.Clear();
+                if (_settings.Exceptions.Count == 0)
+                {
+                    exListPanel.Children.Add(ModUi.Caption("Исключений пока нет."));
+                }
+                else
+                {
+                    for (int i = 0; i < _settings.Exceptions.Count; i++)
+                    {
+                        if (i > 0)
+                            exListPanel.Children.Add(ModUi.RowLine());
+
+                        var captured = _settings.Exceptions[i];
+                        var display = AdBlockListParser.FormatForDisplay(captured);
+                        var row = new Grid();
+                        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                        var label = ModUi.Mono(display);
+                        label.VerticalAlignment = VerticalAlignment.Center;
+                        label.Margin = new Thickness(0, 0, 12, 0);
+                        if (!string.Equals(display, captured, StringComparison.Ordinal))
+                            label.ToolTip = $"DNS (Punycode): {captured}";
+                        Grid.SetColumn(label, 0);
+                        row.Children.Add(label);
+
+                        var removeBtn = ModUi.IconButton(ModIcon.FromGlyph("\uE711"), () => _ = RemoveExceptionAsync(captured), "Убрать из исключений");
+                        Grid.SetColumn(removeBtn, 1);
+                        row.Children.Add(removeBtn);
+                        exListPanel.Children.Add(row);
+                    }
+                }
+            }
+
+            // Список источников фильтров: если изменился только тумблер или число доменов,
+            // обновляем существующие контролы на месте (сохраняя SmoothSwitch и позицию прокрутки).
+            var srcSig = string.Join("\n", _settings.Sources.Select(s => $"{s.Id}\0{s.BuiltIn}\0{s.Name}\0{s.Note}\0{s.LastError}\0{s.LastDomainCount > 0}"));
+            if (!string.Equals(srcSig, lastSrcStructureSignature, StringComparison.Ordinal))
+            {
+                lastSrcStructureSignature = srcSig;
+                srcControls.Clear();
+                srcListPanel.Children.Clear();
+
+                for (int i = 0; i < _settings.Sources.Count; i++)
+                {
+                    if (i > 0)
+                        srcListPanel.Children.Add(ModUi.RowLine());
+
+                    var captured = _settings.Sources[i];
+                    var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+                    if (!captured.BuiltIn)
+                    {
+                        var delBtn = ModUi.IconButton(ModIcon.FromGlyph("\uE74D"), () => _ = RemoveCustomSourceAsync(captured.Id), "Удалить список");
+                        delBtn.Margin = new Thickness(0, 0, 8, 0);
+                        right.Children.Add(delBtn);
+                    }
+
+                    right.Children.Add(ModUi.SwitchWithLabel(captured.Enabled, on => _ = ToggleSourceAsync(captured.Id, on), out var sw, out var word));
+
+                    var sub = captured.LastDomainCount > 0 ? $"{captured.LastDomainCount:N0} доменов" : null;
+                    var row = ModUi.Row(captured.Name, right, subtitle: sub, info: string.IsNullOrWhiteSpace(captured.Note) ? null : captured.Note);
+                    TextBlock? subBlock = row.Children.OfType<StackPanel>().FirstOrDefault()?.Children.OfType<TextBlock>().LastOrDefault();
+                    if (sub is null)
+                        subBlock = null;
+                    srcControls[captured.Id] = (sw, word, subBlock);
+                    srcListPanel.Children.Add(row);
+
+                    if (!string.IsNullOrWhiteSpace(captured.LastError))
+                    {
+                        var err = ModUi.Caption("Ошибка: " + captured.LastError);
+                        err.SetResourceReference(TextBlock.ForegroundProperty, "Danger");
+                        err.Margin = new Thickness(0, 4, 0, 0);
+                        srcListPanel.Children.Add(err);
+                    }
+                }
             }
             else
             {
-                for (int i = 0; i < _settings.Exceptions.Count; i++)
+                foreach (var src in _settings.Sources)
                 {
-                    if (i > 0)
-                        exListPanel.Children.Add(ModUi.RowLine());
+                    if (!srcControls.TryGetValue(src.Id, out var ctrl))
+                        continue;
 
-                    var captured = _settings.Exceptions[i];
-                    var display = AdBlockListParser.FormatForDisplay(captured);
-                    var row = new Grid();
-                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-                    var label = ModUi.Mono(display);
-                    label.VerticalAlignment = VerticalAlignment.Center;
-                    label.Margin = new Thickness(0, 0, 12, 0);
-                    if (!string.Equals(display, captured, StringComparison.Ordinal))
-                        label.ToolTip = $"DNS (Punycode): {captured}";
-                    Grid.SetColumn(label, 0);
-                    row.Children.Add(label);
-
-                    var removeBtn = ModUi.IconButton(ModIcon.FromGlyph("\uE711"), () => _ = RemoveExceptionAsync(captured), "Убрать из исключений");
-                    Grid.SetColumn(removeBtn, 1);
-                    row.Children.Add(removeBtn);
-                    exListPanel.Children.Add(row);
+                    if (ctrl.Switch.IsChecked != src.Enabled)
+                        ctrl.Switch.IsChecked = src.Enabled;
+                    ctrl.Word.Text = src.Enabled ? "вкл." : "выкл.";
+                    if (ctrl.Subtitle is not null && src.LastDomainCount > 0)
+                        ctrl.Subtitle.Text = $"{src.LastDomainCount:N0} доменов";
                 }
             }
 
-            // Список источников фильтров
-            srcListPanel.Children.Clear();
-            for (int i = 0; i < _settings.Sources.Count; i++)
+            // Свой чёрный список (пересобираем только при изменении состава).
+            var blkSig = string.Join("\n", _settings.CustomBlocked);
+            if (!string.Equals(blkSig, lastBlkSignature, StringComparison.Ordinal))
             {
-                if (i > 0)
-                    srcListPanel.Children.Add(ModUi.RowLine());
-
-                var captured = _settings.Sources[i];
-                var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-
-                if (!captured.BuiltIn)
+                lastBlkSignature = blkSig;
+                blkListPanel.Children.Clear();
+                if (_settings.CustomBlocked.Count == 0)
                 {
-                    var delBtn = ModUi.IconButton(ModIcon.FromGlyph("\uE74D"), () => _ = RemoveCustomSourceAsync(captured.Id), "Удалить список");
-                    delBtn.Margin = new Thickness(0, 0, 8, 0);
-                    right.Children.Add(delBtn);
+                    blkListPanel.Children.Add(ModUi.Caption("Своих правил блокировки нет."));
                 }
-
-                right.Children.Add(ModUi.SwitchWithLabel(captured.Enabled, on => _ = ToggleSourceAsync(captured.Id, on), out _, out _));
-
-                var sub = captured.LastDomainCount > 0 ? $"{captured.LastDomainCount:N0} доменов" : null;
-                var row = ModUi.Row(captured.Name, right, subtitle: sub, info: string.IsNullOrWhiteSpace(captured.Note) ? null : captured.Note);
-                srcListPanel.Children.Add(row);
-
-                if (!string.IsNullOrWhiteSpace(captured.LastError))
+                else
                 {
-                    var err = ModUi.Caption("Ошибка: " + captured.LastError);
-                    err.SetResourceReference(TextBlock.ForegroundProperty, "Danger");
-                    err.Margin = new Thickness(0, 4, 0, 0);
-                    srcListPanel.Children.Add(err);
-                }
-            }
+                    for (int i = 0; i < _settings.CustomBlocked.Count; i++)
+                    {
+                        if (i > 0)
+                            blkListPanel.Children.Add(ModUi.RowLine());
 
-            // Свой чёрный список
-            blkListPanel.Children.Clear();
-            if (_settings.CustomBlocked.Count == 0)
-            {
-                blkListPanel.Children.Add(ModUi.Caption("Своих правил блокировки нет."));
-            }
-            else
-            {
-                for (int i = 0; i < _settings.CustomBlocked.Count; i++)
-                {
-                    if (i > 0)
-                        blkListPanel.Children.Add(ModUi.RowLine());
+                        var captured = _settings.CustomBlocked[i];
+                        var display = AdBlockListParser.FormatForDisplay(captured);
+                        var row = new Grid();
+                        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-                    var captured = _settings.CustomBlocked[i];
-                    var display = AdBlockListParser.FormatForDisplay(captured);
-                    var row = new Grid();
-                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                        var label = ModUi.Mono(display);
+                        label.VerticalAlignment = VerticalAlignment.Center;
+                        label.Margin = new Thickness(0, 0, 12, 0);
+                        if (!string.Equals(display, captured, StringComparison.Ordinal))
+                            label.ToolTip = $"DNS (Punycode): {captured}";
+                        Grid.SetColumn(label, 0);
+                        row.Children.Add(label);
 
-                    var label = ModUi.Mono(display);
-                    label.VerticalAlignment = VerticalAlignment.Center;
-                    label.Margin = new Thickness(0, 0, 12, 0);
-                    if (!string.Equals(display, captured, StringComparison.Ordinal))
-                        label.ToolTip = $"DNS (Punycode): {captured}";
-                    Grid.SetColumn(label, 0);
-                    row.Children.Add(label);
-
-                    var removeBtn = ModUi.IconButton(ModIcon.FromGlyph("\uE711"), () => _ = RemoveCustomBlockedAsync(captured), "Убрать из чёрного списка");
-                    Grid.SetColumn(removeBtn, 1);
-                    row.Children.Add(removeBtn);
-                    blkListPanel.Children.Add(row);
+                        var removeBtn = ModUi.IconButton(ModIcon.FromGlyph("\uE711"), () => _ = RemoveCustomBlockedAsync(captured), "Убрать из чёрного списка");
+                        Grid.SetColumn(removeBtn, 1);
+                        row.Children.Add(removeBtn);
+                        blkListPanel.Children.Add(row);
+                    }
                 }
             }
         }
@@ -2169,4 +2237,25 @@ public sealed class AdBlockModEntry : IMod
         Refresh();
         return ModUi.PageScroll(root);
     }
+
+    // Изолированный вызов NoInlining сохраняет совместимость со старыми версиями NetZapret без ModUi.Confirm.
+    private static bool ConfirmDestructive(string title, string message, string confirmLabel)
+    {
+        try
+        {
+            return ConfirmDestructiveCore(title, message, confirmLabel);
+        }
+        catch (MissingMethodException)
+        {
+            return MessageBox.Show(message, title, MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+        }
+        catch (TypeLoadException)
+        {
+            return MessageBox.Show(message, title, MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool ConfirmDestructiveCore(string title, string message, string confirmLabel) =>
+        ModUi.Confirm(title, message, confirmLabel, "Отмена", destructive: true);
 }

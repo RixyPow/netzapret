@@ -110,6 +110,68 @@ public static class ControlsMotion
         FillBehavior = FillBehavior.Stop,
     });
 
+    private static readonly DoubleAnimation HoverInAnim = Freeze(new DoubleAnimation(0.0, 1.0, new Duration(TimeSpan.FromMilliseconds(95)))
+    {
+        EasingFunction = Motion.EaseOut,
+        FillBehavior = FillBehavior.Stop,
+    });
+
+    private static readonly DoubleAnimation HoverOutAnim = Freeze(new DoubleAnimation(1.0, 0.0, new Duration(TimeSpan.FromMilliseconds(110)))
+    {
+        EasingFunction = Motion.EaseOut,
+        FillBehavior = FillBehavior.Stop,
+    });
+
+    // --- SmoothHover (GPU Opacity на подложке HoverBg без потери ClearType) --
+
+    public static readonly DependencyProperty SmoothHoverProperty = DependencyProperty.RegisterAttached(
+        "SmoothHover", typeof(bool), typeof(ControlsMotion), new PropertyMetadata(false, OnSmoothHoverChanged));
+
+    public static bool GetSmoothHover(DependencyObject element) => (bool)element.GetValue(SmoothHoverProperty);
+
+    public static void SetSmoothHover(DependencyObject element, bool value) => element.SetValue(SmoothHoverProperty, value);
+
+    private static void OnSmoothHoverChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is not Control control)
+            return;
+
+        control.MouseEnter -= OnHoverEnter;
+        control.MouseLeave -= OnHoverLeave;
+        control.Unloaded -= OnHoverUnloaded;
+
+        if (e.NewValue is true)
+        {
+            control.MouseEnter += OnHoverEnter;
+            control.MouseLeave += OnHoverLeave;
+            control.Unloaded += OnHoverUnloaded;
+        }
+    }
+
+    private static void OnHoverEnter(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (sender is not Control { IsLoaded: true, IsEnabled: true } control || !Motion.Enabled)
+            return;
+
+        if (control.Template?.FindName("HoverBg", control) is Border bg)
+            bg.BeginAnimation(UIElement.OpacityProperty, HoverInAnim);
+    }
+
+    private static void OnHoverLeave(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (sender is not Control { IsLoaded: true } control || !Motion.Enabled)
+            return;
+
+        if (control.Template?.FindName("HoverBg", control) is Border bg)
+            bg.BeginAnimation(UIElement.OpacityProperty, HoverOutAnim);
+    }
+
+    private static void OnHoverUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is Control control && control.Template?.FindName("HoverBg", control) is Border bg)
+            bg.BeginAnimation(UIElement.OpacityProperty, null);
+    }
+
     private static T Freeze<T>(T freezable) where T : Freezable
     {
         freezable.Freeze();

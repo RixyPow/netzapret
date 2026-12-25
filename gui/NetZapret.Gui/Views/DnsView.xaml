@@ -663,12 +663,12 @@
                                                            Visibility="{Binding IconShown}" />
                                                 </Grid>
 
-                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" MinWidth="150" Margin="0,0,12,0">
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" MinWidth="120" Margin="0,0,10,0">
                                                     <TextBlock Text="{Binding Name, Mode=OneTime}" FontWeight="SemiBold" FontSize="14"
-                                                               TextTrimming="CharacterEllipsis" MaxWidth="190" />
+                                                               TextTrimming="CharacterEllipsis" MaxWidth="180" />
                                                     <TextBlock Text="{Binding Shown}" Style="{StaticResource Mono}"
                                                                Foreground="{DynamicResource Muted}" Margin="0,2,0,0"
-                                                               TextTrimming="CharacterEllipsis" MaxWidth="190"
+                                                               TextTrimming="CharacterEllipsis" MaxWidth="180"
                                                                ToolTip="{Binding Shown}" />
                                                     <!--
                                                         Пометка по обзору у этого человека, не списком (ResolverRow.Badge).
@@ -723,7 +723,7 @@
 
                                                 <!-- Ширина постоянная: «…», «12 мс» и причина отказа иначе двигали колонку
                                                      ярлыков, а та переносила их на другую строку — плитка меняла высоту. -->
-                                                <StackPanel Grid.Column="3" VerticalAlignment="Center" Margin="12,0,0,0" Width="124">
+                                                <StackPanel Grid.Column="3" VerticalAlignment="Center" Margin="10,0,0,0" Width="104">
                                                     <TextBlock Text="Задержка" Style="{StaticResource Caption}" FontSize="11"
                                                                HorizontalAlignment="Right" />
                                                     <TextBlock Text="{Binding Latency}" Style="{StaticResource Mono}"

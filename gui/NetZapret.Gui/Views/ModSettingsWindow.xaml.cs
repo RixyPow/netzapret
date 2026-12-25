@@ -11,6 +11,7 @@ public partial class ModSettingsWindow : Window
     public ModSettingsWindow(string modName, string version, FrameworkElement content)
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         Title = $"Настройки — {modName}";
         Heading.Text = modName;

@@ -73,7 +73,7 @@
                     </Grid.ColumnDefinitions>
 
                     <Button x:Name="RailCollapse" Grid.Column="2" Style="{StaticResource IconGhost}" Content="&#xE76B;"
-                            FontSize="12" Padding="7,6" MinWidth="0" VerticalAlignment="Center" Focusable="False"
+                            FontSize="12" Padding="7,6" MinWidth="0" VerticalAlignment="Center"
                             Click="OnRailToggle" ToolTip="Свернуть меню" />
 
                     <!--
@@ -84,7 +84,8 @@
                         обводка в 5 точек svg — пиксель на плитке в 40 при 125 %.
                     -->
                     <Viewbox x:Name="LogoMark" Width="40" Height="40" VerticalAlignment="Center" Margin="0,0,13,0"
-                             Cursor="Hand" ToolTip="Свернуть меню" MouseLeftButtonUp="OnLogoClick">
+                             Cursor="Hand" Focusable="True" FocusVisualStyle="{StaticResource FocusRing}"
+                             ToolTip="Свернуть меню" MouseLeftButtonUp="OnLogoClick" KeyDown="OnLogoKeyDown">
                         <Canvas Width="256" Height="256" Clip="{x:Static local:Emblem.Outline}">
                             <Path Data="{x:Static local:Emblem.Band}" Fill="{DynamicResource LogoBand}"
                                   Stroke="{DynamicResource LogoBand}" StrokeThickness="5" StrokeLineJoin="Round" />
@@ -106,7 +107,7 @@
                     — так один путь и у развёрнутого меню, и у свёрнутого до значков.
                 -->
                 <Button x:Name="SearchButton" DockPanel.Dock="Top" Margin="8,0,10,10" Click="OnPaletteOpen"
-                        Cursor="Hand" Focusable="False" ToolTip="Найти, где что сделать (Ctrl+K)">
+                        Cursor="Hand" FocusVisualStyle="{StaticResource FocusRing}" ToolTip="Найти, где что сделать (Ctrl+K)">
                     <Button.Template>
                         <ControlTemplate TargetType="Button">
                             <Border x:Name="Box" Height="38" CornerRadius="10" BorderThickness="1.5" Padding="16,0"

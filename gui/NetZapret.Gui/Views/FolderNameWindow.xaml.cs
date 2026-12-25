@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Input;
 
 namespace NetZapret.Gui.Views;
@@ -6,6 +7,8 @@ namespace NetZapret.Gui.Views;
 /// <summary>Спрашивает название папки: новой или переименованной.</summary>
 public partial class FolderNameWindow : Window
 {
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+
     /// <summary>Длина названия: шапка папки — одна строка.</summary>
     public const int MaxLength = 40;
 
@@ -28,6 +31,7 @@ public partial class FolderNameWindow : Window
         bool pool = false)
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
         _reserved = reserved;
         _pool = pool;
 

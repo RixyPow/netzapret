@@ -409,17 +409,17 @@ public partial class HostsView : UserControl
             : $"Чужих среди них {foreign.Count} ({string.Join(", ", owners)}): их ведёт не NetZapret, "
               + "и программа-хозяин может вернуть их при своей следующей правке.";
 
-        var answer = MessageBox.Show(
-            (lines.Count == 1
-                ? $"Удалить запись «{lines[0].Name} → {lines[0].Address}» из файла hosts?"
-                : $"Удалить из файла hosts записей: {lines.Count}?\n\n{sample}")
-            + $"\n\n{about}\n\nОтменить нажатием будет нельзя. Копия файла ляжет рядом — из неё можно вернуть всё целиком.",
-            "NetZapret",
-            MessageBoxButton.YesNo,
-            foreign.Count > 0 ? MessageBoxImage.Warning : MessageBoxImage.Question,
-            MessageBoxResult.No);
-
-        if (answer != MessageBoxResult.Yes)
+        if (!ConfirmDialog.Ask(
+                this,
+                "Удалить записи из hosts?",
+                (lines.Count == 1
+                    ? $"Удалить запись «{lines[0].Name} → {lines[0].Address}» из файла hosts?"
+                    : $"Удалить из файла hosts записей: {lines.Count}?\n\n{sample}")
+                + $"\n\n{about}\n\nОтменить нажатием будет нельзя. Копия файла ляжет рядом — из неё можно вернуть всё целиком.",
+                "Удалить",
+                "Отмена",
+                foreign.Count > 0 ? ConfirmTone.Warn : ConfirmTone.Danger,
+                destructive: true))
             return;
 
         var targets = lines.Select(Key).ToList();
@@ -710,17 +710,17 @@ public partial class HostsView : UserControl
         if (_repeats is not { Removable.Count: > 0 } report)
             return;
 
-        var answer = MessageBox.Show(
-            $"Удалить из файла hosts {report.Removable.Count} строк-повторов?\n\n"
-            + "Каждая из них повторяет запись выше с тем же адресом, так что работать "
-            + "всё будет как сейчас. Отменить нажатием будет нельзя.\n\n"
-            + "Копия файла ляжет рядом — из неё можно вернуть всё целиком.",
-            "NetZapret",
-            MessageBoxButton.YesNo,
-            MessageBoxImage.Question,
-            MessageBoxResult.No);
-
-        if (answer != MessageBoxResult.Yes)
+        if (!ConfirmDialog.Ask(
+                this,
+                "Удалить повторы из hosts?",
+                $"Удалить из файла hosts {report.Removable.Count} строк-повторов?\n\n"
+                + "Каждая из них повторяет запись выше с тем же адресом, так что работать "
+                + "всё будет как сейчас. Отменить нажатием будет нельзя.\n\n"
+                + "Копия файла ляжет рядом — из неё можно вернуть всё целиком.",
+                "Удалить",
+                "Отмена",
+                ConfirmTone.Danger,
+                destructive: true))
             return;
 
         Edit(

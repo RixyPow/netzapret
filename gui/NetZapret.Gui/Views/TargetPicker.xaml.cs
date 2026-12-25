@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
 using NetZapret.Core;
@@ -52,10 +53,13 @@ public partial class TargetPicker : Window
     public TargetPicker()
     {
         InitializeComponent();
+        TitleBarTheme.Follow(this);
 
         _all = Build();
         Items.ItemsSource = _all;
     }
+
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
 
     /// <summary>
     /// Папки и маршруты в порядке «Маршрутов» — той же раскладкой (RouteFolders)
@@ -202,12 +206,24 @@ public partial class TargetPicker : Window
             return;
         }
 
+        // Если набранное не выглядит доменом/URL с точкой и в фильтре остался один пункт —
+        // Enter выбирает именно его, а не отправляет обрезок вроде «disc» в DNS-пробник.
+        var raw = Own.Text.Trim();
+        if (raw.Length > 0 && !raw.Contains('.') && !raw.Contains(':')
+            && Items.ItemsSource is IReadOnlyList<PickItem> filtered && filtered.Count == 1)
+        {
+            var sole = filtered[0];
+            Chosen = new CheckTarget(sole.IsFolder || sole.Folder is null ? sole.Title : $"{sole.Folder} · {sole.Title}", sole.Routes, null);
+            DialogResult = true;
+            return;
+        }
+
         // Имя, а не строка как есть: 19.10 владелец вставил ссылку
         // «https://www.star-history.com/», проба искала адрес у неё целиком
         // и получила «нет адреса у имени» — а итог при этом «всё открыто».
         // Разбор тот же, что у поля «Маршрутов»; не похожее на имя (адрес)
         // уходит как было.
-        var own = DomainInput.Normalize(Own.Text) ?? Own.Text.Trim();
+        var own = DomainInput.Normalize(Own.Text) ?? raw;
 
         Chosen = own.Length > 0 ? new CheckTarget(own, [], own) : null;
         DialogResult = Chosen is not null;

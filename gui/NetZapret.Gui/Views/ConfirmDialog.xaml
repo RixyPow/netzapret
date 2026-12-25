@@ -1,0 +1,54 @@
+<Window x:Class="NetZapret.Gui.Views.ConfirmDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:gui="clr-namespace:NetZapret.Gui"
+        Width="460" SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        Background="{DynamicResource Backdrop}"
+        UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Ideal"
+        TextOptions.TextRenderingMode="ClearType">
+
+    <!--
+        Единое тематическое окно подтверждения взамен системного Win32 MessageBox.Show:
+        в цветах активной темы, с UiScaleTransform, прокруткой длинных списков и
+        безопасным фокусом на «Отмена» для опасных операций.
+    -->
+    <Grid LayoutTransform="{DynamicResource UiScaleTransform}" Margin="24,22,24,22">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Grid Grid.Row="0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" x:Name="ToneTile" Style="{StaticResource IconTile}"
+                    Margin="0,0,14,0" VerticalAlignment="Center">
+                <TextBlock x:Name="ToneGlyph" Style="{StaticResource TileGlyph}" Text="&#xE946;" />
+            </Border>
+
+            <TextBlock Grid.Column="1" x:Name="Heading" Style="{StaticResource Title}"
+                       FontSize="18" VerticalAlignment="Center" TextWrapping="Wrap" />
+        </Grid>
+
+        <ScrollViewer Grid.Row="1" Style="{StaticResource PageScroll}" MaxHeight="340"
+                      Margin="0,16,-18,0" Padding="0,0,18,0"
+                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <TextBlock x:Name="MessageText" TextWrapping="Wrap" LineHeight="20" />
+        </ScrollViewer>
+
+        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">
+            <Button x:Name="CancelButton" Style="{StaticResource Ghost}" Content="Отмена"
+                    Padding="16,8" Margin="0,0,8,0" IsCancel="True" Click="OnCancel" />
+            <Button x:Name="ConfirmButton" Style="{StaticResource Primary}" Content="Продолжить"
+                    Padding="18,8" Click="OnConfirm" />
+        </StackPanel>
+    </Grid>
+</Window>

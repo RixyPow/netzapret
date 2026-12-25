@@ -538,9 +538,12 @@
                 а выбор из трёх: у движка два способа резать приветствие,
                 и дешёвый стоит пробовать первым (TlsFragment).
             -->
-            <TextBlock Text="СОЕДИНЕНИЕ С СЕРВЕРОМ" Style="{StaticResource GroupHead}" Margin="4,20,0,7" />
+            <Expander Style="{StaticResource GroupExpander}" IsExpanded="False" Margin="0,20,0,0">
+                <Expander.Header>
+                    <TextBlock Text="СОЕДИНЕНИЕ С СЕРВЕРОМ" Style="{StaticResource GroupHead}" Margin="0" />
+                </Expander.Header>
 
-            <gui:Card Style="{StaticResource SettingsGroup}">
+            <gui:Card Style="{StaticResource SettingsGroup}" Margin="0,7,0,0">
                 <StackPanel>
                 <Grid Margin="16,13">
                     <Grid.ColumnDefinitions>
@@ -799,10 +802,14 @@
                 </Grid>
                 </StackPanel>
             </gui:Card>
+            </Expander>
 
-            <TextBlock Text="ПРОВЕРКА СЕРВЕРОВ" Style="{StaticResource GroupHead}" Margin="4,20,0,7" />
+            <Expander Style="{StaticResource GroupExpander}" IsExpanded="False" Margin="0,16,0,0">
+                <Expander.Header>
+                    <TextBlock Text="ПРОВЕРКА СЕРВЕРОВ" Style="{StaticResource GroupHead}" Margin="0" />
+                </Expander.Header>
 
-            <gui:Card Style="{StaticResource SettingsGroup}">
+            <gui:Card Style="{StaticResource SettingsGroup}" Margin="0,7,0,0">
                 <StackPanel>
                     <!--
                         Переехало из «Ещё → Прочее» (владелец, 05.10): проверка
@@ -1086,6 +1093,7 @@
                     </Grid>
                 </StackPanel>
             </gui:Card>
+            </Expander>
 
         </StackPanel>
     </ScrollViewer>

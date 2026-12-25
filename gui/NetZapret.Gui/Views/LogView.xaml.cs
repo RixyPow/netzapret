@@ -52,6 +52,13 @@ public partial class LogView : UserControl, IConfigRefreshable
 
     private bool _errorsOnly;
     private int _reloadGen;
+    private string[] _loadedLines = [];
+    private string? _loadedPath;
+    private double _loadedSizeKb;
+    private bool _loadedScrollEnd = true;
+    private bool _loadedIsDnsDebug;
+    private bool _loadedExists;
+    private CancellationTokenSource? _copyFeedbackCts;
 
     public LogView()
     {
@@ -70,7 +77,11 @@ public partial class LogView : UserControl, IConfigRefreshable
             Reload();
         };
 
-        Unloaded += (_, _) => _reloadGen++;
+        Unloaded += (_, _) =>
+        {
+            _reloadGen++;
+            Interlocked.Exchange(ref _copyFeedbackCts, null)?.Cancel();
+        };
     }
 
     /// <summary>«Вести журнал» — записать и предложить перезапуск: движки читают её при запуске.</summary>
@@ -83,6 +94,14 @@ public partial class LogView : UserControl, IConfigRefreshable
 
             next.Save(Core.AppSettings.DefaultPath);
             this.Offer(next.LogsEnabled ? "Журнал включён" : "Журнал выключен");
+
+            // В отдельном LogWindow нет плашки MainWindow — даём заметный отклик прямо здесь.
+            if (Window.GetWindow(this) is not MainWindow)
+            {
+                Status.Text = next.LogsEnabled
+                    ? "Ведение журнала включено — заработает после перезапуска движков."
+                    : "Ведение журнала выключено — применится после перезапуска движков.";
+            }
         }
         catch (Exception ex)
         {
@@ -126,11 +145,10 @@ public partial class LogView : UserControl, IConfigRefreshable
         int gen = ++_reloadGen;
         int sourceIndex = Source.SelectedIndex;
         var path = SourcePath(sourceIndex);
-        bool errorsOnly = _errorsOnly;
 
         try
         {
-            var result = await Task.Run<(bool Exists, string Content, int Lines, double SizeKb, bool ScrollEnd, string? CustomStatus)>(() =>
+            var result = await Task.Run<(bool Exists, string[] Lines, double SizeKb, bool ScrollEnd, bool IsDnsDebug)>(() =>
             {
                 if (sourceIndex == DnsDebugSourceIndex)
                 {
@@ -138,53 +156,81 @@ public partial class LogView : UserControl, IConfigRefreshable
                     var state = NetZapret.Supervisor.SupervisorState.Load(NetZapret.Supervisor.SupervisorState.DefaultPath);
                     var report = NetZapret.Supervisor.DnsDebugReport.Build(settings, state, root: null, singBoxJson: null, machine: true);
                     var rawLines = report.Replace("\r", string.Empty).Split('\n');
-                    IEnumerable<string> filtered = errorsOnly ? rawLines.Where(IsErrorLine) : rawLines;
-                    var shownLines = filtered.ToList();
                     var kb = System.Text.Encoding.UTF8.GetByteCount(report) / 1024.0;
-                    var statusText = $"Живая сводка DNS (Split-DNS, без секретов) — {shownLines.Count} строк"
-                        + (errorsOnly ? " с предупреждениями." : ".");
-                    return (true, string.Join('\n', shownLines), shownLines.Count, kb, false, statusText);
+                    return (true, rawLines, kb, false, true);
                 }
 
                 if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-                    return (false, string.Empty, 0, 0, true, null);
+                    return (false, [], 0, true, false);
 
                 var raw = ReadTail(path, Tail);
-                var lines = raw.Select(Strip);
-
-                if (errorsOnly)
-                    lines = lines.Where(IsErrorLine);
-
-                var shown = lines.ToList();
+                var lines = raw.Select(Strip).ToArray();
                 var size = new FileInfo(path).Length / 1024.0;
-                return (true, string.Join('\n', shown), shown.Count, size, true, null);
+                return (true, lines, size, true, false);
             });
 
             if (gen != _reloadGen || !IsLoaded)
                 return;
 
-            if (!result.Exists)
-            {
-                Text.Text = string.Empty;
-                Status.Text = $"Журнала нет: {path}. Он появится после соответствующего запуска или проверки.";
-                return;
-            }
+            _loadedExists = result.Exists;
+            _loadedPath = path;
+            _loadedLines = result.Lines;
+            _loadedSizeKb = result.SizeKb;
+            _loadedScrollEnd = result.ScrollEnd;
+            _loadedIsDnsDebug = result.IsDnsDebug;
 
-            Text.Text = result.Content;
-            Status.Text = result.CustomStatus
-                ?? $"{path} — {result.SizeKb:N0} КБ, показаны последние {result.Lines} строк"
-                    + (errorsOnly ? " с ошибками." : ".");
-
-            if (result.ScrollEnd)
-                Text.ScrollToEnd();
-            else
-                Text.ScrollToHome();
+            OpenFileButton.IsEnabled = result.Exists && !result.IsDnsDebug && !string.IsNullOrWhiteSpace(path);
+            ApplyViewFilter();
         }
         catch (Exception ex)
         {
             if (gen == _reloadGen && IsLoaded)
                 Status.Text = "Журнал не читается: " + ex.GetBaseException().Message;
         }
+    }
+
+    private void ApplyViewFilter()
+    {
+        if (!_loadedExists)
+        {
+            Text.Text = string.Empty;
+            CopyButton.IsEnabled = false;
+            Status.Text = $"Журнала нет: {_loadedPath}. Он появится после соответствующего запуска или проверки.";
+            return;
+        }
+
+        var query = SearchBox.Text.Trim();
+        IEnumerable<string> filtered = _loadedLines;
+
+        if (_errorsOnly)
+            filtered = filtered.Where(IsErrorLine);
+
+        if (query.Length > 0)
+            filtered = filtered.Where(line => line.Contains(query, StringComparison.OrdinalIgnoreCase));
+
+        var shown = filtered.ToList();
+        Text.Text = string.Join('\n', shown);
+        CopyButton.IsEnabled = shown.Count > 0;
+
+        var filterNote = query.Length > 0 ? $" по фильтру «{query}»" : string.Empty;
+
+        if (_loadedIsDnsDebug)
+        {
+            Status.Text = $"Живая сводка DNS (Split-DNS, без секретов) — {shown.Count} строк"
+                + (_errorsOnly ? " с предупреждениями" : string.Empty)
+                + filterNote + ".";
+        }
+        else
+        {
+            Status.Text = $"{_loadedPath} — {_loadedSizeKb:N0} КБ, показаны последние {shown.Count} строк"
+                + (_errorsOnly ? " с ошибками" : string.Empty)
+                + filterNote + ".";
+        }
+
+        if (_loadedScrollEnd && query.Length == 0)
+            Text.ScrollToEnd();
+        else
+            Text.ScrollToHome();
     }
 
     /// <summary>
@@ -263,7 +309,53 @@ public partial class LogView : UserControl, IConfigRefreshable
             return;
 
         _errorsOnly = next;
-        Reload();
+        ApplyViewFilter();
+    }
+
+    private void OnSearchChanged(object sender, TextChangedEventArgs e)
+    {
+        if (IsLoaded)
+            ApplyViewFilter();
+    }
+
+    private void OnWrapToggle(object sender, RoutedEventArgs e)
+    {
+        bool wrap = WrapToggle.IsChecked == true;
+        Text.TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap;
+        Text.HorizontalScrollBarVisibility = wrap ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
+    }
+
+    private async void OnCopy(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(Text.Text))
+            return;
+
+        try
+        {
+            Clipboard.SetText(Text.Text);
+            var cts = new CancellationTokenSource();
+            Interlocked.Exchange(ref _copyFeedbackCts, cts)?.Cancel();
+            CopyButton.Content = "Скопировано";
+            await Task.Delay(2000, cts.Token);
+            if (IsLoaded && ReferenceEquals(_copyFeedbackCts, cts))
+                CopyButton.Content = "Копировать";
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Status.Text = "Не удалось скопировать: " + ex.GetBaseException().Message;
+        }
+    }
+
+    private void OnOpenFile(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_loadedPath) || !File.Exists(_loadedPath))
+            return;
+
+        ShellOpen.Open(_loadedPath, this,
+            ex => Status.Text = "Не удалось открыть файл: " + ex.GetBaseException().Message);
     }
 
     private bool? _narrowHeader;
