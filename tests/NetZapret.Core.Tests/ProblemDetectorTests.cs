@@ -728,6 +728,78 @@ public sealed class ProblemDetectorTests
         Assert.Null(Doctor.CheckIpv4Forwarding(desyncNoDns, badAdapters));
     }
 
+    /// <summary>
+    /// Локальный DNS-прокси Cloudflare WARP (<c>127.0.2.2</c>/<c>127.0.2.3</c>) и сторонний
+    /// loopback-DNS (<c>127.0.0.1</c>/<c>::1</c>) на сетевом адаптере диагностируются в
+    /// <c>Doctor</c> без всплывающего предложения прислать отчёт (отчёт NZ-75EDC3, 25.12).
+    /// </summary>
+    [Fact]
+    public void LoopbackDnsProxyAndWarpDnsAreDiagnosedInDoctorWithoutReportOffer()
+    {
+        var hybrid = new NetZapret.Core.AppSettings
+        {
+            Mode = NetZapret.Core.Rules.OperatingMode.Selective,
+            DesyncEnabled = true,
+            TunnelEnabled = true,
+            WarpEnabled = true,
+        };
+        var tunnelAll = new NetZapret.Core.AppSettings
+        {
+            Mode = NetZapret.Core.Rules.OperatingMode.ProxyAll,
+            DesyncEnabled = false,
+            TunnelEnabled = true,
+            WarpEnabled = true,
+        };
+        var desyncNoDns = new NetZapret.Core.AppSettings
+        {
+            Mode = NetZapret.Core.Rules.OperatingMode.DesyncOnly,
+            DesyncEnabled = true,
+            TunnelEnabled = false,
+            DnsEngineInDesync = false,
+            DnsVia = NetZapret.Core.DnsRoute.Direct,
+        };
+
+        Assert.Null(Doctor.CheckLoopbackDnsProxies(hybrid, []));
+
+        var warpHybrid = Doctor.CheckLoopbackDnsProxies(hybrid, ["127.0.2.2", "127.0.2.3"]);
+        Assert.NotNull(warpHybrid);
+        Assert.Equal(DoctorLevel.Bad, warpHybrid.Level);
+        Assert.False(warpHybrid.OfferReport);
+        Assert.Contains("Cloudflare WARP", warpHybrid.Text);
+        Assert.Contains("127.0.2.2, 127.0.2.3", warpHybrid.Text);
+        Assert.Contains("через VPN", warpHybrid.Text);
+        Assert.Null(ProblemDetector.FromDoctor([new("Имена и hosts", [warpHybrid])]));
+
+        var warpTunnel = Doctor.CheckLoopbackDnsProxies(tunnelAll, ["127.0.2.2"]);
+        Assert.NotNull(warpTunnel);
+        Assert.Equal(DoctorLevel.Bad, warpTunnel.Level);
+        Assert.False(warpTunnel.OfferReport);
+        Assert.Contains("Cloudflare WARP", warpTunnel.Text);
+
+        // В «Десинке» без DNS-движка WARP — только оговорка, а обычный 127.0.0.1 не вызывает жалоб.
+        var warpDesync = Doctor.CheckLoopbackDnsProxies(desyncNoDns, ["127.0.2.2", "127.0.2.3"]);
+        Assert.NotNull(warpDesync);
+        Assert.Equal(DoctorLevel.Warn, warpDesync.Level);
+        Assert.Contains("Cloudflare WARP", warpDesync.Text);
+
+        Assert.Null(Doctor.CheckLoopbackDnsProxies(desyncNoDns, ["127.0.0.1", "::1"]));
+
+        var localHybrid = Doctor.CheckLoopbackDnsProxies(hybrid, ["127.0.0.1", "::1"]);
+        Assert.NotNull(localHybrid);
+        Assert.Equal(DoctorLevel.Bad, localHybrid.Level);
+        Assert.False(localHybrid.OfferReport);
+        Assert.Contains("127.0.0.1, ::1", localHybrid.Text);
+        Assert.Null(ProblemDetector.FromDoctor([new("Имена и hosts", [localHybrid])]));
+
+        var causeWarp = Doctor.FormatRealTunnelNameCause(false, [], ["127.0.2.2", "127.0.2.3"]);
+        Assert.Contains("Cloudflare WARP", causeWarp);
+        Assert.Contains("127.0.2.2, 127.0.2.3", causeWarp);
+
+        var causeLocal = Doctor.FormatRealTunnelNameCause(false, [], ["127.0.0.1"]);
+        Assert.Contains("127.0.0.1", causeLocal);
+        Assert.Contains("локальный DNS-прокси", causeLocal);
+    }
+
     private static SupervisorState State(params ServiceState[] services) => new()
     {
         SupervisorProcessId = Environment.ProcessId,

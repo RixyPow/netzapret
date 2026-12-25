@@ -70,6 +70,7 @@ public static class Doctor
         public ZapretPaths? ZapretPaths { get; }
         public RuleEngine? ExpandedEngine { get; set; }
         public IReadOnlyList<string>? Resolvers { get; set; }
+        public IReadOnlyList<string>? LoopbackResolvers { get; set; }
 
         public DoctorContext()
         {
@@ -463,6 +464,7 @@ public static class Doctor
                 return [];
 
             var resolvers = context?.Resolvers ?? SystemResolvers.Discover();
+            var loopback = context?.LoopbackResolvers ?? SystemResolvers.DiscoverLoopbackResolvers();
             var missed = SystemResolvers.MissedByConfig(config, () => resolvers);
             var linkLocal = resolvers.Where(TunnelNameCheck.IsLinkLocal).ToList();
 
@@ -500,13 +502,13 @@ public static class Doctor
                     break;
 
                 case TunnelNameKind.Real:
-                    var cause = FormatRealTunnelNameCause(missed.Count > 0, linkLocal);
+                    var cause = FormatRealTunnelNameCause(missed.Count > 0, linkLocal, loopback);
 
                     var text = $"{verdict.Name} по правилу «через VPN» получил настоящий адрес "
                         + $"{string.Join(", ", verdict.Real.Take(3))}, а не подставной: DNS этого имени спрашивается "
                         + "мимо движка, и соединение идёт мимо туннеля. " + cause;
 
-                    lines.Add(missed.Count > 0 ? UserBad(text) : Bad(text));
+                    lines.Add(missed.Count > 0 || loopback.Count > 0 ? UserBad(text) : Bad(text));
                     break;
 
                 case TunnelNameKind.Unresolved:
@@ -523,18 +525,39 @@ public static class Doctor
         return lines;
     }
 
-    internal static string FormatRealTunnelNameCause(bool hasMissedResolvers, IReadOnlyList<string> linkLocalResolvers) =>
-        hasMissedResolvers
-            ? "Причина — резолвер вне туннеля, строка выше."
-            : linkLocalResolvers.Count > 0
-                ? $"Возможная причина — резолвер роутера по локальному IPv6 ({string.Join(", ", linkLocalResolvers)}): "
-                  + "запросы к такому адресу Windows шлёт прямо в адаптер, мимо туннеля. "
-                  + "Также на Windows 11 запросы могут уходить мимо 53 порта через встроенный DoH "
-                  + "(«Шифрование DNS» у адаптера для 8.8.8.8 / 1.1.1.1) или сторонний VPN/DNS-клиент (Cloudflare WARP, YogaDNS)."
-                : "Частая причина — встроенный DoH в Windows 11 (проверьте «Шифрование DNS» у адаптера) или "
-                  + "другая программа, перехватывающая DNS (YogaDNS, Simple DNSCrypt, AdGuard, другой VPN): "
-                  + "отключите их и перезапустите движки. Если всё то же — ipconfig /flushdns и проверить снова: "
-                  + "Windows могла запомнить адрес до запуска движков.";
+    internal static string FormatRealTunnelNameCause(
+        bool hasMissedResolvers,
+        IReadOnlyList<string> linkLocalResolvers,
+        IReadOnlyList<string>? loopbackResolvers = null)
+    {
+        if (hasMissedResolvers)
+            return "Причина — резолвер вне туннеля, строка выше.";
+
+        if (loopbackResolvers is { Count: > 0 })
+        {
+            var warp = loopbackResolvers.Where(SystemResolvers.IsWarpLoopbackDnsAddress).ToList();
+            if (warp.Count > 0)
+            {
+                return $"Причина — локальный DNS-прокси Cloudflare WARP ({string.Join(", ", warp)}) на адаптере (строка выше): "
+                    + "запросы на петлю идут мимо туннеля. Отключите Cloudflare WARP и перезапустите движки.";
+            }
+
+            var sample = string.Join(", ", loopbackResolvers.Take(4))
+                + (loopbackResolvers.Count > 4 ? $" и ещё {loopbackResolvers.Count - 4}" : string.Empty);
+            return $"Причина — локальный DNS-прокси ({sample}) на адаптере (строка выше): "
+                + "запросы на петлю идут мимо туннеля. Отключите его или переведите DNS адаптера на автоматический и перезапустите движки.";
+        }
+
+        return linkLocalResolvers.Count > 0
+            ? $"Возможная причина — резолвер роутера по локальному IPv6 ({string.Join(", ", linkLocalResolvers)}): "
+              + "запросы к такому адресу Windows шлёт прямо в адаптер, мимо туннеля. "
+              + "Также на Windows 11 запросы могут уходить мимо 53 порта через встроенный DoH "
+              + "(«Шифрование DNS» у адаптера для 8.8.8.8 / 1.1.1.1) или сторонний VPN/DNS-клиент (Cloudflare WARP, YogaDNS)."
+            : "Частая причина — встроенный DoH в Windows 11 (проверьте «Шифрование DNS» у адаптера) или "
+              + "другая программа, перехватывающая DNS (YogaDNS, Simple DNSCrypt, AdGuard, другой VPN): "
+              + "отключите их и перезапустите движки. Если всё то же — ipconfig /flushdns и проверить снова: "
+              + "Windows могла запомнить адрес до запуска движков.";
+    }
 
     /// <summary>
     /// Проверяет, есть ли в собранном <c>singbox.json</c> хотя бы один VPN-выход (отчёт NZ-7C5F6D, 14.12):
@@ -1264,11 +1287,21 @@ public static class Doctor
         try
         {
             var found = SystemResolvers.Discover();
+            var loopback = SystemResolvers.DiscoverLoopbackResolvers();
             context.Resolvers = found;
+            context.LoopbackResolvers = loopback;
 
-            lines.Add(found.Count > 0
-                ? Ok($"Резолверы системы: {string.Join(", ", found)}")
-                : Warn("Резолверы системы не нашлись."));
+            var loopbackCheck = CheckLoopbackDnsProxies(settings, loopback);
+
+            if (found.Count > 0)
+                lines.Add(Ok($"Резолверы системы: {string.Join(", ", found)}"));
+            else if (loopbackCheck is null)
+                lines.Add(loopback.Count > 0
+                    ? Ok($"Резолверы системы: локальный DNS ({string.Join(", ", loopback)}).")
+                    : Warn("Резолверы системы не нашлись."));
+
+            if (loopbackCheck is not null)
+                lines.Add(loopbackCheck);
         }
         catch (Exception ex)
         {
@@ -1370,6 +1403,61 @@ public static class Doctor
         }
 
         return lines;
+    }
+
+    /// <summary>
+    /// Предупреждает о стороннем локальном DNS-прокси на петле (<c>127.0.2.2</c>/<c>127.0.2.3</c>
+    /// у Cloudflare WARP либо <c>127.0.0.1</c>/<c>::1</c> у AdGuard, YogaDNS, Simple DNSCrypt),
+    /// прописанном в DNS сетевого адаптера (отчёт NZ-75EDC3, 25.12).
+    /// </summary>
+    /// <remarks>
+    /// Запросы на loopback Windows отправляет напрямую в локальный процесс мимо TUN
+    /// <c>netzapret0</c>, поэтому при включённом туннеле или DNS-движке NetZapret имена
+    /// «через VPN» не получают подставной адрес, а DNS движка не перехватывает запросы.
+    /// </remarks>
+    internal static DoctorCheck? CheckLoopbackDnsProxies(
+        AppSettings settings,
+        IReadOnlyList<string> loopbackResolvers)
+    {
+        if (loopbackResolvers.Count == 0)
+            return null;
+
+        bool tunnelDnsActive = settings.NeedsProxy || settings.NeedsDnsEngine;
+        bool selectiveVpn = settings.Mode == OperatingMode.Selective && settings.TunnelCarriesRoutes;
+        var warpAddresses = loopbackResolvers.Where(SystemResolvers.IsWarpLoopbackDnsAddress).ToList();
+
+        if (warpAddresses.Count > 0)
+        {
+            var sample = string.Join(", ", warpAddresses);
+            if (!tunnelDnsActive)
+            {
+                return Warn($"На сетевом адаптере прописан локальный DNS-прокси Cloudflare WARP ({sample}). "
+                    + "В режиме «Десинк» без DNS-движка это не мешает, но при включении «Гибрида», "
+                    + "«Туннеля» или DNS движка запросы пойдут мимо NetZapret.");
+            }
+
+            var effect = selectiveVpn
+                ? "имена «через VPN» не получают подставной адрес и идут мимо туннеля, а DNS движка не работает"
+                : "DNS движка не перехватывает запросы";
+
+            return UserBad($"На сетевом адаптере прописан локальный DNS-прокси Cloudflare WARP ({sample}). "
+                + $"Запросы на петлю Windows отправляет напрямую в службу WARP мимо туннеля NetZapret — {effect}. "
+                + "Отключите Cloudflare WARP (в клиенте или службах Windows) и перезапустите движки.");
+        }
+
+        if (!tunnelDnsActive)
+            return null;
+
+        var list = string.Join(", ", loopbackResolvers.Take(4))
+            + (loopbackResolvers.Count > 4 ? $" и ещё {loopbackResolvers.Count - 4}" : string.Empty);
+        var proxyEffect = selectiveVpn
+            ? "имена «через VPN» не получают подставной адрес и идут мимо туннеля"
+            : "DNS движка не перехватывает запросы";
+
+        return UserBad($"На сетевом адаптере прописан локальный DNS-адрес ({list}) — "
+            + "похоже на сторонний локальный DNS-прокси (AdGuard, YogaDNS, Simple DNSCrypt и т. п.). "
+            + $"Запросы на петлю Windows отправляет ему напрямую мимо туннеля NetZapret, поэтому {proxyEffect}. "
+            + "Отключите сторонний DNS-прокси (или переведите DNS адаптера на автоматический) и перезапустите движки.");
     }
 
     /// <summary>

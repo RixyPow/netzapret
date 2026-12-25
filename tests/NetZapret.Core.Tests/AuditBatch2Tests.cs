@@ -62,11 +62,38 @@ public sealed class AuditBatch2Tests : IDisposable
         Assert.True(SystemResolvers.IsIgnoredResolverAddress(IPAddress.Parse("::ffff:0.0.0.0")));
         Assert.True(SystemResolvers.IsIgnoredResolverAddress(IPAddress.Loopback));
         Assert.True(SystemResolvers.IsIgnoredResolverAddress(IPAddress.IPv6Loopback));
+        // IPv4-mapped loopback от Cloudflare WARP (::ffff:127.0.2.2 / ::ffff:127.0.2.3 — отчёт NZ-75EDC3, 25.12):
+        // IPAddress.IsLoopback в .NET для них возвращает false, но в route_address TUN они попадать не должны.
+        Assert.True(SystemResolvers.IsIgnoredResolverAddress(IPAddress.Parse("::ffff:127.0.0.1")));
+        Assert.True(SystemResolvers.IsIgnoredResolverAddress(IPAddress.Parse("::ffff:127.0.2.2")));
+        Assert.True(SystemResolvers.IsIgnoredResolverAddress(IPAddress.Parse("::ffff:127.0.2.3")));
+        Assert.True(SystemResolvers.IsIgnoredResolverAddress(IPAddress.Parse("127.0.2.2")));
         Assert.True(SystemResolvers.IsIgnoredResolverAddress(IPAddress.Parse("fec0:0:0:ffff::1")));
         Assert.False(SystemResolvers.IsIgnoredResolverAddress(IPAddress.Parse("192.168.0.1")));
         Assert.False(SystemResolvers.IsIgnoredResolverAddress(IPAddress.Parse("8.8.4.4")));
         Assert.False(SystemResolvers.IsIgnoredResolverAddress(IPAddress.Parse("2001:4860:4860::8888")));
         Assert.False(SystemResolvers.IsIgnoredResolverAddress(IPAddress.Parse("fe80::8eae:dbff:feb1:6985")));
+
+        Assert.True(SystemResolvers.IsWarpLoopbackDns(IPAddress.Parse("127.0.2.2")));
+        Assert.True(SystemResolvers.IsWarpLoopbackDns(IPAddress.Parse("127.0.2.3")));
+        Assert.True(SystemResolvers.IsWarpLoopbackDns(IPAddress.Parse("::ffff:127.0.2.2")));
+        Assert.True(SystemResolvers.IsWarpLoopbackDns(IPAddress.Parse("::ffff:127.0.2.3")));
+        Assert.False(SystemResolvers.IsWarpLoopbackDns(IPAddress.Parse("127.0.0.1")));
+        Assert.False(SystemResolvers.IsWarpLoopbackDns(IPAddress.IPv6Loopback));
+        Assert.False(SystemResolvers.IsWarpLoopbackDns(IPAddress.Parse("1.1.1.1")));
+
+        var extracted = SystemResolvers.ExtractLoopbackResolvers([
+            IPAddress.Parse("::ffff:127.0.2.2"),
+            IPAddress.Parse("::ffff:127.0.2.3"),
+            IPAddress.Parse("127.0.2.2"),
+            IPAddress.Parse("127.0.2.3"),
+            IPAddress.Parse("8.8.8.8"),
+            IPAddress.Parse("fec0:0:0:ffff::1"),
+            IPAddress.IPv6Loopback,
+        ]);
+        Assert.Equal(["127.0.2.2", "127.0.2.3", "::1"], extracted);
+        Assert.Equal(["8.8.4.4"], IspLookup.ParseSystemDnsServers(["::ffff:127.0.2.2/128", "8.8.4.4/32"]));
+        Assert.Null(SystemDnsCheck.FindLeadingIpV6Resolver(["::ffff:127.0.2.2/128", "8.8.4.4/32"]));
     }
 
     [Fact]

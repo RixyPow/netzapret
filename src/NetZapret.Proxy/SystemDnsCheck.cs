@@ -138,7 +138,7 @@ public static class SystemDnsCheck
             if (!IPAddress.TryParse(host, out var ip))
                 continue;
 
-            if (IPAddress.IsLoopback(ip) || SystemResolvers.IsWindowsSiteLocalDns(ip))
+            if (SystemResolvers.IsLoopbackAddress(ip) || SystemResolvers.IsWindowsSiteLocalDns(ip))
                 continue;
 
             if (ip.AddressFamily == AddressFamily.InterNetwork)

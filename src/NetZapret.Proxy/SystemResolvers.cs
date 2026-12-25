@@ -79,13 +79,15 @@ public static class SystemResolvers
 
     /// <summary>
     /// Адреса DNS, которые нельзя заводить в <c>route_address</c> туннеля:
-    /// петля (<c>127.0.0.1</c>/<c>::1</c>), пустые и широковещательные адреса
-    /// (<c>0.0.0.0</c>, <c>::</c>, <c>255.255.255.255</c> — отчёт NZ-1671B9, 16.12),
-    /// а также заглушки Windows без IPv6 DNS (<c>fec0:0:0:ffff::1..3</c>).
+    /// петля (<c>127.0.0.0/8</c>, <c>::1</c>, а также IPv4-mapped IPv6 вроде
+    /// <c>::ffff:127.0.2.2</c> от Cloudflare WARP — отчёт NZ-75EDC3, 25.12),
+    /// пустые и широковещательные адреса (<c>0.0.0.0</c>, <c>::</c>,
+    /// <c>255.255.255.255</c> — отчёт NZ-1671B9, 16.12), а также заглушки
+    /// Windows без IPv6 DNS (<c>fec0:0:0:ffff::1..3</c>).
     /// </summary>
     internal static bool IsIgnoredResolverAddress(IPAddress address)
     {
-        if (IPAddress.IsLoopback(address))
+        if (IsLoopbackAddress(address))
             return true;
 
         var normalized = address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
@@ -97,6 +99,111 @@ public static class SystemResolvers
         }
 
         return IsWindowsSiteLocalDns(address);
+    }
+
+    /// <summary>
+    /// Является ли адрес петлёй (<c>127.0.0.0/8</c>, <c>::1</c>) — включая
+    /// IPv4-mapped IPv6 вроде <c>::ffff:127.0.2.2</c>, которые Cloudflare WARP
+    /// прописывает в DNS адаптера Windows (отчёт NZ-75EDC3, 25.12):
+    /// стандартный <see cref="IPAddress.IsLoopback"/> для IPv4-mapped IPv6
+    /// возвращает <c>false</c>.
+    /// </summary>
+    internal static bool IsLoopbackAddress(IPAddress address) =>
+        IPAddress.IsLoopback(address)
+        || (address.IsIPv4MappedToIPv6 && IPAddress.IsLoopback(address.MapToIPv4()));
+
+    /// <summary>
+    /// Является ли адрес локальным DNS-прокси Cloudflare WARP (<c>127.0.2.2</c> / <c>127.0.2.3</c>,
+    /// включая IPv4-mapped IPv6 <c>::ffff:127.0.2.2</c> / <c>::ffff:127.0.2.3</c>).
+    /// </summary>
+    public static bool IsWarpLoopbackDns(IPAddress address)
+    {
+        var normalized = address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+        if (normalized.AddressFamily != AddressFamily.InterNetwork)
+            return false;
+
+        Span<byte> b = stackalloc byte[4];
+        return normalized.TryWriteBytes(b, out int written)
+            && written == 4
+            && b[0] == 127 && b[1] == 0 && b[2] == 2 && (b[3] == 2 || b[3] == 3);
+    }
+
+    /// <summary>Строковая перегрузка <see cref="IsWarpLoopbackDns(IPAddress)"/> (принимает адрес или префикс).</summary>
+    public static bool IsWarpLoopbackDnsAddress(string address)
+    {
+        if (string.IsNullOrWhiteSpace(address))
+            return false;
+
+        int slash = address.IndexOf('/');
+        var host = (slash > 0 ? address[..slash] : address).Trim();
+        return IPAddress.TryParse(host, out var ip) && IsWarpLoopbackDns(ip);
+    }
+
+    /// <summary>
+    /// Возвращает нормализованные адреса локальных DNS-прокси на петле (<c>127.x.x.x</c>, <c>::1</c>),
+    /// прописанные в DNS активных не-туннельных адаптеров Windows (например <c>127.0.2.2</c>/<c>127.0.2.3</c>
+    /// у Cloudflare WARP или <c>127.0.0.1</c> у AdGuard/YogaDNS/Simple DNSCrypt).
+    /// </summary>
+    public static IReadOnlyList<string> DiscoverLoopbackResolvers()
+    {
+        var raw = new List<IPAddress>();
+
+        NetworkInterface[] adapters;
+        try
+        {
+            adapters = NetworkInterface.GetAllNetworkInterfaces();
+        }
+        catch (NetworkInformationException)
+        {
+            return [];
+        }
+
+        foreach (var adapter in adapters)
+        {
+            try
+            {
+                if (adapter.OperationalStatus != OperationalStatus.Up
+                    || adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback
+                    || IsOwnTunnel(adapter))
+                {
+                    continue;
+                }
+
+                foreach (var address in adapter.GetIPProperties().DnsAddresses)
+                    raw.Add(address);
+            }
+            catch (NetworkInformationException)
+            {
+            }
+        }
+
+        return ExtractLoopbackResolvers(raw);
+    }
+
+    /// <summary>
+    /// Отбирает и дедуплицирует адреса петли (разворачивая IPv4-mapped IPv6 вроде
+    /// <c>::ffff:127.0.2.2</c> в <c>127.0.2.2</c>) с сохранением порядка.
+    /// </summary>
+    internal static IReadOnlyList<string> ExtractLoopbackResolvers(IEnumerable<IPAddress> addresses)
+    {
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var address in addresses)
+        {
+            if (!IsLoopbackAddress(address))
+                continue;
+
+            var normalized = address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+            var text = normalized.AddressFamily == AddressFamily.InterNetworkV6
+                ? new IPAddress(normalized.GetAddressBytes()).ToString()
+                : normalized.ToString();
+
+            if (seen.Add(text))
+                result.Add(text);
+        }
+
+        return result;
     }
 
     /// <summary>
