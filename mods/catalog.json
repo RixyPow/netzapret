@@ -34,13 +34,13 @@
       "name": "Коллектор бесплатных VPN",
       "author": "RixyPow",
       "trust": "official",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "apiVersion": 2,
       "minAppVersion": "1.14.0",
       "description": "Быстро находит и проверяет публичные бесплатные серверы VPN (TCP-предфильтр, пакетный sing-box, проверка передачи 256 КБ против заморозки ТСПУ 32 КБ, определение страны выхода) и позволяет в один клик добавлять выбранные серверы на вкладку «VPN».",
-      "downloadUrl": "https://raw.githubusercontent.com/RixyPow/netzapret/master/docs/mods/collector-1.0.4.nzmod",
-      "size": 54080,
-      "sha256": "814f2d84c528812a29ccf665508614de42d3b102bc4fb409ab135d890e71a4c7",
+      "downloadUrl": "https://raw.githubusercontent.com/RixyPow/netzapret/master/docs/mods/collector-1.0.5.nzmod",
+      "size": 56682,
+      "sha256": "3c669b5b217ff9374c7f6e39fba89ac7b4f05e7b7120d52d8edae656a14d4be9",
       "sourceUrl": "https://github.com/RixyPow/netzapret/tree/master/examples/collector-mod",
       "icon": "\uE774"
     }

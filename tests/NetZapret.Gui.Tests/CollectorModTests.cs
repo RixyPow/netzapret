@@ -5,6 +5,8 @@ using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
 using NetZapret.CollectorMod;
 using NetZapret.Core.Mods;
 using NetZapret.Gui;
@@ -502,11 +504,175 @@ public sealed class CollectorModTests
     }
 
     [Fact]
+    public async Task CollectorEngine_preserves_found_nodes_when_cancelled_mid_probe_and_emits_live_nodes()
+    {
+        var temp = CreateTempDir();
+        try
+        {
+            var dataDir = Path.Combine(temp, "data");
+            var subsDir = Path.Combine(temp, "subs");
+            var bookPath = Path.Combine(temp, "book.json");
+
+            var httpBody = string.Join('\n',
+                $"vless://{Uuid1}@192.0.2.10:443?security=reality&sni=de.example&pbk={ValidPbk}#NodeDE",
+                $"trojan://pw#1@192.0.2.20:443?sni=nl.example#NodeNL",
+                $"vless://{Uuid2}@192.0.2.30:443?security=tls&sni=slow.example#NodeSlow");
+            var http = new HttpClient(new StubHttpHandler(httpBody));
+
+            using var cts = new CancellationTokenSource();
+            var host = new ModProxyToolsHost(
+                "collector",
+                dataDir,
+                _ => { },
+                () => { },
+                subscriptionsDirectory: subsDir,
+                bookPath: bookPath,
+                probeOverride: async (servers, opts, onResult, ct) =>
+                {
+                    var list = new List<ProbeResult>();
+                    foreach (var s in servers)
+                    {
+                        if (s.Host == "192.0.2.30")
+                        {
+                            // Пользователь нажал «Остановить» после нахождения двух живых серверов.
+                            cts.Cancel();
+                            ct.ThrowIfCancellationRequested();
+                        }
+
+                        var r = new ProbeResult
+                        {
+                            ServerTag = s.Tag,
+                            Success = true,
+                            Latency = TimeSpan.FromMilliseconds(s.Host == "192.0.2.10" ? 90 : 120),
+                            CountryCode = s.Host == "192.0.2.10" ? "DE" : "NL",
+                            DownloadMbps = 18.5,
+                        };
+                        list.Add(r);
+                        onResult?.Invoke(r);
+                        await Task.Yield();
+                    }
+
+                    return list;
+                },
+                checkOverride: (_, _) => Task.FromResult<(bool, string?)>((true, null)));
+
+            var settings = new CollectorSettings
+            {
+                Sources = [new CollectorSource { Id = "net", Name = "Сетевой", Location = "https://lists.example/free.txt", Enabled = true }],
+                RequireTlsOrReality = true,
+                ExcludeRussia = true,
+                DetectCountry = true,
+                MeasureSpeed = false,
+                MaxCandidatesPerRun = 30,
+                MaxAliveToKeep = 10,
+            };
+
+            var liveCounts = new List<int>();
+            var engine = new CollectorEngine();
+            var res = await engine.RunAsync(
+                settings,
+                host,
+                http,
+                cancellationToken: cts.Token,
+                onLiveNodes: nodes => liveCounts.Add(nodes.Count));
+
+            Assert.True(res.Ok, res.Summary);
+            Assert.True(res.Cancelled);
+            Assert.Equal([1, 2], liveCounts);
+            Assert.Equal(2, res.FoundNodes.Count);
+            Assert.Equal(2, res.TotalProbed);
+            Assert.Contains("остановлен", res.Summary, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("DE", res.FoundNodes[0].Item.CountryCode);
+            Assert.Equal("NL", res.FoundNodes[1].Item.CountryCode);
+        }
+        finally
+        {
+            CleanupDir(temp);
+        }
+    }
+
+    [Fact]
+    public void CollectorModEntry_progress_ticks_preserve_expanded_options_and_wrap_warning()
+    {
+        var temp = CreateTempDir();
+        Exception? staError = null;
+
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var runtime = new ModRuntime(
+                    modsDirectory: Path.Combine(temp, "mods"),
+                    statePath: Path.Combine(temp, "mods.json"),
+                    crashLockPath: Path.Combine(temp, "crash.lock"),
+                    stagingRoot: Path.Combine(temp, "staging"),
+                    stagedServicesPath: Path.Combine(temp, "staged.json"));
+
+                var modDir = Path.Combine(temp, "mods", "collector");
+                Directory.CreateDirectory(modDir);
+
+                var entry = new CollectorModEntry { DisableAutoUpdateLoop = true };
+                runtime.LoadInProcessForTest("collector", modDir, entry);
+
+                var scroll = Assert.IsType<ScrollViewer>(entry.BuildViewForTesting());
+                var root = Assert.IsType<StackPanel>(scroll.Content);
+                root.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+
+                // Оранжевая карточка «Сторонние узлы» должна быть в Grid (а не горизонтальном StackPanel),
+                // чтобы текст предупреждения переносился и не обрезался справа.
+                var warnCard = root.Children.OfType<Border>().First();
+                Assert.IsType<Grid>(warnCard.Child);
+
+                var optsExp = root.Children.OfType<Expander>().Last();
+                Assert.False(optsExp.IsExpanded);
+                optsExp.IsExpanded = true;
+
+                // Несколько тиков прогресса не должны сворачивать или пересоздавать раскрытый Expander.
+                entry.SimulateProgressTickForTesting(new CollectorProgress("probe-stage1", "Проверено 1 из 350, живых 0", 1, 350, 0));
+                PumpDispatcher();
+                entry.SimulateProgressTickForTesting(new CollectorProgress("probe-stage1", "Проверено 20 из 350, живых 2", 20, 350, 2));
+                PumpDispatcher();
+
+                Assert.Same(optsExp, root.Children.OfType<Expander>().Last());
+                Assert.True(optsExp.IsExpanded);
+
+                // Повторное открытие вкладки тоже помнит раскрытое состояние секции параметров.
+                var scroll2 = Assert.IsType<ScrollViewer>(entry.BuildViewForTesting());
+                var root2 = Assert.IsType<StackPanel>(scroll2.Content);
+                Assert.True(root2.Children.OfType<Expander>().Last().IsExpanded);
+
+                entry.Shutdown();
+            }
+            catch (Exception ex)
+            {
+                staError = ex;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        CleanupDir(temp);
+
+        Assert.Null(staError);
+    }
+
+    private static void PumpDispatcher()
+    {
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(
+            DispatcherPriority.Background,
+            new DispatcherOperationCallback(_ => { frame.Continue = false; return null; }),
+            null);
+        Dispatcher.PushFrame(frame);
+    }
+
+    [Fact]
     public void Catalog_ContainsValidCollectorEntryMatchingArchiveOnDisk()
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "collector-1.0.4.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "collector-1.0.5.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -514,7 +680,7 @@ public sealed class CollectorModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var collector = Assert.Single(mods, m => m.Id == "collector");
 
-        Assert.Equal("1.0.4", collector.Version);
+        Assert.Equal("1.0.5", collector.Version);
         Assert.Equal(ModTrust.Official, collector.Trust);
         Assert.Equal(2, collector.ApiVersion);
         Assert.Equal("1.14.0", collector.MinAppVersion);

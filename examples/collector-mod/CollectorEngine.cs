@@ -36,6 +36,8 @@ public sealed record CollectorRunResult
 {
     public bool Ok { get; init; }
 
+    public bool Cancelled { get; init; }
+
     public string Summary { get; init; } = string.Empty;
 
     public int TotalParsed { get; init; }
@@ -92,7 +94,8 @@ public sealed class CollectorEngine
         string? pastedText = null,
         Action<CollectorProgress>? onProgress = null,
         CancellationToken cancellationToken = default,
-        bool autoSaveToVpn = false)
+        bool autoSaveToVpn = false,
+        Action<IReadOnlyList<CollectorFoundNode>>? onLiveNodes = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(tools);
@@ -128,29 +131,45 @@ public sealed class CollectorEngine
             perSource.Add(("pasted", parsed.Candidates));
         }
 
-        for (int i = 0; i < enabledSources.Count; i++)
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var src = enabledSources[i];
-            onProgress?.Invoke(new CollectorProgress("fetch", $"Источник {i + 1}/{enabledSources.Count}: {src.Name}…", i, enabledSources.Count, 0));
-
-            var (body, fetchError) = await FetchSourceAsync(src.Location, http, tunnelProxy, cancellationToken).ConfigureAwait(false);
-            if (fetchError is not null || string.IsNullOrWhiteSpace(body))
+            for (int i = 0; i < enabledSources.Count; i++)
             {
-                outcomes.Add(new CollectorSourceOutcome(src.Id, 0, fetchError ?? "пустой ответ"));
-                continue;
+                cancellationToken.ThrowIfCancellationRequested();
+                var src = enabledSources[i];
+                onProgress?.Invoke(new CollectorProgress("fetch", $"Источник {i + 1}/{enabledSources.Count}: {src.Name}…", i, enabledSources.Count, 0));
+
+                var (body, fetchError) = await FetchSourceAsync(src.Location, http, tunnelProxy, cancellationToken).ConfigureAwait(false);
+                if (fetchError is not null || string.IsNullOrWhiteSpace(body))
+                {
+                    outcomes.Add(new CollectorSourceOutcome(src.Id, 0, fetchError ?? "пустой ответ"));
+                    continue;
+                }
+
+                var parsed = tools.ParseContent(body, deduplicate: true);
+                totalParsed += parsed.Candidates.Count;
+                foreach (var k in parsed.UnknownQueryKeys)
+                    unknownKeys.Add(k);
+
+                perSource.Add((src.Id, parsed.Candidates));
+                outcomes.Add(new CollectorSourceOutcome(
+                    src.Id,
+                    parsed.Candidates.Count,
+                    parsed.Candidates.Count == 0 ? "серверов не найдено" : null));
             }
-
-            var parsed = tools.ParseContent(body, deduplicate: true);
-            totalParsed += parsed.Candidates.Count;
-            foreach (var k in parsed.UnknownQueryKeys)
-                unknownKeys.Add(k);
-
-            perSource.Add((src.Id, parsed.Candidates));
-            outcomes.Add(new CollectorSourceOutcome(
-                src.Id,
-                parsed.Candidates.Count,
-                parsed.Candidates.Count == 0 ? "серверов не найдено" : null));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            runStopwatch.Stop();
+            return new CollectorRunResult
+            {
+                Ok = false,
+                Cancelled = true,
+                Summary = "Поиск остановлен во время чтения источников.",
+                TotalParsed = totalParsed,
+                SourceOutcomes = outcomes,
+                UnknownQueryKeys = unknownKeys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList(),
+            };
         }
 
         var (selected, totalUniqueUsable) = SelectBalancedCandidates(perSource, normalized);
@@ -186,6 +205,13 @@ public sealed class CollectorEngine
         // Этап 1: быстрый TCP-предфильтр + пакетный sing-box (пинг, страна, и при VerifyRealTraffic — 256 КБ против ТСПУ 32 КБ).
         int stage1Done = 0;
         int stage1AliveCount = 0;
+        int rawAliveCount = 0;
+        int tcpClosedCount = 0;
+        int tspuFrozenCount = 0;
+        bool cancelled = false;
+        var liveSync = new object();
+        var liveStage1Survivors = new List<ModProxyProbeItemResult>();
+        var seenStage1Ids = new HashSet<string>(StringComparer.Ordinal);
         var stage1Options = BuildStage1ProbeOptions(normalized);
 
         onProgress?.Invoke(new CollectorProgress(
@@ -195,58 +221,116 @@ public sealed class CollectorEngine
             selected.Count,
             0));
 
-        var stage1Results = await tools.ProbeManyAsync(
-            selected,
-            stage1Options,
-            item =>
+        try
+        {
+            var stage1Results = await tools.ProbeManyAsync(
+                selected,
+                stage1Options,
+                item =>
+                {
+                    int done = Interlocked.Increment(ref stage1Done);
+                    if (item.Alive)
+                        Interlocked.Increment(ref rawAliveCount);
+                    else if (item.Error?.Contains("TCP-порт", StringComparison.OrdinalIgnoreCase) == true)
+                        Interlocked.Increment(ref tcpClosedCount);
+                    else if (item.Error?.Contains("32 КБ", StringComparison.OrdinalIgnoreCase) == true)
+                        Interlocked.Increment(ref tspuFrozenCount);
+
+                    bool passed = item.Alive
+                        && item.LatencyMs is { } ms && ms <= normalized.MaxLatencyMs
+                        && (!normalized.ExcludeRussia || !IsRussia(item.CountryCode));
+
+                    int aliveNow;
+                    List<CollectorFoundNode>? liveSnapshot = null;
+                    if (passed)
+                    {
+                        aliveNow = Interlocked.Increment(ref stage1AliveCount);
+                        lock (liveSync)
+                        {
+                            if (seenStage1Ids.Add(item.Candidate.Identity))
+                                liveStage1Survivors.Add(item);
+
+                            if (onLiveNodes is not null)
+                            {
+                                var sorted = liveStage1Survivors
+                                    .OrderBy(r => r.LatencyMs ?? int.MaxValue)
+                                    .ToList();
+                                (_, liveSnapshot) = BuildFoundNodes(sorted, normalized.MaxAliveToKeep);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        aliveNow = Volatile.Read(ref stage1AliveCount);
+                    }
+
+                    if (liveSnapshot is not null)
+                    {
+                        try { onLiveNodes?.Invoke(liveSnapshot); } catch { }
+                    }
+
+                    onProgress?.Invoke(new CollectorProgress(
+                        "probe-stage1",
+                        $"Проверено {done} из {selected.Count}, живых {aliveNow}",
+                        done,
+                        selected.Count,
+                        aliveNow));
+                },
+                cancellationToken).ConfigureAwait(false);
+
+            // Добираем узлы, если кастомный ProbeManyAsync вернул результаты без коллбека onProgress.
+            lock (liveSync)
             {
-                int done = Interlocked.Increment(ref stage1Done);
-                int aliveNow = item.Alive
-                    && item.LatencyMs <= normalized.MaxLatencyMs
-                    && (!normalized.ExcludeRussia || !IsRussia(item.CountryCode))
-                        ? Interlocked.Increment(ref stage1AliveCount)
-                        : Volatile.Read(ref stage1AliveCount);
-                onProgress?.Invoke(new CollectorProgress(
-                    "probe-stage1",
-                    $"Проверено {done} из {selected.Count}, живых {aliveNow}",
-                    done,
-                    selected.Count,
-                    aliveNow));
-            },
-            cancellationToken).ConfigureAwait(false);
+                foreach (var r in stage1Results)
+                {
+                    if (r.Alive
+                        && r.LatencyMs is { } ms && ms <= normalized.MaxLatencyMs
+                        && (!normalized.ExcludeRussia || !IsRussia(r.CountryCode))
+                        && seenStage1Ids.Add(r.Candidate.Identity))
+                    {
+                        liveStage1Survivors.Add(r);
+                    }
+                }
+            }
 
-        int tcpClosedCount = stage1Results.Count(r =>
-            !r.Alive && r.Error?.Contains("TCP-порт", StringComparison.OrdinalIgnoreCase) == true);
-        int tspuFrozenCount = stage1Results.Count(r =>
-            !r.Alive && r.Error?.Contains("32 КБ", StringComparison.OrdinalIgnoreCase) == true);
+            if (stage1Done == 0 && stage1Results.Count > 0)
+                stage1Done = stage1Results.Count;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            cancelled = true;
+        }
 
-        var survivors = stage1Results
-            .Where(r => r.Alive
-                && r.LatencyMs is { } ms && ms <= normalized.MaxLatencyMs
-                && (!normalized.ExcludeRussia || !IsRussia(r.CountryCode)))
-            .OrderBy(r => r.LatencyMs ?? int.MaxValue)
-            .ToList();
+        List<ModProxyProbeItemResult> survivors;
+        lock (liveSync)
+        {
+            survivors = liveStage1Survivors
+                .OrderBy(r => r.LatencyMs ?? int.MaxValue)
+                .ToList();
+        }
 
         if (survivors.Count == 0)
         {
             runStopwatch.Stop();
-            int rawAlive = stage1Results.Count(r => r.Alive);
             var details = new List<string>();
             if (tcpClosedCount > 0)
                 details.Add($"TCP закрыт: {tcpClosedCount}");
             if (tspuFrozenCount > 0)
                 details.Add($"обрыв >32 КБ (ТСПУ): {tspuFrozenCount}");
-            if (rawAlive > 0 && normalized.ExcludeRussia)
-                details.Add($"отсеяны по RU/пингу: {rawAlive}");
+            if (rawAliveCount > 0 && normalized.ExcludeRussia)
+                details.Add($"отсеяны по RU/пингу: {rawAliveCount}");
             var hint = details.Count > 0 ? $" ({string.Join(", ", details)})" : string.Empty;
 
             return new CollectorRunResult
             {
                 Ok = false,
-                Summary = $"Ни один из {selected.Count} кандидатов не прошёл отбор за {FormatElapsed(runStopwatch.Elapsed)}{hint}.",
+                Cancelled = cancelled,
+                Summary = cancelled
+                    ? $"Поиск остановлен (проверено {stage1Done} из {selected.Count} за {FormatElapsed(runStopwatch.Elapsed)}) — живых серверов найти не успели."
+                    : $"Ни один из {selected.Count} кандидатов не прошёл отбор за {FormatElapsed(runStopwatch.Elapsed)}{hint}.",
                 TotalParsed = totalParsed,
                 TotalUniqueUsable = totalUniqueUsable,
-                TotalProbed = selected.Count,
+                TotalProbed = cancelled ? stage1Done : selected.Count,
                 TotalAlive = 0,
                 SourceOutcomes = outcomes,
                 UnknownQueryKeys = unknownKeys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList(),
@@ -255,7 +339,7 @@ public sealed class CollectorEngine
 
         // Этап 2 (опционально): дополнительный строгий отсев по скорости скачивания 512 КБ (≥ MinDownloadMbps).
         List<ModProxyProbeItemResult> ranked = survivors;
-        if (normalized.MeasureSpeed)
+        if (normalized.MeasureSpeed && !cancelled)
         {
             int stage2Limit = Math.Min(survivors.Count, Math.Max(normalized.MaxAliveToKeep * 2, 10));
             var stage2Slice = survivors.Take(stage2Limit).ToList();
@@ -270,6 +354,9 @@ public sealed class CollectorEngine
 
             int stage2Done = 0;
             int stage2Fast = 0;
+            var stage2Sync = new object();
+            var liveStage2Fast = new List<ModProxyProbeItemResult>();
+            var seenStage2Ids = new HashSet<string>(StringComparer.Ordinal);
 
             onProgress?.Invoke(new CollectorProgress(
                 "probe-stage2",
@@ -280,36 +367,95 @@ public sealed class CollectorEngine
 
             var stage2Options = BuildStage2ProbeOptions(normalized);
 
-            var stage2Results = await tools.ProbeManyAsync(
-                stage2Slice.Select(r => r.Candidate).ToList(),
-                stage2Options,
-                item =>
-                {
-                    int done = Interlocked.Increment(ref stage2Done);
-                    int fastNow = item.Alive && (item.DownloadMbps ?? 0) >= normalized.MinDownloadMbps
-                        ? Interlocked.Increment(ref stage2Fast)
-                        : Volatile.Read(ref stage2Fast);
-                    onProgress?.Invoke(new CollectorProgress(
-                        "probe-stage2",
-                        $"Этап 2 (скорость): проверено {done} из {stage2Slice.Count}, быстрых {fastNow}",
-                        done,
-                        stage2Slice.Count,
-                        fastNow));
-                },
-                cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var stage2Results = await tools.ProbeManyAsync(
+                    stage2Slice.Select(r => r.Candidate).ToList(),
+                    stage2Options,
+                    item =>
+                    {
+                        int done = Interlocked.Increment(ref stage2Done);
+                        bool fast = item.Alive && (item.DownloadMbps ?? 0) >= normalized.MinDownloadMbps;
+                        int fastNow;
+                        List<CollectorFoundNode>? liveSnapshot = null;
 
-            ranked = stage2Results
-                .Where(r => r.Alive && (r.DownloadMbps ?? 0) >= normalized.MinDownloadMbps)
-                .Select(r => r with
-                {
-                    CountryCode = countryByIdentity.GetValueOrDefault(r.Candidate.Identity),
-                    LatencyMs = r.LatencyMs ?? latencyByIdentity.GetValueOrDefault(r.Candidate.Identity),
-                })
-                .OrderByDescending(r => r.DownloadMbps ?? 0)
-                .ThenBy(r => r.LatencyMs ?? int.MaxValue)
-                .ToList();
+                        if (fast)
+                        {
+                            fastNow = Interlocked.Increment(ref stage2Fast);
+                            var enriched = item with
+                            {
+                                CountryCode = countryByIdentity.GetValueOrDefault(item.Candidate.Identity),
+                                LatencyMs = item.LatencyMs ?? latencyByIdentity.GetValueOrDefault(item.Candidate.Identity),
+                            };
+                            lock (stage2Sync)
+                            {
+                                if (seenStage2Ids.Add(enriched.Candidate.Identity))
+                                    liveStage2Fast.Add(enriched);
 
-            if (ranked.Count == 0)
+                                if (onLiveNodes is not null)
+                                {
+                                    var sorted = liveStage2Fast
+                                        .OrderByDescending(r => r.DownloadMbps ?? 0)
+                                        .ThenBy(r => r.LatencyMs ?? int.MaxValue)
+                                        .ToList();
+                                    (_, liveSnapshot) = BuildFoundNodes(sorted, normalized.MaxAliveToKeep);
+                                }
+                            }
+                        }
+                        else
+                        {
+                            fastNow = Volatile.Read(ref stage2Fast);
+                        }
+
+                        if (liveSnapshot is not null)
+                        {
+                            try { onLiveNodes?.Invoke(liveSnapshot); } catch { }
+                        }
+
+                        onProgress?.Invoke(new CollectorProgress(
+                            "probe-stage2",
+                            $"Этап 2 (скорость): проверено {done} из {stage2Slice.Count}, быстрых {fastNow}",
+                            done,
+                            stage2Slice.Count,
+                            fastNow));
+                    },
+                    cancellationToken).ConfigureAwait(false);
+
+                lock (stage2Sync)
+                {
+                    foreach (var r in stage2Results)
+                    {
+                        if (r.Alive && (r.DownloadMbps ?? 0) >= normalized.MinDownloadMbps
+                            && seenStage2Ids.Add(r.Candidate.Identity))
+                        {
+                            liveStage2Fast.Add(r with
+                            {
+                                CountryCode = countryByIdentity.GetValueOrDefault(r.Candidate.Identity),
+                                LatencyMs = r.LatencyMs ?? latencyByIdentity.GetValueOrDefault(r.Candidate.Identity),
+                            });
+                        }
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                cancelled = true;
+            }
+
+            List<ModProxyProbeItemResult> fastRanked;
+            lock (stage2Sync)
+            {
+                fastRanked = liveStage2Fast
+                    .OrderByDescending(r => r.DownloadMbps ?? 0)
+                    .ThenBy(r => r.LatencyMs ?? int.MaxValue)
+                    .ToList();
+            }
+
+            if (fastRanked.Count > 0)
+            {
+                ranked = fastRanked;
+            }
+            else if (!cancelled)
             {
                 return new CollectorRunResult
                 {
@@ -323,48 +469,17 @@ public sealed class CollectorEngine
                     UnknownQueryKeys = unknownKeys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList(),
                 };
             }
+            // Если пользователь остановил проверку во время этапа 2 до первого быстрого результата,
+            // оставляем уже найденные живые узлы этапа 1, чтобы не терять их.
         }
 
         // Формируем топ лучших серверов с понятными именами (флаг, страна, протокол, пинг, скорость).
-        var chosen = ranked.Take(normalized.MaxAliveToKeep).ToList();
-        var usedTags = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        var taggedPairs = new List<(ModProxyCandidate Candidate, string Tag)>(chosen.Count);
-        var pendingFound = new List<CollectorFoundNode>(chosen.Count);
+        var (taggedPairs, pendingFound) = BuildFoundNodes(ranked, normalized.MaxAliveToKeep);
 
-        foreach (var item in chosen)
-        {
-            var baseTag = FormatNodeTag(item);
-            string tag;
-            if (usedTags.TryGetValue(baseTag, out int count))
-            {
-                usedTags[baseTag] = count + 1;
-                tag = $"{baseTag} #{count + 1}";
-            }
-            else
-            {
-                usedTags[baseTag] = 1;
-                tag = baseTag;
-            }
-
-            taggedPairs.Add((item.Candidate, tag));
-            pendingFound.Add(new CollectorFoundNode(
-                item.Candidate,
-                new CollectorAliveItem
-                {
-                    Identity = item.Candidate.Identity,
-                    Tag = tag,
-                    Protocol = item.Candidate.Protocol,
-                    Security = item.Candidate.Security,
-                    Host = item.Candidate.Host,
-                    Port = item.Candidate.Port,
-                    CountryCode = item.CountryCode,
-                    LatencyMs = item.LatencyMs ?? 0,
-                    DownloadMbps = item.DownloadMbps,
-                }));
-        }
-
-        // Проверяем все найденные узлы через sing-box check заранее, чтобы каждый сервер
+        // Проверяем найденные узлы через sing-box check заранее, чтобы каждый сервер
         // в показанном списке гарантированно добавлялся на вкладку «VPN» без поломок.
+        // При ручной остановке используем короткий независимый таймаут, чтобы уже найденные
+        // серверы не потерялись из-за отменённого cancellationToken.
         onProgress?.Invoke(new CollectorProgress(
             "validate",
             $"Проверяю {taggedPairs.Count} серверов через sing-box check…",
@@ -372,34 +487,51 @@ public sealed class CollectorEngine
             taggedPairs.Count,
             taggedPairs.Count));
 
-        var validated = await tools.BuildValidatedSubscriptionBodyAsync(taggedPairs, cancellationToken).ConfigureAwait(false);
-        if (validated.ValidCount == 0 || string.IsNullOrWhiteSpace(validated.Body))
+        ModValidatedSubscriptionBody validated;
+        List<CollectorFoundNode> validFound;
+        try
         {
-            return new CollectorRunResult
+            using var cancelValCts = cancelled ? new CancellationTokenSource(TimeSpan.FromSeconds(8)) : null;
+            var valToken = cancelValCts?.Token ?? cancellationToken;
+            validated = await tools.BuildValidatedSubscriptionBodyAsync(taggedPairs, valToken).ConfigureAwait(false);
+
+            if (validated.ValidCount == 0 || string.IsNullOrWhiteSpace(validated.Body))
             {
-                Ok = false,
-                Summary = $"Все {taggedPairs.Count} отобранных серверов были отклонены проверкой sing-box check.",
-                TotalParsed = totalParsed,
-                TotalUniqueUsable = totalUniqueUsable,
-                TotalProbed = selected.Count,
-                TotalAlive = ranked.Count,
-                RejectedBySingBoxCount = validated.RejectedCount,
-                SourceOutcomes = outcomes,
-                UnknownQueryKeys = unknownKeys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList(),
-            };
+                return new CollectorRunResult
+                {
+                    Ok = false,
+                    Cancelled = cancelled,
+                    Summary = $"Все {taggedPairs.Count} отобранных серверов были отклонены проверкой sing-box check.",
+                    TotalParsed = totalParsed,
+                    TotalUniqueUsable = totalUniqueUsable,
+                    TotalProbed = cancelled ? stage1Done : selected.Count,
+                    TotalAlive = ranked.Count,
+                    RejectedBySingBoxCount = validated.RejectedCount,
+                    SourceOutcomes = outcomes,
+                    UnknownQueryKeys = unknownKeys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList(),
+                };
+            }
+
+            // Оставляем только реально прошедшие sing-box check узлы.
+            var validIdentities = tools.ParseContent(validated.Body, deduplicate: true)
+                .Candidates
+                .Select(c => c.Identity)
+                .ToHashSet(StringComparer.Ordinal);
+            validFound = pendingFound.Where(n => validIdentities.Contains(n.Item.Identity)).ToList();
+            if (validFound.Count == 0)
+                validFound = pendingFound;
+        }
+        catch (OperationCanceledException) when (cancelled || cancellationToken.IsCancellationRequested)
+        {
+            // При остановке прямо во время финального sing-box check всё равно показываем уже найденные узлы
+            // (при клике «+ В VPN» каждый сервер ещё раз проверяется sing-box check).
+            cancelled = true;
+            validated = new ModValidatedSubscriptionBody(string.Empty, pendingFound.Count, 0);
+            validFound = pendingFound;
         }
 
-        // Оставляем только реально прошедшие sing-box check узлы.
-        var validIdentities = tools.ParseContent(validated.Body, deduplicate: true)
-            .Candidates
-            .Select(c => c.Identity)
-            .ToHashSet(StringComparer.Ordinal);
-        var validFound = pendingFound.Where(n => validIdentities.Contains(n.Item.Identity)).ToList();
-        if (validFound.Count == 0)
-            validFound = pendingFound;
-
         int savedCount = 0;
-        if (autoSaveToVpn)
+        if (autoSaveToVpn && !cancelled)
         {
             var write = await AddManyToVpnAsync(
                 tools,
@@ -436,17 +568,30 @@ public sealed class CollectorEngine
             extraNotes.Add($"sing-box check: -{validated.RejectedCount}");
         var extraText = extraNotes.Count > 0 ? $", {string.Join(", ", extraNotes)}" : string.Empty;
         var elapsedText = FormatElapsed(runStopwatch.Elapsed);
-        var summary = autoSaveToVpn
-            ? $"Найдено {validFound.Count} живых из {selected.Count} за {elapsedText}{extraText}; в «VPN» сохранено: {savedCount}."
-            : $"Найдено {validFound.Count} живых из {selected.Count} за {elapsedText} (всего разобрано {totalParsed}{extraText}). Нажмите «+ В VPN» у нужного сервера или «Добавить все».";
+        var probedCount = cancelled ? stage1Done : selected.Count;
+
+        string summary;
+        if (cancelled)
+        {
+            summary = $"Поиск остановлен (проверено {probedCount} из {selected.Count} за {elapsedText}{extraText}): найдено {validFound.Count} живых. Нажмите «+ В VPN» у нужного сервера или «Добавить все».";
+        }
+        else if (autoSaveToVpn)
+        {
+            summary = $"Найдено {validFound.Count} живых из {selected.Count} за {elapsedText}{extraText}; в «VPN» сохранено: {savedCount}.";
+        }
+        else
+        {
+            summary = $"Найдено {validFound.Count} живых из {selected.Count} за {elapsedText} (всего разобрано {totalParsed}{extraText}). Нажмите «+ В VPN» у нужного сервера или «Добавить все».";
+        }
 
         return new CollectorRunResult
         {
             Ok = true,
+            Cancelled = cancelled,
             Summary = summary,
             TotalParsed = totalParsed,
             TotalUniqueUsable = totalUniqueUsable,
-            TotalProbed = selected.Count,
+            TotalProbed = probedCount,
             TotalAlive = validFound.Count,
             SavedCount = savedCount,
             RejectedBySingBoxCount = validated.RejectedCount,
@@ -455,6 +600,49 @@ public sealed class CollectorEngine
             AliveItems = validFound.Select(n => n.Item).ToList(),
             UnknownQueryKeys = unknownKeys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList(),
         };
+    }
+
+    internal static (List<(ModProxyCandidate Candidate, string Tag)> TaggedPairs, List<CollectorFoundNode> Nodes)
+        BuildFoundNodes(IEnumerable<ModProxyProbeItemResult> ranked, int limit)
+    {
+        var chosen = ranked.Take(Math.Max(1, limit)).ToList();
+        var usedTags = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var taggedPairs = new List<(ModProxyCandidate Candidate, string Tag)>(chosen.Count);
+        var nodes = new List<CollectorFoundNode>(chosen.Count);
+
+        foreach (var item in chosen)
+        {
+            var baseTag = FormatNodeTag(item);
+            string tag;
+            if (usedTags.TryGetValue(baseTag, out int count))
+            {
+                usedTags[baseTag] = count + 1;
+                tag = $"{baseTag} #{count + 1}";
+            }
+            else
+            {
+                usedTags[baseTag] = 1;
+                tag = baseTag;
+            }
+
+            taggedPairs.Add((item.Candidate, tag));
+            nodes.Add(new CollectorFoundNode(
+                item.Candidate,
+                new CollectorAliveItem
+                {
+                    Identity = item.Candidate.Identity,
+                    Tag = tag,
+                    Protocol = item.Candidate.Protocol,
+                    Security = item.Candidate.Security,
+                    Host = item.Candidate.Host,
+                    Port = item.Candidate.Port,
+                    CountryCode = item.CountryCode,
+                    LatencyMs = item.LatencyMs ?? 0,
+                    DownloadMbps = item.DownloadMbps,
+                }));
+        }
+
+        return (taggedPairs, nodes);
     }
 
     /// <summary>Добавляет один выбранный сервер в локальную подписку коллектора на вкладке «VPN».</summary>
