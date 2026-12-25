@@ -331,10 +331,9 @@ public sealed class TunnelWave : FrameworkElement
 
         double dt = _drawnAt is { } last ? Math.Clamp((at - last).TotalSeconds, 0, 0.1) : 0;
         _drawnAt = at;
-        double scaledDt = dt * Motion.Speed;
-        _time += scaledDt;
+        _time += dt;
 
-        Advance(scaledDt);
+        Advance(dt);
         DrawFrame();
     }
 

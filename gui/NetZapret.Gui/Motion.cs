@@ -280,7 +280,13 @@ public static class Motion
     }
 
     /// <summary>Плавное открытие всплывающего слоя/палитры с освобождением часов по завершении.</summary>
-    public static void PopupOpen(FrameworkElement surface, TranslateTransform slide, double fromX = 0, double fromY = -8, int ms = 170)
+    public static void PopupOpen(
+        FrameworkElement surface,
+        TranslateTransform slide,
+        double fromX = 0,
+        double fromY = -8,
+        int ms = 170,
+        bool scaleBySpeed = true)
     {
         NextGeneration(surface);
         surface.BeginAnimation(UIElement.OpacityProperty, null);
@@ -293,8 +299,9 @@ public static class Motion
         if (!Enabled)
             return;
 
-        int scaledMs = ScaleMs(ms);
-        int fadeMs = ScaleMs(Math.Max(80, ms - 20));
+        int scaledMs = scaleBySpeed ? ScaleMs(ms) : ms;
+        int fadeBase = Math.Max(80, ms - 20);
+        int fadeMs = scaleBySpeed ? ScaleMs(fadeBase) : fadeBase;
 
         var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(fadeMs))
         {

@@ -636,6 +636,8 @@ public sealed class Audit2512GuiTests
     [Fact]
     public void AnimationSpeed_clamps_and_scales_Motion_durations_and_raises_Changed()
     {
+        Assert.Equal(0.4, AppSettings.DefaultAnimationSpeed);
+        Assert.Equal(AppSettings.DefaultAnimationSpeed, new AppSettings().AnimationSpeed);
         Assert.Equal(AppSettings.DefaultAnimationSpeed, AppSettings.ClampAnimationSpeed(double.NaN));
         Assert.Equal(AppSettings.DefaultAnimationSpeed, AppSettings.ClampAnimationSpeed(double.PositiveInfinity));
         Assert.Equal(AppSettings.DefaultAnimationSpeed, AppSettings.ClampAnimationSpeed(0));
@@ -765,8 +767,8 @@ public sealed class Audit2512GuiTests
                 Assert.Equal(0.5, Motion.Speed, precision: 2);
                 Assert.Equal(0.5, (double?)pendingField.GetValue(view));
 
-                showAnimations.Invoke(view, [new AppSettings { Animations = false, AnimationSpeed = 1.0 }]);
-                Assert.Equal("1,00×", text.Text);
+                showAnimations.Invoke(view, [new AppSettings { Animations = false, AnimationSpeed = AppSettings.DefaultAnimationSpeed }]);
+                Assert.Equal("0,40×", text.Text);
                 Assert.False(reset.IsEnabled);
                 Assert.False(row.IsEnabled);
             }
