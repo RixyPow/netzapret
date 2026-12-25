@@ -103,7 +103,7 @@ public partial class MainWindow
         }
 
         _paletteClosing = true;
-        var duration = new Duration(TimeSpan.FromMilliseconds(Motion.PopupCloseMs));
+        var duration = Motion.ScaleDuration(Motion.PopupCloseMs);
 
         // Без FillBehavior.Stop: Completed снимает часы и сразу сворачивает PaletteLayer,
         // исключая однокадровую вспышку возврата к Opacity=1.
@@ -370,8 +370,8 @@ public partial class MainWindow
         }
     }
 
-    /// <summary>Сворачивание и разворот меню — длительность движения.</summary>
-    private static readonly Duration RailMotion = new(TimeSpan.FromMilliseconds(220));
+    /// <summary>Сворачивание и разворот меню — базовая длительность движения при 1,0×.</summary>
+    private const int RailMotionMs = 220;
 
     /// <summary>
     /// Меню во всю ширину или только значками.
@@ -444,23 +444,25 @@ public partial class MainWindow
         SectionSlide.BeginAnimation(TranslateTransform.XProperty, null);
         SectionSlide.X = sectionFrom;
 
+        var railMotion = Motion.ScaleDuration(RailMotionMs);
+
         var clipAnim = new System.Windows.Media.Animation.RectAnimation(
             new Rect(0, 0, current, clipH),
             new Rect(0, 0, target, clipH),
-            RailMotion)
+            railMotion)
         {
             EasingFunction = Motion.EaseOut,
         };
 
         var edgeAnim = new System.Windows.Media.Animation.DoubleAnimation(
-            current - 1.5, target - 1.5, RailMotion)
+            current - 1.5, target - 1.5, railMotion)
         {
             EasingFunction = Motion.EaseOut,
         };
         edgeAnim.Freeze();
 
         var sectionAnim = new System.Windows.Media.Animation.DoubleAnimation(
-            sectionFrom, sectionTo, RailMotion)
+            sectionFrom, sectionTo, railMotion)
         {
             EasingFunction = Motion.EaseOut,
         };

@@ -1020,8 +1020,8 @@ public partial class SpeedView : UserControl
                     return;
 
                 // Шаг по времени кадра: на 60 Гц даёт те же ~0.16, на 144/240 Гц
-                // скорость стрелки не ускоряется в разы.
-                factor = 1 - Math.Exp(-10.5 * Math.Min(dt, 0.1));
+                // скорость стрелки не ускоряется в разы; масштабируется скоростью анимаций.
+                factor = 1 - Math.Exp(-10.5 * Motion.Speed * Math.Min(dt, 0.1));
             }
 
             _lastFrameAt = at;

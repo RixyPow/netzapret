@@ -1283,6 +1283,23 @@ public sealed record AppSettings
     /// </remarks>
     public bool Animations { get; init; } = true;
 
+    /// <summary>Допустимый диапазон множителя скорости анимаций интерфейса.</summary>
+    public const double MinAnimationSpeed = 0.25;
+    public const double MaxAnimationSpeed = 3.0;
+    public const double DefaultAnimationSpeed = 1.0;
+
+    /// <summary>
+    /// Множитель скорости анимаций окна (0,25×…3,0×; 1,0 — стандартная скорость).
+    /// Большее значение — короче и резвее переходы; меньшее — плавнее.
+    /// </summary>
+    public double AnimationSpeed { get; init; } = DefaultAnimationSpeed;
+
+    /// <summary>Приводит множитель скорости анимаций к безопасному диапазону 0,25…3,0.</summary>
+    public static double ClampAnimationSpeed(double value) =>
+        !double.IsFinite(value) || value <= 0
+            ? DefaultAnimationSpeed
+            : Math.Clamp(Math.Round(value, 2), MinAnimationSpeed, MaxAnimationSpeed);
+
     /// <summary>
     /// Отдавать ли дерево элементов окна клиентам UI Automation (экранному диктору и утилитам автоматизации).
     /// </summary>

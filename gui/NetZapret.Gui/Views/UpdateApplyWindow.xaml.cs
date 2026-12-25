@@ -579,11 +579,21 @@ internal sealed class StepRow
 
     private static readonly DoubleCollection SpinnerDash = FreezeCollection(new DoubleCollection([18, 7]));
 
-    private static readonly DoubleAnimation SpinnerAnim = FreezeAnimation(
-        new DoubleAnimation(0, 360, TimeSpan.FromSeconds(1.1))
+    private static (double Speed, DoubleAnimation Anim)? _spinnerCache;
+
+    private static DoubleAnimation CurrentSpinnerAnim()
+    {
+        double speed = Motion.Speed;
+        if (_spinnerCache is { } cached && cached.Speed == speed)
+            return cached.Anim;
+
+        var anim = FreezeAnimation(new DoubleAnimation(0, 360, Motion.ScaleTime(1100))
         {
             RepeatBehavior = RepeatBehavior.Forever,
         });
+        _spinnerCache = (speed, anim);
+        return anim;
+    }
 
     private static DoubleCollection FreezeCollection(DoubleCollection c)
     {
@@ -615,17 +625,25 @@ internal sealed class StepRow
         ring.RenderTransform = turn;
 
         bool spinning = false;
+        double spinSpeed = -1;
         void Apply(bool active)
         {
             bool want = active && Motion.Enabled;
-            if (want == spinning)
+            double speed = Motion.Speed;
+            if (want == spinning && (!want || spinSpeed == speed))
                 return;
 
             spinning = want;
             if (want)
-                turn.BeginAnimation(RotateTransform.AngleProperty, SpinnerAnim);
+            {
+                spinSpeed = speed;
+                turn.BeginAnimation(RotateTransform.AngleProperty, CurrentSpinnerAnim());
+            }
             else
+            {
+                spinSpeed = -1;
                 turn.BeginAnimation(RotateTransform.AngleProperty, null);
+            }
         }
 
         // Старт сразу, если анимации включены (совместимо с созданием вне дерева),

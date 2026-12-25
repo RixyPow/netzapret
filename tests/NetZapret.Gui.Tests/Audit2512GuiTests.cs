@@ -633,6 +633,153 @@ public sealed class Audit2512GuiTests
         });
     }
 
+    [Fact]
+    public void AnimationSpeed_clamps_and_scales_Motion_durations_and_raises_Changed()
+    {
+        Assert.Equal(AppSettings.DefaultAnimationSpeed, AppSettings.ClampAnimationSpeed(double.NaN));
+        Assert.Equal(AppSettings.DefaultAnimationSpeed, AppSettings.ClampAnimationSpeed(double.PositiveInfinity));
+        Assert.Equal(AppSettings.DefaultAnimationSpeed, AppSettings.ClampAnimationSpeed(0));
+        Assert.Equal(AppSettings.DefaultAnimationSpeed, AppSettings.ClampAnimationSpeed(-2));
+        Assert.Equal(AppSettings.MinAnimationSpeed, AppSettings.ClampAnimationSpeed(0.1));
+        Assert.Equal(AppSettings.MaxAnimationSpeed, AppSettings.ClampAnimationSpeed(9.5));
+        Assert.Equal(1.35, AppSettings.ClampAnimationSpeed(1.354));
+
+        var tmp = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"nz-speed-{Guid.NewGuid():N}.json");
+        try
+        {
+            (new AppSettings { AnimationSpeed = 1.75 }).Save(tmp);
+            var loaded = AppSettings.Load(tmp);
+            Assert.Equal(1.75, loaded.AnimationSpeed);
+        }
+        finally
+        {
+            if (File.Exists(tmp))
+                File.Delete(tmp);
+        }
+
+        try
+        {
+            Motion.OverrideSpeedForTests = 0.5;
+            Assert.Equal(400, Motion.ScaleMs(200));
+
+            Motion.OverrideSpeedForTests = 2.0;
+            Assert.Equal(100, Motion.ScaleMs(200));
+
+            Motion.OverrideSpeedForTests = 3.0;
+            Assert.Equal(16, Motion.ScaleMs(20));
+            Assert.Equal(0, Motion.ScaleMs(0));
+
+            Motion.OverrideSpeedForTests = null;
+            double original = Motion.Speed;
+            int changedCount = 0;
+            Action onChanged = () => changedCount++;
+            Motion.Changed += onChanged;
+            try
+            {
+                Motion.SetLiveSpeed(Math.Abs(original - 1.5) < 0.01 ? 2.0 : 1.5);
+                Assert.True(changedCount >= 1);
+            }
+            finally
+            {
+                Motion.Changed -= onChanged;
+                Motion.SetLiveSpeed(original);
+            }
+        }
+        finally
+        {
+            Motion.OverrideSpeedForTests = null;
+        }
+    }
+
+    [Fact]
+    public void Motion_WindowOpen_animates_secondary_window_and_skips_when_disabled()
+    {
+        Sta.Run(() =>
+        {
+            try
+            {
+                Motion.OverrideForTests = true;
+                Motion.OverrideSpeedForTests = 3.0;
+
+                var root = new Border { Width = 200, Height = 120 };
+                var win = new Window
+                {
+                    Width = 200,
+                    Height = 120,
+                    Left = -6000,
+                    Top = 0,
+                    ShowInTaskbar = false,
+                    WindowStyle = WindowStyle.SingleBorderWindow,
+                    Content = root,
+                };
+                try
+                {
+                    win.Show();
+                    Motion.WindowOpen(win);
+                    Assert.True(root.HasAnimatedProperties);
+
+                    PumpUntil(() => root.Opacity >= 0.999, timeoutMs: 1000);
+                    Assert.Equal(1.0, root.Opacity, precision: 3);
+
+                    Motion.OverrideForTests = false;
+                    Motion.WindowOpen(win);
+                    Assert.False(root.HasAnimatedProperties);
+                }
+                finally
+                {
+                    win.Close();
+                }
+            }
+            finally
+            {
+                Motion.OverrideForTests = null;
+                Motion.OverrideSpeedForTests = null;
+            }
+        });
+    }
+
+    [Fact]
+    public void AppearanceView_AnimationSpeed_slider_updates_label_and_live_speed()
+    {
+        Sta.Run(() =>
+        {
+            double prevSpeed = Motion.Speed;
+            var view = new AppearanceView { Width = 840, Height = 720 };
+            var showAnimations = typeof(AppearanceView).GetMethod("ShowAnimations", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var pendingField = typeof(AppearanceView).GetField("_pendingSpeedSave", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var timerField = typeof(AppearanceView).GetField("_speedSaveTimer", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var slider = (Slider)view.FindName("AnimationSpeedSlider");
+            var text = (TextBlock)view.FindName("AnimationSpeedText");
+            var reset = (Button)view.FindName("AnimationSpeedReset");
+            var row = (Grid)view.FindName("AnimationSpeedRow");
+
+            try
+            {
+                showAnimations.Invoke(view, [new AppSettings { Animations = true, AnimationSpeed = 1.5 }]);
+                Assert.Equal(1.5, slider.Value, precision: 2);
+                Assert.Equal("1,50×", text.Text);
+                Assert.True(reset.IsEnabled);
+
+                slider.Value = 0.5;
+                Assert.Equal("0,50×", text.Text);
+                Assert.Equal(0.5, Motion.Speed, precision: 2);
+                Assert.Equal(0.5, (double?)pendingField.GetValue(view));
+
+                showAnimations.Invoke(view, [new AppSettings { Animations = false, AnimationSpeed = 1.0 }]);
+                Assert.Equal("1,00×", text.Text);
+                Assert.False(reset.IsEnabled);
+                Assert.False(row.IsEnabled);
+            }
+            finally
+            {
+                // Не записываем тестовое значение в рабочий config\netzapret.json.
+                ((DispatcherTimer)timerField.GetValue(view)!).Stop();
+                pendingField.SetValue(view, null);
+                Motion.SetLiveSpeed(prevSpeed);
+            }
+        });
+    }
+
     private static string FindThemesRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

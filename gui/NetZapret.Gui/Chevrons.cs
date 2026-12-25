@@ -32,19 +32,27 @@ internal static class Chevrons
     /// <summary>Угол для свёрнутого.</summary>
     public const double Shut = 0;
 
-    private static readonly Duration TurnDuration = new(TimeSpan.FromMilliseconds(170));
+    private const int TurnDurationMs = 170;
 
-    private static readonly DoubleAnimation OpenAnim = Freeze(new DoubleAnimation(Shut, Open, TurnDuration)
-    {
-        EasingFunction = Motion.EaseOut,
-        FillBehavior = FillBehavior.Stop,
-    });
+    private sealed record TurnSet(double Speed, Duration Duration, DoubleAnimation Open, DoubleAnimation Shut);
+    private static TurnSet? _turns;
 
-    private static readonly DoubleAnimation ShutAnim = Freeze(new DoubleAnimation(Open, Shut, TurnDuration)
+    private static TurnSet CurrentTurns()
     {
-        EasingFunction = Motion.EaseOut,
-        FillBehavior = FillBehavior.Stop,
-    });
+        double speed = Motion.Speed;
+        var cached = _turns;
+        if (cached is not null && cached.Speed == speed)
+            return cached;
+
+        var dur = Motion.ScaleDuration(TurnDurationMs);
+        var built = new TurnSet(
+            speed,
+            dur,
+            Freeze(new DoubleAnimation(Shut, Open, dur) { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop }),
+            Freeze(new DoubleAnimation(Open, Shut, dur) { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop }));
+        _turns = built;
+        return built;
+    }
 
     private static DoubleAnimation Freeze(DoubleAnimation animation)
     {
@@ -101,18 +109,19 @@ internal static class Chevrons
             }
         }
 
+        var turns = CurrentTurns();
         DoubleAnimation anim;
         if (open && Math.Abs(from - Shut) < 0.1)
         {
-            anim = OpenAnim;
+            anim = turns.Open;
         }
         else if (!open && Math.Abs(from - Open) < 0.1)
         {
-            anim = ShutAnim;
+            anim = turns.Shut;
         }
         else
         {
-            anim = Freeze(new DoubleAnimation(from, target, TurnDuration)
+            anim = Freeze(new DoubleAnimation(from, target, turns.Duration)
             {
                 EasingFunction = Motion.EaseOut,
                 FillBehavior = FillBehavior.Stop,

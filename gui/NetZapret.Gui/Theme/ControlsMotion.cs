@@ -49,78 +49,65 @@ public static class ControlsMotion
     private const int ExpanderDurationMs = 170;
     private const int ComboArrowDurationMs = 160;
 
-    private static readonly Duration SwitchDuration = new(TimeSpan.FromMilliseconds(SwitchDurationMs));
-    private static readonly Duration ExpanderDuration = new(TimeSpan.FromMilliseconds(ExpanderDurationMs));
-    private static readonly Duration RailMarkDuration = new(TimeSpan.FromMilliseconds(175));
-    private static readonly Duration CheckPopDuration = new(TimeSpan.FromMilliseconds(140));
-    private static readonly Duration ComboArrowDuration = new(TimeSpan.FromMilliseconds(ComboArrowDurationMs));
-    private static readonly Duration SegmentFadeDuration = new(TimeSpan.FromMilliseconds(150));
+    private sealed record AnimSet(
+        double Speed,
+        int SwitchMs,
+        Duration SwitchDuration,
+        int ExpanderMs,
+        Duration ExpanderDuration,
+        int ComboMs,
+        Duration ComboArrowDuration,
+        DoubleAnimation SwitchToOn,
+        DoubleAnimation SwitchToOff,
+        DoubleAnimation ExpanderOpen,
+        DoubleAnimation ExpanderClose,
+        DoubleAnimation ComboOpen,
+        DoubleAnimation ComboClose,
+        DoubleAnimation RailMark,
+        DoubleAnimation CheckPop,
+        DoubleAnimation SegmentFade,
+        DoubleAnimation HoverIn,
+        DoubleAnimation HoverOut);
 
-    private static readonly DoubleAnimation SwitchToOnAnim = Freeze(new DoubleAnimation(0.0, SwitchKnobTravel, SwitchDuration)
-    {
-        EasingFunction = Motion.EaseOut,
-        FillBehavior = FillBehavior.Stop,
-    });
+    private static AnimSet? _anims;
 
-    private static readonly DoubleAnimation SwitchToOffAnim = Freeze(new DoubleAnimation(SwitchKnobTravel, 0.0, SwitchDuration)
+    private static AnimSet CurrentAnims()
     {
-        EasingFunction = Motion.EaseOut,
-        FillBehavior = FillBehavior.Stop,
-    });
+        double speed = Motion.Speed;
+        var cached = _anims;
+        if (cached is not null && cached.Speed == speed)
+            return cached;
 
-    private static readonly DoubleAnimation ExpanderOpenAnim = Freeze(new DoubleAnimation(Chevrons.Shut, Chevrons.Open, ExpanderDuration)
-    {
-        EasingFunction = Motion.EaseOut,
-        FillBehavior = FillBehavior.Stop,
-    });
+        int switchMs = Motion.ScaleMs(SwitchDurationMs);
+        var switchDur = new Duration(TimeSpan.FromMilliseconds(switchMs));
+        int expanderMs = Motion.ScaleMs(ExpanderDurationMs);
+        var expanderDur = new Duration(TimeSpan.FromMilliseconds(expanderMs));
+        int comboMs = Motion.ScaleMs(ComboArrowDurationMs);
+        var comboDur = new Duration(TimeSpan.FromMilliseconds(comboMs));
 
-    private static readonly DoubleAnimation ExpanderCloseAnim = Freeze(new DoubleAnimation(Chevrons.Open, Chevrons.Shut, ExpanderDuration)
-    {
-        EasingFunction = Motion.EaseOut,
-        FillBehavior = FillBehavior.Stop,
-    });
+        var built = new AnimSet(
+            speed,
+            switchMs,
+            switchDur,
+            expanderMs,
+            expanderDur,
+            comboMs,
+            comboDur,
+            Freeze(new DoubleAnimation(0.0, SwitchKnobTravel, switchDur) { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop }),
+            Freeze(new DoubleAnimation(SwitchKnobTravel, 0.0, switchDur) { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop }),
+            Freeze(new DoubleAnimation(Chevrons.Shut, Chevrons.Open, expanderDur) { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop }),
+            Freeze(new DoubleAnimation(Chevrons.Open, Chevrons.Shut, expanderDur) { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop }),
+            Freeze(new DoubleAnimation(0.0, 180.0, comboDur) { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop }),
+            Freeze(new DoubleAnimation(180.0, 0.0, comboDur) { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop }),
+            Freeze(new DoubleAnimation(0.3, 1.0, Motion.ScaleDuration(175)) { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop }),
+            Freeze(new DoubleAnimation(0.55, 1.0, Motion.ScaleDuration(140)) { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop }),
+            Freeze(new DoubleAnimation(0.25, 1.0, Motion.ScaleDuration(150)) { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop }),
+            Freeze(new DoubleAnimation(0.0, 1.0, Motion.ScaleDuration(95)) { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop }),
+            Freeze(new DoubleAnimation(1.0, 0.0, Motion.ScaleDuration(110)) { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop }));
 
-    private static readonly DoubleAnimation ComboOpenAnim = Freeze(new DoubleAnimation(0.0, 180.0, ComboArrowDuration)
-    {
-        EasingFunction = Motion.EaseOut,
-        FillBehavior = FillBehavior.Stop,
-    });
-
-    private static readonly DoubleAnimation ComboCloseAnim = Freeze(new DoubleAnimation(180.0, 0.0, ComboArrowDuration)
-    {
-        EasingFunction = Motion.EaseOut,
-        FillBehavior = FillBehavior.Stop,
-    });
-
-    private static readonly DoubleAnimation RailMarkAnim = Freeze(new DoubleAnimation(0.3, 1.0, RailMarkDuration)
-    {
-        EasingFunction = Motion.EaseOut,
-        FillBehavior = FillBehavior.Stop,
-    });
-
-    private static readonly DoubleAnimation CheckPopAnim = Freeze(new DoubleAnimation(0.55, 1.0, CheckPopDuration)
-    {
-        EasingFunction = Motion.EaseOut,
-        FillBehavior = FillBehavior.Stop,
-    });
-
-    private static readonly DoubleAnimation SegmentFadeAnim = Freeze(new DoubleAnimation(0.25, 1.0, SegmentFadeDuration)
-    {
-        EasingFunction = Motion.EaseOut,
-        FillBehavior = FillBehavior.Stop,
-    });
-
-    private static readonly DoubleAnimation HoverInAnim = Freeze(new DoubleAnimation(0.0, 1.0, new Duration(TimeSpan.FromMilliseconds(95)))
-    {
-        EasingFunction = Motion.EaseOut,
-        FillBehavior = FillBehavior.Stop,
-    });
-
-    private static readonly DoubleAnimation HoverOutAnim = Freeze(new DoubleAnimation(1.0, 0.0, new Duration(TimeSpan.FromMilliseconds(110)))
-    {
-        EasingFunction = Motion.EaseOut,
-        FillBehavior = FillBehavior.Stop,
-    });
+        _anims = built;
+        return built;
+    }
 
     // --- SmoothHover (GPU Opacity на подложке HoverBg без потери ClearType) --
 
@@ -154,7 +141,7 @@ public static class ControlsMotion
             return;
 
         if (control.Template?.FindName("HoverBg", control) is Border bg)
-            bg.BeginAnimation(UIElement.OpacityProperty, HoverInAnim);
+            bg.BeginAnimation(UIElement.OpacityProperty, CurrentAnims().HoverIn);
     }
 
     private static void OnHoverLeave(object sender, System.Windows.Input.MouseEventArgs e)
@@ -163,7 +150,7 @@ public static class ControlsMotion
             return;
 
         if (control.Template?.FindName("HoverBg", control) is Border bg)
-            bg.BeginAnimation(UIElement.OpacityProperty, HoverOutAnim);
+            bg.BeginAnimation(UIElement.OpacityProperty, CurrentAnims().HoverOut);
     }
 
     private static void OnHoverUnloaded(object sender, RoutedEventArgs e)
@@ -343,16 +330,17 @@ public static class ControlsMotion
                 return;
             }
 
-            _animEndTick = Environment.TickCount64 + SwitchDurationMs;
+            var anims = CurrentAnims();
+            _animEndTick = Environment.TickCount64 + anims.SwitchMs;
 
             DoubleAnimation anim;
             if (!inFlight)
             {
-                anim = now ? SwitchToOnAnim : SwitchToOffAnim;
+                anim = now ? anims.SwitchToOn : anims.SwitchToOff;
             }
             else
             {
-                anim = Freeze(new DoubleAnimation(from, target, SwitchDuration)
+                anim = Freeze(new DoubleAnimation(from, target, anims.SwitchDuration)
                 {
                     EasingFunction = Motion.EaseOut,
                     FillBehavior = FillBehavior.Stop,
@@ -528,10 +516,11 @@ public static class ControlsMotion
 
                 if (Math.Abs(from - target) >= 0.1)
                 {
-                    _animEndTick = Environment.TickCount64 + ExpanderDurationMs;
+                    var anims = CurrentAnims();
+                    _animEndTick = Environment.TickCount64 + anims.ExpanderMs;
                     DoubleAnimation anim = !inFlight
-                        ? (now ? ExpanderOpenAnim : ExpanderCloseAnim)
-                        : Freeze(new DoubleAnimation(from, target, ExpanderDuration)
+                        ? (now ? anims.ExpanderOpen : anims.ExpanderClose)
+                        : Freeze(new DoubleAnimation(from, target, anims.ExpanderDuration)
                         {
                             EasingFunction = Motion.EaseOut,
                             FillBehavior = FillBehavior.Stop,
@@ -609,7 +598,7 @@ public static class ControlsMotion
         if (radio.Template?.FindName("MarkScale", radio) is not ScaleTransform scale)
             return;
 
-        scale.BeginAnimation(ScaleTransform.ScaleYProperty, RailMarkAnim);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, CurrentAnims().RailMark);
     }
 
     private static void OnRailUnloaded(object sender, RoutedEventArgs e)
@@ -745,8 +734,9 @@ public static class ControlsMotion
             if (box.Template?.FindName("CheckScale", box) is not ScaleTransform scale)
                 return;
 
-            scale.BeginAnimation(ScaleTransform.ScaleXProperty, CheckPopAnim);
-            scale.BeginAnimation(ScaleTransform.ScaleYProperty, CheckPopAnim);
+            var pop = CurrentAnims().CheckPop;
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, pop);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, pop);
         }
 
         private void OnUnchecked(object sender, RoutedEventArgs e) => StopAnimation();
@@ -845,10 +835,11 @@ public static class ControlsMotion
                 return;
             }
 
-            _animEndTick = Environment.TickCount64 + ComboArrowDurationMs;
+            var anims = CurrentAnims();
+            _animEndTick = Environment.TickCount64 + anims.ComboMs;
             DoubleAnimation anim = !inFlight
-                ? (open ? ComboOpenAnim : ComboCloseAnim)
-                : Freeze(new DoubleAnimation(from, target, ComboArrowDuration)
+                ? (open ? anims.ComboOpen : anims.ComboClose)
+                : Freeze(new DoubleAnimation(from, target, anims.ComboArrowDuration)
                 {
                     EasingFunction = Motion.EaseOut,
                     FillBehavior = FillBehavior.Stop,
@@ -925,6 +916,7 @@ public static class ControlsMotion
         private bool _propSubscribed;
         private double _runningTrackWidth = -1;
         private double _runningBarWidth = -1;
+        private double _runningSpeed = -1;
         private TranslateTransform? _slide;
         private FrameworkElement? _capsule;
 
@@ -1048,13 +1040,20 @@ public static class ControlsMotion
                 return;
             }
 
-            if (_runningTrackWidth == trackWidth && _runningBarWidth == barWidth && _slide!.HasAnimatedProperties)
+            double speed = Motion.Speed;
+            if (_runningTrackWidth == trackWidth
+                && _runningBarWidth == barWidth
+                && _runningSpeed == speed
+                && _slide!.HasAnimatedProperties)
+            {
                 return;
+            }
 
             _runningTrackWidth = trackWidth;
             _runningBarWidth = barWidth;
+            _runningSpeed = speed;
 
-            var anim = Freeze(new DoubleAnimation(-barWidth, trackWidth, TimeSpan.FromMilliseconds(1350))
+            var anim = Freeze(new DoubleAnimation(-barWidth, trackWidth, Motion.ScaleTime(1350))
             {
                 RepeatBehavior = RepeatBehavior.Forever,
                 EasingFunction = Motion.EaseInOut,
@@ -1066,6 +1065,7 @@ public static class ControlsMotion
         {
             _runningTrackWidth = -1;
             _runningBarWidth = -1;
+            _runningSpeed = -1;
             if (_slide is not null)
             {
                 _slide.BeginAnimation(TranslateTransform.XProperty, null);
@@ -1108,7 +1108,7 @@ public static class ControlsMotion
         if (radio.Template?.FindName("ActiveBg", radio) is not Border activeBg)
             return;
 
-        activeBg.BeginAnimation(UIElement.OpacityProperty, SegmentFadeAnim);
+        activeBg.BeginAnimation(UIElement.OpacityProperty, CurrentAnims().SegmentFade);
     }
 
     private static void OnSegmentUnloaded(object sender, RoutedEventArgs e)

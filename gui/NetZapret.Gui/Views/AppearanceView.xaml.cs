@@ -1,8 +1,10 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Threading;
 using NetZapret.Core;
 using NetZapret.Core.Themes;
 
@@ -19,10 +21,16 @@ public partial class AppearanceView : UserControl
 {
     private int _themeLoadGen;
     private IReadOnlyList<ThemeLoad>? _loadedThemes;
+    private readonly DispatcherTimer _speedSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(220) };
+    private double? _pendingSpeedSave;
 
     public AppearanceView()
     {
+        _showingLook = true;
         InitializeComponent();
+        _showingLook = false;
+
+        _speedSaveTimer.Tick += (_, _) => FlushAnimationSpeedSave();
 
         Loaded += async (_, _) =>
         {
@@ -51,7 +59,11 @@ public partial class AppearanceView : UserControl
             }
         };
 
-        Unloaded += (_, _) => Themes.Changed -= OnThemeChanged;
+        Unloaded += (_, _) =>
+        {
+            Themes.Changed -= OnThemeChanged;
+            FlushAnimationSpeedSave();
+        };
     }
 
     private void OnThemeChanged()
@@ -146,10 +158,30 @@ public partial class AppearanceView : UserControl
             ThemeList.ItemsSource = Tiles(loads, current, decode: false);
     }
 
+    private static readonly CultureInfo RuCulture = CultureInfo.GetCultureInfo("ru-RU");
+
+    internal static string FormatAnimationSpeed(double speed) =>
+        $"{AppSettings.ClampAnimationSpeed(speed).ToString("0.00", RuCulture)}×";
+
     private void ShowAnimations(AppSettings settings)
     {
         AnimationsSwitch.IsChecked = settings.Animations;
         AnimationsWord.Text = settings.Animations ? "вкл." : "выкл.";
+
+        double speed = AppSettings.ClampAnimationSpeed(settings.AnimationSpeed);
+        bool prevShowing = _showingLook;
+        _showingLook = true;
+        try
+        {
+            AnimationSpeedSlider.Value = speed;
+            AnimationSpeedText.Text = FormatAnimationSpeed(speed);
+            AnimationSpeedReset.IsEnabled = Math.Abs(speed - AppSettings.DefaultAnimationSpeed) > 0.005;
+            AnimationSpeedRow.IsEnabled = settings.Animations && SystemParameters.ClientAreaAnimation;
+        }
+        finally
+        {
+            _showingLook = prevShowing;
+        }
 
         // Выключены в Windows — наш выключатель ничего не решает, и сказать
         // это надо здесь же, а не оставлять человека щёлкать без толку.
@@ -157,6 +189,56 @@ public partial class AppearanceView : UserControl
         {
             AnimationsNote.Text = "Выключены в Windows: Параметры → Специальные возможности → Визуальные эффекты.";
             AnimationsNote.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            AnimationsNote.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void OnAnimationSpeedChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_showingLook || AnimationSpeedText is null || AnimationSpeedReset is null)
+            return;
+
+        double speed = AppSettings.ClampAnimationSpeed(e.NewValue);
+        AnimationSpeedText.Text = FormatAnimationSpeed(speed);
+        AnimationSpeedReset.IsEnabled = Math.Abs(speed - AppSettings.DefaultAnimationSpeed) > 0.005;
+
+        // Применяем мгновенно в памяти, чтобы человек сразу ощутил скорость,
+        // а запись на диск сглаживаем коротким дебаунсом (сброс при уходе со вкладки).
+        Motion.SetLiveSpeed(speed);
+        _pendingSpeedSave = speed;
+        _speedSaveTimer.Stop();
+        _speedSaveTimer.Start();
+    }
+
+    private void OnAnimationSpeedReset(object sender, RoutedEventArgs e)
+    {
+        AnimationSpeedSlider.Value = AppSettings.DefaultAnimationSpeed;
+        Motion.SetLiveSpeed(AppSettings.DefaultAnimationSpeed);
+        _pendingSpeedSave = AppSettings.DefaultAnimationSpeed;
+        FlushAnimationSpeedSave();
+    }
+
+    private void FlushAnimationSpeedSave()
+    {
+        _speedSaveTimer.Stop();
+        if (_pendingSpeedSave is not { } speed)
+            return;
+
+        _pendingSpeedSave = null;
+
+        try
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            if (Math.Abs(settings.AnimationSpeed - speed) > 0.001)
+                (settings with { AnimationSpeed = speed }).Save(AppSettings.DefaultPath);
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                Status.Text = "Не удалось сохранить скорость анимаций: " + ex.GetBaseException().Message;
         }
     }
 
@@ -214,6 +296,7 @@ public partial class AppearanceView : UserControl
     {
         try
         {
+            FlushAnimationSpeedSave();
             // Для темы, что стоит сейчас (владелец 20.10: «добавь настройку для
             // каждой темы на весь экран главная или с тайлом»); совпал выбор
             // с задуманным темой — запись снимается, и тема решает сама.
@@ -240,6 +323,7 @@ public partial class AppearanceView : UserControl
     {
         try
         {
+            FlushAnimationSpeedSave();
             var settings = AppSettings.Load(AppSettings.DefaultPath);
             var next = settings with { Animations = !settings.Animations };
 
@@ -301,6 +385,12 @@ public partial class AppearanceView : UserControl
     {
         try
         {
+            _speedSaveTimer.Stop();
+            if (_pendingSpeedSave is { } speed)
+            {
+                _pendingSpeedSave = null;
+                settings = settings with { AnimationSpeed = speed };
+            }
             settings.Save(AppSettings.DefaultPath);
             ShowTray(settings);
         }
@@ -444,6 +534,12 @@ public partial class AppearanceView : UserControl
     {
         try
         {
+            _speedSaveTimer.Stop();
+            if (_pendingSpeedSave is { } speed)
+            {
+                _pendingSpeedSave = null;
+                settings = settings with { AnimationSpeed = speed };
+            }
             settings.Save(AppSettings.DefaultPath);
 
             var result = Themes.Apply(Themes.Current, settings);

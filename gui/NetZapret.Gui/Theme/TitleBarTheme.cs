@@ -82,6 +82,12 @@ internal static class TitleBarTheme
         }
 
         window.SourceInitialized += (_, _) => Apply(window);
+        window.Loaded += (_, _) => Motion.WindowOpen(window);
+        window.IsVisibleChanged += (_, _) =>
+        {
+            if (window.IsVisible && window.IsLoaded)
+                Motion.WindowOpen(window);
+        };
         Themes.Changed += OnThemeChanged;
         window.Closed += (_, _) => Themes.Changed -= OnThemeChanged;
 

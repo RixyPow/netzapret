@@ -27,8 +27,10 @@ namespace NetZapret.Gui;
 public static class Motion
 {
     private static bool? _setting;
+    private static double? _speed;
 
     private static readonly AsyncLocal<bool?> _overrideForTests = new();
+    private static readonly AsyncLocal<double?> _overrideSpeedForTests = new();
 
     /// <summary>Потокобезопасное переопределение для параллельных тестов (изолировано в AsyncLocal).</summary>
     internal static bool? OverrideForTests
@@ -37,36 +39,89 @@ public static class Motion
         set => _overrideForTests.Value = value;
     }
 
-    /// <summary>Вызывается, когда настройка анимаций изменилась в живом окне.</summary>
+    /// <summary>Потокобезопасное переопределение скорости анимаций для параллельных тестов.</summary>
+    internal static double? OverrideSpeedForTests
+    {
+        get => _overrideSpeedForTests.Value;
+        set => _overrideSpeedForTests.Value = value is { } v ? AppSettings.ClampAnimationSpeed(v) : null;
+    }
+
+    /// <summary>Вызывается, когда включение или скорость анимаций изменились в живом окне.</summary>
     public static event Action? Changed;
 
-    /// <summary>Стандартные длительности общих переходов (мс).</summary>
+    /// <summary>Стандартные длительности общих переходов (мс) при скорости 1,0×.</summary>
     public const int PopupOpenMs = 150;
     public const int PopupCloseMs = 110;
     public const int RevealMs = 170;
+    public const int WindowOpenMs = 190;
 
     /// <summary>Анимировать ли сейчас.</summary>
     public static bool Enabled =>
-        OverrideForTests ?? ((_setting ??= Read()) && SystemParameters.ClientAreaAnimation);
+        OverrideForTests ?? (EnsureLoaded().Enabled && SystemParameters.ClientAreaAnimation);
 
-    /// <summary>Перечитать выключатель — после его смены в «Оформлении».</summary>
-    public static void Refresh()
+    /// <summary>Множитель скорости анимаций (0,25…3,0; больше — быстрее).</summary>
+    public static double Speed =>
+        OverrideSpeedForTests ?? EnsureLoaded().Speed;
+
+    /// <summary>Масштабирует базовую длительность в миллисекундах под текущую <see cref="Speed"/>.</summary>
+    public static int ScaleMs(int ms) =>
+        ms <= 0 ? 0 : Math.Max(16, (int)Math.Round(ms / Speed));
+
+    /// <summary>Масштабирует длительность <see cref="TimeSpan"/> под текущую <see cref="Speed"/>.</summary>
+    public static TimeSpan ScaleTime(int ms) => TimeSpan.FromMilliseconds(ScaleMs(ms));
+
+    /// <summary>Масштабирует длительность <see cref="TimeSpan"/> под текущую <see cref="Speed"/>.</summary>
+    public static TimeSpan ScaleTime(TimeSpan span) =>
+        span <= TimeSpan.Zero
+            ? TimeSpan.Zero
+            : TimeSpan.FromMilliseconds(Math.Max(16, Math.Round(span.TotalMilliseconds / Speed)));
+
+    /// <summary>Масштабирует длительность <see cref="Duration"/> под текущую <see cref="Speed"/>.</summary>
+    public static Duration ScaleDuration(int ms) => new(ScaleTime(ms));
+
+    /// <summary>Применяет новую скорость на лету (при движении ползунка в «Оформлении» без записи на диск на каждом шаге).</summary>
+    public static void SetLiveSpeed(double speed)
     {
-        bool was = Enabled;
-        _setting = Read();
-        if (Enabled != was)
+        double clamped = AppSettings.ClampAnimationSpeed(speed);
+        double was = Speed;
+        _speed = clamped;
+        if (Math.Abs(Speed - was) > 0.001)
             Changed?.Invoke();
     }
 
-    private static bool Read()
+    /// <summary>Перечитать выключатель и скорость — после их смены в «Оформлении».</summary>
+    public static void Refresh()
+    {
+        bool wasEnabled = Enabled;
+        double wasSpeed = Speed;
+        var (enabled, speed) = Read();
+        _setting = enabled;
+        _speed = speed;
+        if (Enabled != wasEnabled || Math.Abs(Speed - wasSpeed) > 0.001)
+            Changed?.Invoke();
+    }
+
+    private static (bool Enabled, double Speed) EnsureLoaded()
+    {
+        if (_setting is { } enabled && _speed is { } speed)
+            return (enabled, speed);
+
+        var loaded = Read();
+        _setting ??= loaded.Enabled;
+        _speed ??= loaded.Speed;
+        return (_setting.Value, _speed.Value);
+    }
+
+    private static (bool Enabled, double Speed) Read()
     {
         try
         {
-            return AppSettings.Load(AppSettings.DefaultPath).Animations;
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            return (settings.Animations, AppSettings.ClampAnimationSpeed(settings.AnimationSpeed));
         }
         catch (Exception)
         {
-            return true;
+            return (true, AppSettings.DefaultAnimationSpeed);
         }
     }
 
@@ -146,9 +201,12 @@ public static class Motion
         if (!Enabled)
             return;
 
-        if (delay <= 0)
+        int scaledMs = ScaleMs(ms);
+        int scaledDelay = delay > 0 ? Math.Max(1, (int)Math.Round(delay / Speed)) : 0;
+
+        if (scaledDelay <= 0)
         {
-            var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(ms))
+            var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(scaledMs))
             {
                 EasingFunction = EaseOut,
                 FillBehavior = FillBehavior.Stop,
@@ -158,8 +216,8 @@ public static class Motion
         }
         else
         {
-            var time = TimeSpan.FromMilliseconds(ms + delay);
-            element.BeginAnimation(UIElement.OpacityProperty, Held(0, 1, delay, ms, time));
+            var time = TimeSpan.FromMilliseconds(scaledMs + scaledDelay);
+            element.BeginAnimation(UIElement.OpacityProperty, Held(0, 1, scaledDelay, scaledMs, time));
         }
 
         // Свой сдвиг — только если элементу не назначен чужой: у полосы
@@ -187,15 +245,39 @@ public static class Motion
         }
 
         if (dx != 0)
-            shift.BeginAnimation(TranslateTransform.XProperty, Slide(dx, delay, ms));
+            shift.BeginAnimation(TranslateTransform.XProperty, Slide(dx, scaledDelay, scaledMs));
 
         if (dy != 0)
-            shift.BeginAnimation(TranslateTransform.YProperty, Slide(dy, delay, ms));
+            shift.BeginAnimation(TranslateTransform.YProperty, Slide(dy, scaledDelay, scaledMs));
     }
 
     /// <summary>Лёгкое раскрытие вложенного блока или карточки без рывка.</summary>
     public static void Reveal(FrameworkElement element, double dy = -6, int ms = 170) =>
         Arrive(element, dx: 0, dy: dy, ms: ms, delay: 0);
+
+    /// <summary>
+    /// Мягкое проявление содержимого окна при его открытии (и возврате главного окна из трея).
+    /// </summary>
+    /// <remarks>
+    /// Анимирует корневой <see cref="FrameworkElement"/> внутри окна (<c>Opacity</c>, без
+    /// <c>AllowsTransparency</c> и без сдвига у главного окна, чтобы не ломать <see cref="Glass"/>).
+    /// У вторичных диалогов дополнительно добавляется лёгкий подъём <c>dy = 8</c>, если
+    /// корневой <c>RenderTransform</c> свободен и тема без стекла.
+    /// </remarks>
+    public static void WindowOpen(Window window)
+    {
+        if (window is null || window.WindowStyle == WindowStyle.None || window.Content is not FrameworkElement content)
+            return;
+
+        if (!Enabled || !window.IsVisible || window.WindowState == WindowState.Minimized)
+        {
+            Cancel(content);
+            return;
+        }
+
+        bool isMain = window is MainWindow;
+        Arrive(content, dx: 0, dy: isMain ? 0 : 8, ms: WindowOpenMs, delay: 0);
+    }
 
     /// <summary>Плавное открытие всплывающего слоя/палитры с освобождением часов по завершении.</summary>
     public static void PopupOpen(FrameworkElement surface, TranslateTransform slide, double fromX = 0, double fromY = -8, int ms = 170)
@@ -211,7 +293,10 @@ public static class Motion
         if (!Enabled)
             return;
 
-        var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(Math.Max(80, ms - 20)))
+        int scaledMs = ScaleMs(ms);
+        int fadeMs = ScaleMs(Math.Max(80, ms - 20));
+
+        var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(fadeMs))
         {
             EasingFunction = EaseOut,
             FillBehavior = FillBehavior.Stop,
@@ -220,10 +305,10 @@ public static class Motion
         surface.BeginAnimation(UIElement.OpacityProperty, fade);
 
         if (fromX != 0)
-            slide.BeginAnimation(TranslateTransform.XProperty, Slide(fromX, delay: 0, ms));
+            slide.BeginAnimation(TranslateTransform.XProperty, Slide(fromX, delay: 0, scaledMs));
 
         if (fromY != 0)
-            slide.BeginAnimation(TranslateTransform.YProperty, Slide(fromY, delay: 0, ms));
+            slide.BeginAnimation(TranslateTransform.YProperty, Slide(fromY, delay: 0, scaledMs));
     }
 
     private static AnimationTimeline Slide(double from, int delay, int ms)
@@ -320,7 +405,7 @@ public static class Motion
         // 40–46 мс, и прозрачность прыгала на 0,26–0,34 за кадр; первый заход
         // (раздел строится ~0,3 с) проявления не видел вовсе — второй кадр
         // приходил, когда 240 мс уже вышли.
-        const double Length = 200;
+        double length = Math.Max(16.0, 200.0 / Speed);
         const double MaxStep = 17;
 
         var clock = new Stopwatch();
@@ -364,7 +449,7 @@ public static class Motion
             run += Math.Clamp((at - last).TotalMilliseconds, 0, MaxStep);
             last = at;
 
-            double x = Math.Min(1, run / Length);
+            double x = Math.Min(1, run / length);
 
             if (x >= 1)
             {
@@ -442,10 +527,11 @@ public static class Motion
         }
 
         double fromOpacity = element.Opacity;
+        var duration = ScaleDuration(ms);
         // Удерживаем конечные 0 и dy до срабатывания Completed (без FillBehavior.Stop):
         // Completed сразу снимает часы и прячет элемент, а без Stop исключается
         // однокадровая вспышка возврата в Opacity=1 между завершением анимации и Collapsed.
-        var fade = new DoubleAnimation(fromOpacity, 0, TimeSpan.FromMilliseconds(ms))
+        var fade = new DoubleAnimation(fromOpacity, 0, duration)
         {
             EasingFunction = EaseIn,
         };
@@ -461,7 +547,7 @@ public static class Motion
                 element.RenderTransform = shift;
             }
 
-            var slideOut = new DoubleAnimation(shift.Y, dy, TimeSpan.FromMilliseconds(ms))
+            var slideOut = new DoubleAnimation(shift.Y, dy, duration)
             {
                 EasingFunction = EaseIn,
             };

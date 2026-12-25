@@ -306,11 +306,15 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
         Pulse(_wantPulse && _seen);
     }
 
-    private static readonly System.Windows.Media.Animation.DoubleAnimation PulseAnim = CreatePulseAnim();
+    private static (double Speed, System.Windows.Media.Animation.DoubleAnimation Anim)? _pulseCache;
 
-    private static System.Windows.Media.Animation.DoubleAnimation CreatePulseAnim()
+    private static System.Windows.Media.Animation.DoubleAnimation CurrentPulseAnim()
     {
-        var blink = new System.Windows.Media.Animation.DoubleAnimation(1, 0.25, TimeSpan.FromSeconds(0.9))
+        double speed = Motion.Speed;
+        if (_pulseCache is { } cached && cached.Speed == speed)
+            return cached.Anim;
+
+        var blink = new System.Windows.Media.Animation.DoubleAnimation(1, 0.25, Motion.ScaleTime(900))
         {
             AutoReverse = true,
             RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever,
@@ -318,6 +322,7 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
         };
         System.Windows.Media.Animation.Timeline.SetDesiredFrameRate(blink, 30);
         blink.Freeze();
+        _pulseCache = (speed, blink);
         return blink;
     }
 
@@ -330,6 +335,7 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
     }
 
     private bool _pulsing;
+    private double _pulseSpeed = -1;
 
     /// <summary>
     /// Точка статуса мерцает, как точка хода запуска на «Главной» (09.09):
@@ -342,20 +348,23 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
     private void Pulse(bool on)
     {
         on &= Motion.Enabled;
+        double speed = Motion.Speed;
 
-        if (on == _pulsing)
+        if (on == _pulsing && (!on || _pulseSpeed == speed))
             return;
 
         _pulsing = on;
 
         if (!on)
         {
+            _pulseSpeed = -1;
             HealthDot.BeginAnimation(OpacityProperty, null);
             HealthDot.Opacity = 1;
             return;
         }
 
-        HealthDot.BeginAnimation(OpacityProperty, PulseAnim);
+        _pulseSpeed = speed;
+        HealthDot.BeginAnimation(OpacityProperty, CurrentPulseAnim());
     }
 
     /// <summary>Пояснение «Когда он нужен» — по кнопке шапки.</summary>

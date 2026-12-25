@@ -33,21 +33,27 @@ public partial class FixProgress : UserControl
     /// <summary>Обработчик починки одного из сторонних ресурсов (задаётся заменой, без накопления подписок).</summary>
     public Action<SiteFixResult>? OnResourceFixed { get; set; }
 
-    private static readonly DoubleAnimation NowSpinAnim = CreateNowSpinAnim();
+    private static (double Speed, DoubleAnimation Anim)? _nowSpinCache;
 
-    private static DoubleAnimation CreateNowSpinAnim()
+    private static DoubleAnimation CurrentNowSpinAnim()
     {
-        var anim = new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(1100))
+        double speed = Motion.Speed;
+        if (_nowSpinCache is { } cached && cached.Speed == speed)
+            return cached.Anim;
+
+        var anim = new DoubleAnimation(0, 360, Motion.ScaleTime(1100))
         {
             RepeatBehavior = RepeatBehavior.Forever,
         };
         anim.Freeze();
+        _nowSpinCache = (speed, anim);
         return anim;
     }
 
     private bool _seen;
     private bool _wantSpin;
     private bool _spinning;
+    private double _spinSpeed = -1;
 
     public FixProgress()
     {
@@ -99,16 +105,19 @@ public partial class FixProgress : UserControl
     private void SyncSpin()
     {
         bool want = _wantSpin && _seen && Motion.Enabled;
-        if (want == _spinning)
+        double speed = Motion.Speed;
+        if (want == _spinning && (!want || _spinSpeed == speed))
             return;
 
         _spinning = want;
         if (want)
         {
-            NowSpin.BeginAnimation(RotateTransform.AngleProperty, NowSpinAnim);
+            _spinSpeed = speed;
+            NowSpin.BeginAnimation(RotateTransform.AngleProperty, CurrentNowSpinAnim());
         }
         else
         {
+            _spinSpeed = -1;
             NowSpin.BeginAnimation(RotateTransform.AngleProperty, null);
             NowSpin.Angle = 0;
         }

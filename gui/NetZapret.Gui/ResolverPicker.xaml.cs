@@ -17,17 +17,24 @@ public sealed record ResolverPickerItem(string Tag, string Label, string SearchT
 /// </summary>
 public partial class ResolverPicker : UserControl
 {
-    private static readonly DoubleAnimation ArrowOpenAnim = FreezeAnim(new DoubleAnimation(0, 180, TimeSpan.FromMilliseconds(160))
-    {
-        EasingFunction = Motion.EaseOut,
-        FillBehavior = FillBehavior.Stop,
-    });
+    private sealed record ArrowAnims(double Speed, DoubleAnimation Open, DoubleAnimation Close);
+    private static ArrowAnims? _arrowAnims;
 
-    private static readonly DoubleAnimation ArrowCloseAnim = FreezeAnim(new DoubleAnimation(180, 0, TimeSpan.FromMilliseconds(160))
+    private static ArrowAnims CurrentArrowAnims()
     {
-        EasingFunction = Motion.EaseOut,
-        FillBehavior = FillBehavior.Stop,
-    });
+        double speed = Motion.Speed;
+        var cached = _arrowAnims;
+        if (cached is not null && cached.Speed == speed)
+            return cached;
+
+        var dur = Motion.ScaleDuration(160);
+        var built = new ArrowAnims(
+            speed,
+            FreezeAnim(new DoubleAnimation(0, 180, dur) { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop }),
+            FreezeAnim(new DoubleAnimation(180, 0, dur) { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop }));
+        _arrowAnims = built;
+        return built;
+    }
 
     private static DoubleAnimation FreezeAnim(DoubleAnimation anim)
     {
@@ -169,7 +176,8 @@ public partial class ResolverPicker : UserControl
             return;
         }
 
-        rotate.BeginAnimation(RotateTransform.AngleProperty, open ? ArrowOpenAnim : ArrowCloseAnim);
+        var anims = CurrentArrowAnims();
+        rotate.BeginAnimation(RotateTransform.AngleProperty, open ? anims.Open : anims.Close);
     }
 
     private void OnSearchChanged(object sender, TextChangedEventArgs e)
