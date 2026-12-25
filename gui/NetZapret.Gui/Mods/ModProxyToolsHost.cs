@@ -509,6 +509,19 @@ internal sealed class ModProxyToolsHost : IModProxyTools
         }
     }
 
+    public ModIcon? GetCountryFlagIcon(string? countryCode)
+    {
+        if (string.IsNullOrWhiteSpace(countryCode))
+            return null;
+
+        var code = countryCode.Trim();
+        if (code.Length != 2)
+            return null;
+
+        var bmp = FlagImages.For(code);
+        return bmp is not null ? ModIcon.FromImageSource(bmp) : null;
+    }
+
     private static bool TryReconstructServer(ModProxyCandidate candidate, out ProxyServer? server)
     {
         server = null;

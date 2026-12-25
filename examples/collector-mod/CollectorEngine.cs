@@ -613,27 +613,130 @@ public sealed class CollectorEngine
         return (selected, totalUsable);
     }
 
-    /// <summary>Превращает двухбуквенный ISO-код страны (<c>"DE"</c>) в флаг-эмодзи (<c>"🇩🇪"</c>).</summary>
+    private static readonly Dictionary<string, string> CountryNamesRu = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["DE"] = "Германия", ["NL"] = "Нидерланды", ["US"] = "США", ["FI"] = "Финляндия",
+        ["FR"] = "Франция", ["GB"] = "Великобритания", ["SE"] = "Швеция", ["PL"] = "Польша",
+        ["CH"] = "Швейцария", ["AT"] = "Австрия", ["CZ"] = "Чехия", ["LV"] = "Латвия",
+        ["LT"] = "Литва", ["EE"] = "Эстония", ["NO"] = "Норвегия", ["DK"] = "Дания",
+        ["IE"] = "Ирландия", ["ES"] = "Испания", ["IT"] = "Италия", ["PT"] = "Португалия",
+        ["BE"] = "Бельгия", ["LU"] = "Люксембург", ["RO"] = "Румыния", ["BG"] = "Болгария",
+        ["HU"] = "Венгрия", ["SK"] = "Словакия", ["TR"] = "Турция", ["KZ"] = "Казахстан",
+        ["AM"] = "Армения", ["GE"] = "Грузия", ["MD"] = "Молдова", ["UA"] = "Украина",
+        ["BY"] = "Беларусь", ["RU"] = "Россия", ["CA"] = "Канада", ["JP"] = "Япония",
+        ["SG"] = "Сингапур", ["HK"] = "Гонконг", ["KR"] = "Южная Корея", ["TW"] = "Тайвань",
+        ["IN"] = "Индия", ["AU"] = "Австралия", ["BR"] = "Бразилия", ["AE"] = "ОАЭ",
+        ["IL"] = "Израиль", ["CY"] = "Кипр", ["GR"] = "Греция", ["RS"] = "Сербия",
+        ["HR"] = "Хорватия", ["SI"] = "Словения", ["IS"] = "Исландия", ["UZ"] = "Узбекистан",
+        ["AZ"] = "Азербайджан", ["MX"] = "Мексика", ["AR"] = "Аргентина", ["CL"] = "Чили",
+        ["ZA"] = "ЮАР", ["TH"] = "Таиланд", ["VN"] = "Вьетнам", ["ID"] = "Индонезия",
+        ["MY"] = "Малайзия", ["PH"] = "Филиппины", ["NZ"] = "Новая Зеландия",
+    };
+
+    /// <summary>Превращает двухбуквенный ISO-код страны (<c>"DE"</c>) в пару региональных индикаторов (<c>"🇩🇪"</c>) для тега подписки.</summary>
     public static string CountryFlag(string? countryCode)
     {
         if (string.IsNullOrWhiteSpace(countryCode) || countryCode.Length != 2)
-            return "🌐";
+            return string.Empty;
 
         char a = char.ToUpperInvariant(countryCode[0]);
         char b = char.ToUpperInvariant(countryCode[1]);
         if (a is < 'A' or > 'Z' || b is < 'A' or > 'Z')
-            return "🌐";
+            return string.Empty;
 
         return char.ConvertFromUtf32(0x1F1E6 + (a - 'A')) + char.ConvertFromUtf32(0x1F1E6 + (b - 'A'));
     }
 
-    /// <summary>Форматирует читаемое имя сервера с флагом страны, протоколом, пингом и скоростью.</summary>
+    /// <summary>Короткое название страны по ISO-коду (по-русски для частых стран, иначе сам код).</summary>
+    public static string CountryDisplayName(string? countryCode)
+    {
+        if (string.IsNullOrWhiteSpace(countryCode) || countryCode.Length != 2)
+            return string.Empty;
+
+        var upper = countryCode.ToUpperInvariant();
+        return CountryNamesRu.TryGetValue(upper, out var ru) ? ru : upper;
+    }
+
+    /// <summary>
+    /// Извлекает двухбуквенный код страны из эмодзи-флага в теге (если <paramref name="knownCountryCode"/> не задан)
+    /// и возвращает текст без региональных индикаторов и эмодзи-глобуса (Windows их в WPF не рисует).
+    /// </summary>
+    public static (string? CountryCode, string CleanTitle) SplitCountryAndCleanTitle(string tag, string? knownCountryCode = null)
+    {
+        string? detected = NormalizeIso2(knownCountryCode);
+        var sb = new StringBuilder(tag.Length);
+
+        for (int i = 0; i < tag.Length; )
+        {
+            if (i + 3 < tag.Length
+                && TryReadRegionalIndicator(tag, i, out char first)
+                && TryReadRegionalIndicator(tag, i + 2, out char second))
+            {
+                detected ??= new string([first, second]);
+                i += 4;
+                continue;
+            }
+
+            if (char.IsSurrogatePair(tag, i))
+            {
+                int cp = char.ConvertToUtf32(tag, i);
+                if (cp == 0x1F310 || cp is >= 0x1F1E6 and <= 0x1F1FF)
+                {
+                    i += 2;
+                    continue;
+                }
+
+                sb.Append(tag[i]);
+                sb.Append(tag[i + 1]);
+                i += 2;
+                continue;
+            }
+
+            sb.Append(tag[i]);
+            i++;
+        }
+
+        // Убираем двойные пробелы и висячий разделитель в начале строки.
+        var clean = string.Join(' ', sb.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries)).Trim();
+        if (clean.StartsWith("· ", StringComparison.Ordinal))
+            clean = clean[2..].Trim();
+
+        return (detected, clean.Length > 0 ? clean : tag.Trim());
+    }
+
+    private static string? NormalizeIso2(string? code)
+    {
+        if (string.IsNullOrWhiteSpace(code) || code.Length != 2)
+            return null;
+
+        char a = char.ToUpperInvariant(code[0]);
+        char b = char.ToUpperInvariant(code[1]);
+        return a is >= 'A' and <= 'Z' && b is >= 'A' and <= 'Z' ? new string([a, b]) : null;
+    }
+
+    private static bool TryReadRegionalIndicator(string text, int index, out char letter)
+    {
+        letter = '\0';
+        if (index + 1 >= text.Length || !char.IsSurrogatePair(text, index))
+            return false;
+
+        int cp = char.ConvertToUtf32(text, index);
+        if (cp is < 0x1F1E6 or > 0x1F1FF)
+            return false;
+
+        letter = (char)('A' + (cp - 0x1F1E6));
+        return true;
+    }
+
+    /// <summary>
+    /// Форматирует имя сервера для вкладки «VPN»: ведущая пара региональных индикаторов
+    /// (<c>CountryTag.Split</c> превращает её в картинку флага в <c>VpnView</c>), затем
+    /// русское название страны (или код), протокол, пинг и скорость.
+    /// </summary>
     public static string FormatNodeTag(ModProxyProbeItemResult item)
     {
         var flag = CountryFlag(item.CountryCode);
-        var countryPart = string.IsNullOrWhiteSpace(item.CountryCode)
-            ? flag
-            : $"{flag} {item.CountryCode.ToUpperInvariant()}";
+        var countryName = CountryDisplayName(item.CountryCode);
 
         var proto = item.Candidate.Protocol.ToLowerInvariant() switch
         {
@@ -649,7 +752,10 @@ public sealed class CollectorEngine
             var other => other.ToUpperInvariant(),
         };
 
-        var parts = new List<string>(4) { countryPart, proto };
+        var parts = new List<string>(4);
+        if (countryName.Length > 0)
+            parts.Add(flag.Length > 0 ? $"{flag} {countryName}" : countryName);
+        parts.Add(proto);
         if (item.LatencyMs is { } ms)
             parts.Add($"{ms} мс");
         if (item.DownloadMbps is { } mbps)

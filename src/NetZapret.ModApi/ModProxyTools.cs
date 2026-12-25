@@ -204,4 +204,10 @@ public interface IModProxyTools
 
     /// <summary>Удаляет собственную локальную подписку мода из книги подписок и с диска.</summary>
     bool RemoveOwnSubscription(string slot = "default");
+
+    /// <summary>
+    /// Возвращает растровую иконку флага страны (<c>Assets\flags\&lt;code&gt;.png</c>)
+    /// по двухбуквенному ISO-коду (например, <c>"DE"</c>, <c>"NL"</c>); <c>null</c>, если картинки нет.
+    /// </summary>
+    ModIcon? GetCountryFlagIcon(string? countryCode) => null;
 }

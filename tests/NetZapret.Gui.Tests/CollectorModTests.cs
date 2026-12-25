@@ -304,8 +304,16 @@ public sealed class CollectorModTests
             Assert.Equal(2, res.FoundNodes.Count);
             Assert.Equal("DE", res.FoundNodes[0].Item.CountryCode);
             Assert.Equal("NL", res.FoundNodes[1].Item.CountryCode);
-            Assert.StartsWith("🇩🇪 DE · VLESS · 140 мс · 28.4 Мбит/с", res.FoundNodes[0].Item.Tag);
-            Assert.StartsWith("🇳🇱 NL · Trojan · 110 мс · 14.2 Мбит/с", res.FoundNodes[1].Item.Tag);
+            Assert.StartsWith("🇩🇪 Германия · VLESS · 140 мс · 28.4 Мбит/с", res.FoundNodes[0].Item.Tag);
+            Assert.StartsWith("🇳🇱 Нидерланды · Trojan · 110 мс · 14.2 Мбит/с", res.FoundNodes[1].Item.Tag);
+
+            // SplitCountryAndCleanTitle вынимает код страны и убирает сырые эмодзи-индикаторы для WPF.
+            var (deCode, deClean) = CollectorEngine.SplitCountryAndCleanTitle(res.FoundNodes[0].Item.Tag);
+            Assert.Equal("DE", deCode);
+            Assert.Equal("Германия · VLESS · 140 мс · 28.4 Мбит/с", deClean);
+            var (noCode, noClean) = CollectorEngine.SplitCountryAndCleanTitle("🌐 · VLESS · 90 мс");
+            Assert.Null(noCode);
+            Assert.Equal("VLESS · 90 мс", noClean);
 
             // Клик «+ В VPN» на первом сервере (DE) — создаёт папку с 1 сервером и включает её в пул.
             var add1 = await CollectorEngine.AddOneToVpnAsync(host, settings, res.FoundNodes[0].Candidate, res.FoundNodes[0].Item.Tag);

@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using Microsoft.Win32;
 using NetZapret.ModApi;
 
@@ -752,12 +753,9 @@ public sealed class CollectorModEntry : IMod
                 foreach (var g in countries.Take(12))
                 {
                     var code = g.Key;
-                    var label = code == "??"
-                        ? $"🌐 ({g.Count()})"
-                        : $"{CollectorEngine.CountryFlag(code)} {code} ({g.Count()})";
                     bool active = string.Equals(countryFilter, code, StringComparison.OrdinalIgnoreCase);
                     var btn = ModUi.Button(
-                        label,
+                        string.Empty,
                         () =>
                         {
                             lock (_stateSync)
@@ -765,6 +763,7 @@ public sealed class CollectorModEntry : IMod
                             NotifyUi();
                         },
                         kind: active ? ModButtonKind.Primary : ModButtonKind.Ghost);
+                    btn.Content = BuildCountryFilterContent(tools, code, g.Count(), active);
                     btn.Padding = new Thickness(10, 4, 10, 4);
                     btn.Margin = new Thickness(0, 0, 6, 6);
                     filterBar.Children.Add(btn);
@@ -820,10 +819,13 @@ public sealed class CollectorModEntry : IMod
                     right.Children.Add(addBtn);
                 }
 
-                listStack.Children.Add(ModUi.Row(
-                    item.Tag,
-                    right,
-                    subtitle: $"{item.Protocol.ToUpperInvariant()} · {item.Security} · {item.Host}:{item.Port}"));
+                var (countryCode, cleanTitle) = CollectorEngine.SplitCountryAndCleanTitle(item.Tag, item.CountryCode);
+                listStack.Children.Add(BuildServerRow(
+                    tools,
+                    countryCode,
+                    cleanTitle,
+                    $"{item.Protocol.ToUpperInvariant()} · {item.Security} · {item.Host}:{item.Port}",
+                    right));
             }
 
             var aliveCard = ModUi.Card(listStack);
@@ -859,10 +861,13 @@ public sealed class CollectorModEntry : IMod
                 removeBtn.IsEnabled = !isSaving && !isRunning;
                 right.Children.Add(removeBtn);
 
-                addedStack.Children.Add(ModUi.Row(
-                    srv.Tag,
-                    right,
-                    subtitle: $"{srv.Protocol.ToUpperInvariant()} · {srv.Security} · {srv.Host}:{srv.Port}"));
+                var (countryCode, cleanTitle) = CollectorEngine.SplitCountryAndCleanTitle(srv.Tag);
+                addedStack.Children.Add(BuildServerRow(
+                    tools,
+                    countryCode,
+                    cleanTitle,
+                    $"{srv.Protocol.ToUpperInvariant()} · {srv.Security} · {srv.Host}:{srv.Port}",
+                    right));
             }
 
             var addedCard = ModUi.Card(addedStack);
@@ -1083,6 +1088,159 @@ public sealed class CollectorModEntry : IMod
         optsExp.Margin = new Thickness(0, 0, 0, 14);
         root.Children.Add(optsExp);
     }
+
+    /// <summary>
+    /// Строка сервера с нативной плиткой флага страны слева (как на вкладке «VPN»),
+    /// чистым названием без сырых эмодзи и блоком бейджей/кнопок справа.
+    /// </summary>
+    private static Grid BuildServerRow(
+        IModProxyTools tools,
+        string? countryCode,
+        string title,
+        string subtitle,
+        UIElement rightControl)
+    {
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var flagTile = BuildFlagTile(tools, countryCode, width: 32, height: 22);
+        flagTile.Margin = new Thickness(0, 0, 12, 0);
+        Grid.SetColumn(flagTile, 0);
+        grid.Children.Add(flagTile);
+
+        var center = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+        center.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        var cap = ModUi.Caption(subtitle);
+        cap.Margin = new Thickness(0, 3, 0, 0);
+        center.Children.Add(cap);
+        Grid.SetColumn(center, 1);
+        grid.Children.Add(center);
+
+        if (rightControl is FrameworkElement fe)
+            fe.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(rightControl, 2);
+        grid.Children.Add(rightControl);
+
+        return grid;
+    }
+
+    private static StackPanel BuildCountryFilterContent(IModProxyTools tools, string code, int count, bool active)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var fgKey = active ? "OnAccent" : "Text";
+
+        if (code == "??")
+        {
+            var globe = ModUi.Icon(ModIcon.FromGlyph("\uE774"), size: 13, brushKey: fgKey);
+            globe.Margin = new Thickness(0, 0, 6, 0);
+            row.Children.Add(globe);
+
+            var label = new TextBlock { Text = $"Другие ({count})", VerticalAlignment = VerticalAlignment.Center };
+            label.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+            row.Children.Add(label);
+            return row;
+        }
+
+        var flagIcon = TryGetCountryFlagIcon(tools, code);
+        if (flagIcon?.Image is not null)
+        {
+            var tile = BuildFlagTile(tools, code, width: 20, height: 14);
+            tile.Margin = new Thickness(0, 0, 6, 0);
+            row.Children.Add(tile);
+        }
+
+        var text = new TextBlock
+        {
+            Text = $"{CollectorEngine.CountryDisplayName(code)} ({count})",
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        text.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+        row.Children.Add(text);
+        return row;
+    }
+
+    /// <summary>
+    /// Рисует плитку флага точно в стиле <c>VpnView</c> (картинка из <c>Assets\flags\</c>
+    /// в рамке 1,5), а при отсутствии картинки — компактный код страны либо иконку глобуса
+    /// из системного шрифта значков Windows (без сырых эмодзи, которые Windows не рисует).
+    /// </summary>
+    private static FrameworkElement BuildFlagTile(IModProxyTools tools, string? countryCode, double width, double height)
+    {
+        var flagIcon = TryGetCountryFlagIcon(tools, countryCode);
+        if (flagIcon?.Image is { } bmp)
+        {
+            var host = new Grid { Width = width, Height = height, VerticalAlignment = VerticalAlignment.Center };
+            var fill = new Border
+            {
+                Margin = new Thickness(1),
+                CornerRadius = new CornerRadius(2),
+                Background = new ImageBrush(bmp) { Stretch = Stretch.UniformToFill },
+            };
+            RenderOptions.SetBitmapScalingMode(fill, BitmapScalingMode.HighQuality);
+
+            var edge = new Border
+            {
+                CornerRadius = new CornerRadius(3),
+                BorderThickness = new Thickness(1.5),
+            };
+            edge.SetResourceReference(Border.BorderBrushProperty, "Border");
+
+            host.Children.Add(fill);
+            host.Children.Add(edge);
+            return host;
+        }
+
+        var fallback = new Border
+        {
+            Width = width,
+            Height = height,
+            CornerRadius = new CornerRadius(3),
+            BorderThickness = new Thickness(1.5),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        fallback.SetResourceReference(Border.BackgroundProperty, "Raised");
+        fallback.SetResourceReference(Border.BorderBrushProperty, "Border");
+
+        if (!string.IsNullOrWhiteSpace(countryCode) && countryCode.Length == 2 && countryCode != "??")
+        {
+            var codeText = new TextBlock
+            {
+                Text = countryCode.ToUpperInvariant(),
+                FontSize = height <= 16 ? 9 : 11,
+                FontWeight = FontWeights.SemiBold,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            codeText.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+            fallback.Child = codeText;
+        }
+        else
+        {
+            fallback.Child = ModUi.Icon(ModIcon.FromGlyph("\uE774"), size: height <= 16 ? 10 : 13, brushKey: "Muted");
+        }
+
+        return fallback;
+    }
+
+    private static ModIcon? TryGetCountryFlagIcon(IModProxyTools tools, string? countryCode)
+    {
+        if (string.IsNullOrWhiteSpace(countryCode) || countryCode.Length != 2 || countryCode == "??")
+            return null;
+
+        try
+        {
+            return GetCountryFlagIconCore(tools, countryCode);
+        }
+        catch (MissingMethodException) { return null; }
+        catch (TypeLoadException) { return null; }
+        catch { return null; }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ModIcon? GetCountryFlagIconCore(IModProxyTools tools, string countryCode) =>
+        tools.GetCountryFlagIcon(countryCode);
 
     private void SaveSettings(CollectorSettings next)
     {
