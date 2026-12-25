@@ -378,6 +378,29 @@ internal sealed class ModProxyToolsHost : IModProxyTools
             UpdatedAt: read?.At);
     }
 
+    public IReadOnlyList<ModProxyCandidate> ReadOwnSubscription(string slot = "default")
+    {
+        var cleanSlot = NormalizeSlot(slot);
+        var owned = LoadOwnedMap();
+
+        if (!owned.TryGetValue(cleanSlot, out var localUrl) || !LocalSubscriptions.IsLocal(localUrl))
+            return [];
+
+        var filePath = LocalSubscriptions.FilePath(localUrl, _subscriptionsDirectory);
+        if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
+            return [];
+
+        try
+        {
+            var body = File.ReadAllText(filePath, Encoding.UTF8);
+            return ParseContent(body, deduplicate: true).Candidates;
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
     public ModSubscriptionWriteResult SaveOwnSubscription(
         string name,
         string body,

@@ -187,6 +187,12 @@ public interface IModProxyTools
     ModSubscriptionInfo GetOwnSubscription(string slot = "default");
 
     /// <summary>
+    /// Возвращает разобранные серверы из собственной локальной подписки этого мода
+    /// (строго из своего слота, без доступа к личным подпискам и ключам пользователя).
+    /// </summary>
+    IReadOnlyList<ModProxyCandidate> ReadOwnSubscription(string slot = "default") => [];
+
+    /// <summary>
     /// Создаёт или обновляет собственную локальную подписку мода (<c>local://…</c>)
     /// в <c>config\subscriptions\</c> и регистрирует её в книге подписок вкладки «VPN».
     /// </summary>

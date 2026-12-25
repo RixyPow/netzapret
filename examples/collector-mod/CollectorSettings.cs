@@ -24,9 +24,11 @@ public sealed record CollectorSource
     public string? LastError { get; init; }
 }
 
-/// <summary>Безопасный снимок живого узла последнего сбора (без паролей и ссылок).</summary>
+/// <summary>Безопасный снимок живого узла последнего поиска (без паролей и ссылок).</summary>
 public sealed record CollectorAliveItem
 {
+    public string Identity { get; init; } = string.Empty;
+
     public string Tag { get; init; } = string.Empty;
 
     public string Protocol { get; init; } = string.Empty;
@@ -110,10 +112,11 @@ public sealed record CollectorSettings
     public double MinDownloadMbps { get; init; } = 1.0;
 
     /// <summary>
-    /// Включать ли собранную локальную подписку сразу в рабочий пул вкладки «VPN».
-    /// По умолчанию выключено: пользователь сам решает, подключать ли сторонние бесплатные узлы.
+    /// Включать ли локальную подписку коллектора сразу в рабочий пул вкладки «VPN»,
+    /// когда пользователь нажимает «+ В VPN» или «Добавить все». По умолчанию включено,
+    /// так как добавление всегда выполняется вручную пользователем.
     /// </summary>
-    public bool EnableInVpnPool { get; init; }
+    public bool EnableInVpnPool { get; init; } = true;
 
     /// <summary>Интервал фонового автообновления в часах; 0 — выключено.</summary>
     public int AutoRefreshHours { get; init; }

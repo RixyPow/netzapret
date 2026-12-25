@@ -92,6 +92,7 @@ public sealed class CollectorModTests
             // До сохранения собственной подписки нет — личную подписку пользователя мод не видит.
             var before = host.GetOwnSubscription();
             Assert.False(before.Exists);
+            Assert.Empty(host.ReadOwnSubscription());
 
             // Сохраняем собственную подписку (по умолчанию выключена в пуле).
             var body = string.Join('\n', parsed.Candidates.Select((c, i) => host.ReplaceFragment(c.RawPayload, $"Сервер {i + 1}")));
@@ -109,6 +110,7 @@ public sealed class CollectorModTests
             Assert.True(saved2.Ok);
             Assert.Equal(firstUrl, saved2.Info!.LocalUrl);
             Assert.True(saved2.Info.InPool);
+            Assert.Equal(2, host.ReadOwnSubscription().Count);
 
             var bookAfterSave = SubscriptionBook.Load(bookPath, mergeSettingsUrl: false);
             Assert.Equal(2, bookAfterSave.Entries.Count);
@@ -277,7 +279,7 @@ public sealed class CollectorModTests
                 DetectCountry = true,
                 MeasureSpeed = true,
                 MinDownloadMbps = 2.0,
-                EnableInVpnPool = false,
+                EnableInVpnPool = true,
                 MaxCandidatesPerRun = 30,
                 MaxAliveToKeep = 10,
             };
@@ -295,26 +297,43 @@ public sealed class CollectorModTests
             Assert.Contains("probe-stage1", stagesSeen);
             Assert.Contains("probe-stage2", stagesSeen);
 
-            // Из 6 записей: 1 plain отсеян, 1 дубликат отсеян → проверено 5 (DE, RU, NL, FI, Dead).
+            // Поиск сам не засоряет вкладку «VPN» — только возвращает проверенные FoundNodes.
             Assert.Equal(5, res.TotalProbed);
-            // После этапа 1 (RU и Dead ушли) и этапа 2 (FI 0.4 Мбит/с ушёл) остались DE (28.4) и NL (14.2).
-            Assert.Equal(2, res.SavedCount);
-            Assert.Equal(2, res.AliveItems.Count);
-            Assert.Equal("DE", res.AliveItems[0].CountryCode);
-            Assert.Equal("NL", res.AliveItems[1].CountryCode);
-            Assert.StartsWith("🇩🇪 DE · VLESS · 140 мс · 28.4 Мбит/с", res.AliveItems[0].Tag);
-            Assert.StartsWith("🇳🇱 NL · Trojan · 110 мс · 14.2 Мбит/с", res.AliveItems[1].Tag);
+            Assert.Equal(0, res.SavedCount);
+            Assert.False(host.GetOwnSubscription().Exists);
+            Assert.Equal(2, res.FoundNodes.Count);
+            Assert.Equal("DE", res.FoundNodes[0].Item.CountryCode);
+            Assert.Equal("NL", res.FoundNodes[1].Item.CountryCode);
+            Assert.StartsWith("🇩🇪 DE · VLESS · 140 мс · 28.4 Мбит/с", res.FoundNodes[0].Item.Tag);
+            Assert.StartsWith("🇳🇱 NL · Trojan · 110 мс · 14.2 Мбит/с", res.FoundNodes[1].Item.Tag);
 
-            // Локальная подписка реально сохранена, читается SubscriptionParser и по умолчанию выключена в пуле.
-            var subInfo = host.GetOwnSubscription();
-            Assert.True(subInfo.Exists);
-            Assert.False(subInfo.InPool);
-            Assert.Equal(2, subInfo.ServerCount);
+            // Клик «+ В VPN» на первом сервере (DE) — создаёт папку с 1 сервером и включает её в пул.
+            var add1 = await CollectorEngine.AddOneToVpnAsync(host, settings, res.FoundNodes[0].Candidate, res.FoundNodes[0].Item.Tag);
+            Assert.True(add1.Ok, add1.Message);
+            Assert.Equal(1, add1.SavedCount);
+            Assert.True(host.GetOwnSubscription().InPool);
 
-            var readBack = LocalSubscriptions.Read(subInfo.LocalUrl!, subsDir);
+            // Клик «+ В VPN» на втором (NL) — дописывает без затирания первого, дубль DE игнорируется.
+            var add2 = await CollectorEngine.AddOneToVpnAsync(host, settings, res.FoundNodes[1].Candidate, res.FoundNodes[1].Item.Tag);
+            Assert.True(add2.Ok, add2.Message);
+            Assert.Equal(2, add2.SavedCount);
+            var addDup = await CollectorEngine.AddOneToVpnAsync(host, settings, res.FoundNodes[0].Candidate, res.FoundNodes[0].Item.Tag);
+            Assert.True(addDup.Ok);
+            Assert.Equal(2, addDup.SavedCount);
+
+            var readBack = LocalSubscriptions.Read(host.GetOwnSubscription().LocalUrl!, subsDir);
             Assert.NotNull(readBack);
             Assert.Equal(2, readBack!.Value.Info.Servers.Count);
             Assert.Equal("pw#1", readBack.Value.Info.Servers[1].Credential);
+
+            // Клик «Убрать» на первом сервере оставляет второй; удаление последнего убирает папку целиком.
+            var rem1 = await CollectorEngine.RemoveOneFromVpnAsync(host, settings, res.FoundNodes[0].Item.Identity);
+            Assert.True(rem1.Ok);
+            Assert.Equal(1, rem1.RemainingCount);
+            var rem2 = await CollectorEngine.RemoveOneFromVpnAsync(host, settings, res.FoundNodes[1].Item.Identity);
+            Assert.True(rem2.Ok);
+            Assert.Equal(0, rem2.RemainingCount);
+            Assert.False(host.GetOwnSubscription().Exists);
         }
         finally
         {

@@ -21,7 +21,15 @@ public sealed record CollectorSourceOutcome(
     int ParsedCount,
     string? Error);
 
-/// <summary>Полный результат одного запуска коллектора.</summary>
+/// <summary>
+/// Живой проверенный узел в памяти текущего сеанса: кандидат с исходным payload
+/// (для добавления в подписку по клику «+ В VPN») и безопасный снимок для UI.
+/// </summary>
+public sealed record CollectorFoundNode(
+    ModProxyCandidate Candidate,
+    CollectorAliveItem Item);
+
+/// <summary>Полный результат одного запуска поиска коллектора.</summary>
 public sealed record CollectorRunResult
 {
     public bool Ok { get; init; }
@@ -44,6 +52,9 @@ public sealed record CollectorRunResult
 
     public IReadOnlyList<CollectorAliveItem> AliveItems { get; init; } = [];
 
+    /// <summary>Проверенные живые узлы с кандидатами (живут в памяти, не сериализуются в settings.json).</summary>
+    public IReadOnlyList<CollectorFoundNode> FoundNodes { get; init; } = [];
+
     public IReadOnlyList<string> UnknownQueryKeys { get; init; } = [];
 }
 
@@ -51,7 +62,8 @@ public sealed record CollectorRunResult
 /// Конвейер коллектора бесплатных конфигураций VPN:
 /// скачивание/чтение источников → разбор и дедупликация через <see cref="IModProxyTools"/> →
 /// балансировка кандидатов → этап 1 (пинг + страна) → этап 2 (опционально скорость) →
-/// переименование по стране → проверка <c>sing-box check</c> → сохранение локальной подписки.
+/// переименование по стране → проверка <c>sing-box check</c> → выдача списка для добавления
+/// по одному клику «+ В VPN» или пачкой «Добавить все».
 /// </summary>
 public sealed class CollectorEngine
 {
@@ -77,7 +89,8 @@ public sealed class CollectorEngine
         IWebProxy? tunnelProxy = null,
         string? pastedText = null,
         Action<CollectorProgress>? onProgress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool autoSaveToVpn = false)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(tools);
@@ -317,7 +330,7 @@ public sealed class CollectorEngine
         var chosen = ranked.Take(normalized.MaxAliveToKeep).ToList();
         var usedTags = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var taggedPairs = new List<(ModProxyCandidate Candidate, string Tag)>(chosen.Count);
-        var aliveItems = new List<CollectorAliveItem>(chosen.Count);
+        var pendingFound = new List<CollectorFoundNode>(chosen.Count);
 
         foreach (var item in chosen)
         {
@@ -335,22 +348,27 @@ public sealed class CollectorEngine
             }
 
             taggedPairs.Add((item.Candidate, tag));
-            aliveItems.Add(new CollectorAliveItem
-            {
-                Tag = tag,
-                Protocol = item.Candidate.Protocol,
-                Security = item.Candidate.Security,
-                Host = item.Candidate.Host,
-                Port = item.Candidate.Port,
-                CountryCode = item.CountryCode,
-                LatencyMs = item.LatencyMs ?? 0,
-                DownloadMbps = item.DownloadMbps,
-            });
+            pendingFound.Add(new CollectorFoundNode(
+                item.Candidate,
+                new CollectorAliveItem
+                {
+                    Identity = item.Candidate.Identity,
+                    Tag = tag,
+                    Protocol = item.Candidate.Protocol,
+                    Security = item.Candidate.Security,
+                    Host = item.Candidate.Host,
+                    Port = item.Candidate.Port,
+                    CountryCode = item.CountryCode,
+                    LatencyMs = item.LatencyMs ?? 0,
+                    DownloadMbps = item.DownloadMbps,
+                }));
         }
 
+        // Проверяем все найденные узлы через sing-box check заранее, чтобы каждый сервер
+        // в показанном списке гарантированно добавлялся на вкладку «VPN» без поломок.
         onProgress?.Invoke(new CollectorProgress(
-            "save",
-            $"Проверяю {taggedPairs.Count} серверов через sing-box check и сохраняю подписку…",
+            "validate",
+            $"Проверяю {taggedPairs.Count} серверов через sing-box check…",
             taggedPairs.Count,
             taggedPairs.Count,
             taggedPairs.Count));
@@ -372,30 +390,49 @@ public sealed class CollectorEngine
             };
         }
 
-        var saved = tools.SaveOwnSubscription(
-            normalized.SubscriptionName,
-            validated.Body,
-            normalized.EnableInVpnPool);
+        // Оставляем только реально прошедшие sing-box check узлы.
+        var validIdentities = tools.ParseContent(validated.Body, deduplicate: true)
+            .Candidates
+            .Select(c => c.Identity)
+            .ToHashSet(StringComparer.Ordinal);
+        var validFound = pendingFound.Where(n => validIdentities.Contains(n.Item.Identity)).ToList();
+        if (validFound.Count == 0)
+            validFound = pendingFound;
 
-        if (!saved.Ok)
+        int savedCount = 0;
+        if (autoSaveToVpn)
         {
-            return new CollectorRunResult
+            var write = await AddManyToVpnAsync(
+                tools,
+                normalized,
+                validFound.Select(n => (n.Candidate, n.Item.Tag)).ToList(),
+                cancellationToken).ConfigureAwait(false);
+
+            if (!write.Ok)
             {
-                Ok = false,
-                Summary = "Не удалось сохранить подписку: " + saved.Message,
-                TotalParsed = totalParsed,
-                TotalUniqueUsable = totalUniqueUsable,
-                TotalProbed = selected.Count,
-                TotalAlive = ranked.Count,
-                RejectedBySingBoxCount = validated.RejectedCount,
-                SourceOutcomes = outcomes,
-                UnknownQueryKeys = unknownKeys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList(),
-            };
+                return new CollectorRunResult
+                {
+                    Ok = false,
+                    Summary = "Не удалось сохранить подписку: " + write.Message,
+                    TotalParsed = totalParsed,
+                    TotalUniqueUsable = totalUniqueUsable,
+                    TotalProbed = selected.Count,
+                    TotalAlive = validFound.Count,
+                    RejectedBySingBoxCount = validated.RejectedCount,
+                    SourceOutcomes = outcomes,
+                    FoundNodes = validFound,
+                    AliveItems = validFound.Select(n => n.Item).ToList(),
+                    UnknownQueryKeys = unknownKeys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList(),
+                };
+            }
+
+            savedCount = write.SavedCount;
         }
 
         var rejectedNote = validated.RejectedCount > 0 ? $", отсеяно sing-box check: {validated.RejectedCount}" : string.Empty;
-        var poolNote = normalized.EnableInVpnPool ? " (включена в пул VPN)" : " (выключена — включите на вкладке «VPN»)";
-        var summary = $"Сохранено {saved.SavedCount} живых из {selected.Count} проверенных (всего разобрано {totalParsed}){rejectedNote}{poolNote}.";
+        var summary = autoSaveToVpn
+            ? $"Найдено {validFound.Count} живых из {selected.Count} проверенных{rejectedNote}; в «VPN» сохранено: {savedCount}."
+            : $"Найдено {validFound.Count} живых из {selected.Count} проверенных (всего разобрано {totalParsed}){rejectedNote}. Нажмите «+ В VPN» у нужного сервера или «Добавить все».";
 
         return new CollectorRunResult
         {
@@ -404,13 +441,122 @@ public sealed class CollectorEngine
             TotalParsed = totalParsed,
             TotalUniqueUsable = totalUniqueUsable,
             TotalProbed = selected.Count,
-            TotalAlive = ranked.Count,
-            SavedCount = saved.SavedCount,
+            TotalAlive = validFound.Count,
+            SavedCount = savedCount,
             RejectedBySingBoxCount = validated.RejectedCount,
             SourceOutcomes = outcomes,
-            AliveItems = aliveItems,
+            FoundNodes = validFound,
+            AliveItems = validFound.Select(n => n.Item).ToList(),
             UnknownQueryKeys = unknownKeys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList(),
         };
+    }
+
+    /// <summary>Добавляет один выбранный сервер в локальную подписку коллектора на вкладке «VPN».</summary>
+    public static Task<ModSubscriptionWriteResult> AddOneToVpnAsync(
+        IModProxyTools tools,
+        CollectorSettings settings,
+        ModProxyCandidate candidate,
+        string tag,
+        CancellationToken cancellationToken = default) =>
+        AddManyToVpnAsync(tools, settings, [(candidate, tag)], cancellationToken);
+
+    /// <summary>
+    /// Объединяет уже добавленные серверы собственной подписки с новыми (без дублей по Identity),
+    /// проверяет через <c>sing-box check</c> и сохраняет на вкладке «VPN».
+    /// </summary>
+    public static async Task<ModSubscriptionWriteResult> AddManyToVpnAsync(
+        IModProxyTools tools,
+        CollectorSettings settings,
+        IReadOnlyList<(ModProxyCandidate Candidate, string Tag)> additions,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(tools);
+        ArgumentNullException.ThrowIfNull(settings);
+
+        var normalized = settings.Normalize();
+        var existing = tools.ReadOwnSubscription();
+        var merged = new List<(ModProxyCandidate Candidate, string Tag)>(existing.Count + additions.Count);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var ex in existing)
+        {
+            if (seen.Add(ex.Identity))
+                merged.Add((ex, ex.Tag));
+        }
+
+        int addedNew = 0;
+        foreach (var (candidate, rawTag) in additions)
+        {
+            if (seen.Add(candidate.Identity))
+            {
+                var tag = string.IsNullOrWhiteSpace(rawTag) ? candidate.Tag : rawTag.Trim();
+                merged.Add((candidate, tag));
+                addedNew++;
+            }
+        }
+
+        if (merged.Count == 0)
+            return new ModSubscriptionWriteResult(false, "Нет серверов для добавления.", 0, tools.GetOwnSubscription());
+
+        var validated = await tools.BuildValidatedSubscriptionBodyAsync(merged, cancellationToken).ConfigureAwait(false);
+        if (validated.ValidCount == 0 || string.IsNullOrWhiteSpace(validated.Body))
+            return new ModSubscriptionWriteResult(false, "Сервер не прошёл проверку sing-box check.", 0, tools.GetOwnSubscription());
+
+        var saved = tools.SaveOwnSubscription(normalized.SubscriptionName, validated.Body, normalized.EnableInVpnPool);
+        if (!saved.Ok)
+            return saved;
+
+        var msg = addedNew == 0
+            ? $"Серверы уже есть на вкладке «VPN» (всего {saved.SavedCount})."
+            : addedNew == 1
+                ? $"Сервер добавлен на вкладку «VPN» (всего в папке: {saved.SavedCount})."
+                : $"Добавлено серверов: {addedNew} (всего в папке на вкладке «VPN»: {saved.SavedCount}).";
+
+        return saved with { Message = msg };
+    }
+
+    /// <summary>Убирает один сервер по <paramref name="identity"/> из локальной подписки коллектора.</summary>
+    public static async Task<(bool Ok, string Message, int RemainingCount)> RemoveOneFromVpnAsync(
+        IModProxyTools tools,
+        CollectorSettings settings,
+        string identity,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(tools);
+        ArgumentNullException.ThrowIfNull(settings);
+
+        var normalized = settings.Normalize();
+        var currentSub = tools.GetOwnSubscription();
+        var existing = tools.ReadOwnSubscription();
+        var remaining = existing
+            .Where(c => !string.Equals(c.Identity, identity, StringComparison.Ordinal))
+            .Select(c => (c, c.Tag))
+            .ToList();
+
+        if (remaining.Count == existing.Count)
+            return (false, "Этого сервера уже нет в подписке коллектора.", existing.Count);
+
+        if (remaining.Count == 0)
+        {
+            tools.RemoveOwnSubscription();
+            return (true, "Последний сервер убран — папка коллектора удалена с вкладки «VPN».", 0);
+        }
+
+        var validated = await tools.BuildValidatedSubscriptionBodyAsync(remaining, cancellationToken).ConfigureAwait(false);
+        if (validated.ValidCount == 0 || string.IsNullOrWhiteSpace(validated.Body))
+        {
+            tools.RemoveOwnSubscription();
+            return (true, "Папка коллектора очищена.", 0);
+        }
+
+        var saved = tools.SaveOwnSubscription(
+            string.IsNullOrWhiteSpace(currentSub.Name) ? normalized.SubscriptionName : currentSub.Name,
+            validated.Body,
+            currentSub.Exists ? currentSub.InPool : normalized.EnableInVpnPool);
+
+        return saved.Ok
+            ? (true, $"Сервер убран с вкладки «VPN» (осталось: {saved.SavedCount}).", saved.SavedCount)
+            : (false, saved.Message, existing.Count);
     }
 
     /// <summary>

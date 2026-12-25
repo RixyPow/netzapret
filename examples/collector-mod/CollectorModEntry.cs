@@ -13,20 +13,21 @@ namespace NetZapret.CollectorMod;
 
 /// <summary>
 /// Точка входа мода «Коллектор бесплатных VPN» для NetZapret.
-/// Собирает и просеивает публичные конфигурации через единый парсер и пробник хоста
-/// (<see cref="IModProxyTools"/>), сохраняя очищенный список как собственную локальную
-/// подписку на вкладке «VPN».
+/// Находит и проверяет публичные серверы через единый парсер и пробник хоста
+/// (<see cref="IModProxyTools"/>), показывает живой список прямо на странице мода
+/// и позволяет в один клик добавлять выбранные серверы (или сразу все) на вкладку «VPN».
 /// </summary>
 public sealed class CollectorModEntry : IMod
 {
     private const string TabId = "collector";
 
-    // Векторная воронка/фильтр с узлами — перекрашивается под активную тему NetZapret.
+    // Векторная воронка/фильтр — перекрашивается под активную тему NetZapret.
     private const string FunnelSvg =
         "M 3,4 H 21 L 14.5,12.2 V 19 L 9.5,21 V 12.2 Z";
 
     private readonly CollectorEngine _engine = new();
     private readonly SemaphoreSlim _runGate = new(1, 1);
+    private readonly SemaphoreSlim _vpnEditGate = new(1, 1);
     private readonly object _stateSync = new();
 
     private IModContext? _context;
@@ -36,8 +37,12 @@ public sealed class CollectorModEntry : IMod
     private CancellationTokenSource? _activeRunCts;
     private volatile bool _disposed;
     private bool _running;
+    private bool _savingVpn;
     private CollectorProgress? _progress;
     private string _pastedTextDraft = string.Empty;
+    private string? _countryFilter;
+    private string? _actionNotice;
+    private List<CollectorFoundNode> _foundNodes = [];
 
     private event Action? UiRefreshRequested;
 
@@ -62,13 +67,13 @@ public sealed class CollectorModEntry : IMod
         {
             Icon = icon,
             Placement = new ModTabPlacement(AnchorSection: "vpn", Position: ModTabPosition.After),
-            Tooltip = "Сбор, проверка и фильтрация бесплатных конфигураций VPN в локальную подписку",
+            Tooltip = "Поиск и проверка бесплатных серверов VPN с добавлением на вкладку «VPN» в один клик",
         });
 
         context.RegisterSearchTask(new ModSearchTask(
             Id: "open-collector",
-            Title: "Коллектор бесплатных VPN — сбор и проверка живых серверов",
-            Keywords: "коллектор бесплатные vpn vless vair подписка публичные серверы просеять",
+            Title: "Коллектор бесплатных VPN — найти живые серверы",
+            Keywords: "коллектор бесплатные vpn vless vair подписка публичные серверы найти добавить",
             OnSelect: () => context.OpenSection($"mod:{context.Mod.Id}:{TabId}"),
             SectionLabel: "Коллектор",
             Icon: icon));
@@ -116,10 +121,16 @@ public sealed class CollectorModEntry : IMod
 
     public FrameworkElement CreateSettingsView() => BuildView();
 
-    internal Task<CollectorRunResult> RunCollectionAsync(string? pastedText = null, CancellationToken externalCt = default) =>
-        RunCollectionCoreAsync(pastedText, externalCt);
+    internal Task<CollectorRunResult> RunCollectionAsync(
+        string? pastedText = null,
+        bool autoSaveToVpn = false,
+        CancellationToken externalCt = default) =>
+        RunCollectionCoreAsync(pastedText, autoSaveToVpn, externalCt);
 
-    private async Task<CollectorRunResult> RunCollectionCoreAsync(string? pastedText, CancellationToken externalCt)
+    private async Task<CollectorRunResult> RunCollectionCoreAsync(
+        string? pastedText,
+        bool autoSaveToVpn,
+        CancellationToken externalCt)
     {
         var context = _context;
         if (_disposed || context is null)
@@ -130,7 +141,7 @@ public sealed class CollectorModEntry : IMod
             return new CollectorRunResult { Ok = false, Summary = "Эта версия NetZapret не поддерживает фасад ProxyTools — обновите программу." };
 
         if (!await _runGate.WaitAsync(0, externalCt).ConfigureAwait(false))
-            return new CollectorRunResult { Ok = false, Summary = "Сбор уже выполняется." };
+            return new CollectorRunResult { Ok = false, Summary = "Поиск уже выполняется." };
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(
             _lifetimeCts?.Token ?? CancellationToken.None,
@@ -140,7 +151,8 @@ public sealed class CollectorModEntry : IMod
         {
             _activeRunCts = linked;
             _running = true;
-            _progress = new CollectorProgress("fetch", "Запуск сбора…", 0, 1, 0);
+            _actionNotice = null;
+            _progress = new CollectorProgress("fetch", "Запуск поиска…", 0, 1, 0);
         }
 
         NotifyUi();
@@ -163,13 +175,23 @@ public sealed class CollectorModEntry : IMod
                         _progress = prog;
                     NotifyUi();
                 },
-                linked.Token).ConfigureAwait(false);
+                linked.Token,
+                autoSaveToVpn: autoSaveToVpn).ConfigureAwait(false);
 
             var outcomeById = result.SourceOutcomes.ToDictionary(o => o.SourceId, StringComparer.OrdinalIgnoreCase);
             var updatedSources = _settings.Sources.Select(s =>
                 outcomeById.TryGetValue(s.Id, out var o)
                     ? s with { LastCount = o.ParsedCount, LastError = o.Error }
                     : s).ToList();
+
+            lock (_stateSync)
+            {
+                if (result.Ok)
+                {
+                    _foundNodes = result.FoundNodes.ToList();
+                    _countryFilter = null;
+                }
+            }
 
             var updated = _settings with
             {
@@ -178,7 +200,7 @@ public sealed class CollectorModEntry : IMod
                 LastParsedCount = result.TotalParsed,
                 LastProbedCount = result.TotalProbed,
                 LastAliveCount = result.TotalAlive,
-                LastSavedCount = result.SavedCount,
+                LastSavedCount = autoSaveToVpn ? result.SavedCount : tools.GetOwnSubscription().ServerCount,
                 LastRejectedByCheckCount = result.RejectedBySingBoxCount,
                 LastSummary = result.Summary,
                 LastAliveItems = result.Ok ? result.AliveItems.ToList() : _settings.LastAliveItems,
@@ -187,20 +209,20 @@ public sealed class CollectorModEntry : IMod
             SaveSettings(updated);
             context.Log(result.Summary);
 
-            if (result.Ok && updated.EnableInVpnPool)
-                context.OfferEnginesRestart("обновлён список серверов коллектора");
+            if (result.Ok && autoSaveToVpn && updated.EnableInVpnPool)
+                context.OfferEnginesRestart("добавлены серверы коллектора");
 
             return result;
         }
         catch (OperationCanceledException)
         {
-            var msg = "Сбор остановлен.";
+            var msg = "Поиск остановлен.";
             SaveSettings(_settings with { LastSummary = msg });
             return new CollectorRunResult { Ok = false, Summary = msg };
         }
         catch (Exception ex)
         {
-            var msg = "Ошибка сбора: " + ex.GetType().Name;
+            var msg = "Ошибка поиска: " + ex.GetType().Name;
             context.Log(msg);
             SaveSettings(_settings with { LastSummary = msg });
             return new CollectorRunResult { Ok = false, Summary = msg };
@@ -215,6 +237,142 @@ public sealed class CollectorModEntry : IMod
             }
 
             _runGate.Release();
+            NotifyUi();
+        }
+    }
+
+    private async Task AddSingleNodeAsync(CollectorFoundNode node)
+    {
+        var context = _context;
+        var tools = context is not null ? TryGetProxyTools(context) : null;
+        if (_disposed || context is null || tools is null)
+            return;
+
+        if (!await _vpnEditGate.WaitAsync(0).ConfigureAwait(false))
+            return;
+
+        lock (_stateSync)
+            _savingVpn = true;
+        NotifyUi();
+
+        try
+        {
+            var res = await CollectorEngine.AddOneToVpnAsync(
+                tools,
+                _settings,
+                node.Candidate,
+                node.Item.Tag,
+                _lifetimeCts?.Token ?? CancellationToken.None).ConfigureAwait(false);
+
+            lock (_stateSync)
+                _actionNotice = res.Message;
+
+            if (res.Ok)
+            {
+                SaveSettings(_settings with { LastSavedCount = res.SavedCount });
+                if (_settings.EnableInVpnPool)
+                    context.OfferEnginesRestart($"добавлен сервер «{node.Item.Tag}»");
+            }
+        }
+        catch (Exception ex)
+        {
+            lock (_stateSync)
+                _actionNotice = "Не удалось добавить сервер: " + ex.GetType().Name;
+        }
+        finally
+        {
+            lock (_stateSync)
+                _savingVpn = false;
+            _vpnEditGate.Release();
+            NotifyUi();
+        }
+    }
+
+    private async Task AddAllFoundAsync(IReadOnlyList<CollectorFoundNode> nodes)
+    {
+        var context = _context;
+        var tools = context is not null ? TryGetProxyTools(context) : null;
+        if (_disposed || context is null || tools is null || nodes.Count == 0)
+            return;
+
+        if (!await _vpnEditGate.WaitAsync(0).ConfigureAwait(false))
+            return;
+
+        lock (_stateSync)
+            _savingVpn = true;
+        NotifyUi();
+
+        try
+        {
+            var pairs = nodes.Select(n => (n.Candidate, n.Item.Tag)).ToList();
+            var res = await CollectorEngine.AddManyToVpnAsync(
+                tools,
+                _settings,
+                pairs,
+                _lifetimeCts?.Token ?? CancellationToken.None).ConfigureAwait(false);
+
+            lock (_stateSync)
+                _actionNotice = res.Message;
+
+            if (res.Ok)
+            {
+                SaveSettings(_settings with { LastSavedCount = res.SavedCount });
+                if (_settings.EnableInVpnPool)
+                    context.OfferEnginesRestart("добавлены серверы коллектора");
+            }
+        }
+        catch (Exception ex)
+        {
+            lock (_stateSync)
+                _actionNotice = "Не удалось добавить серверы: " + ex.GetType().Name;
+        }
+        finally
+        {
+            lock (_stateSync)
+                _savingVpn = false;
+            _vpnEditGate.Release();
+            NotifyUi();
+        }
+    }
+
+    private async Task RemoveSingleByIdentityAsync(string identity)
+    {
+        var context = _context;
+        var tools = context is not null ? TryGetProxyTools(context) : null;
+        if (_disposed || context is null || tools is null || string.IsNullOrWhiteSpace(identity))
+            return;
+
+        if (!await _vpnEditGate.WaitAsync(0).ConfigureAwait(false))
+            return;
+
+        lock (_stateSync)
+            _savingVpn = true;
+        NotifyUi();
+
+        try
+        {
+            var res = await CollectorEngine.RemoveOneFromVpnAsync(
+                tools,
+                _settings,
+                identity,
+                _lifetimeCts?.Token ?? CancellationToken.None).ConfigureAwait(false);
+
+            lock (_stateSync)
+                _actionNotice = res.Message;
+
+            if (res.Ok)
+                SaveSettings(_settings with { LastSavedCount = res.RemainingCount });
+        }
+        catch (Exception ex)
+        {
+            lock (_stateSync)
+                _actionNotice = "Не удалось убрать сервер: " + ex.GetType().Name;
+        }
+        finally
+        {
+            lock (_stateSync)
+                _savingVpn = false;
+            _vpnEditGate.Release();
             NotifyUi();
         }
     }
@@ -246,7 +404,7 @@ public sealed class CollectorModEntry : IMod
                     if (DateTimeOffset.Now - s.LastRunAt.Value < TimeSpan.FromHours(s.AutoRefreshHours))
                         continue;
 
-                    await RunCollectionCoreAsync(null, ct).ConfigureAwait(false);
+                    await RunCollectionCoreAsync(null, autoSaveToVpn: false, ct).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException)
@@ -267,7 +425,7 @@ public sealed class CollectorModEntry : IMod
 
         var sub = tools.GetOwnSubscription();
         if (!sub.Exists)
-            return [new ModDoctorItem("Коллектор: подписка ещё не собиралась (запустите вручную во вкладке «Коллектор»).", ModDoctorLevel.Ok)];
+            return [new ModDoctorItem("Коллектор: в «VPN» пока ничего не добавлено (поиск запускается вручную на вкладке «Коллектор»).", ModDoctorLevel.Ok)];
 
         var state = sub.InPool ? "включена в пул VPN" : "выключена в пуле VPN";
         return [new ModDoctorItem($"Коллектор: «{sub.Name}» — серверов {sub.ServerCount}, {state}.", ModDoctorLevel.Ok)];
@@ -289,18 +447,22 @@ public sealed class CollectorModEntry : IMod
         context.RegisterAutomationAction(new ModAutomationAction(
             Id: "status",
             Title: "Состояние коллектора бесплатных VPN",
-            Description: "Возвращает число источников, итог последнего сбора и состояние собственной локальной подписки.",
+            Description: "Возвращает число источников, найденных в текущем сеансе серверов и добавленных на вкладку «VPN».",
             RequiresControl: false,
             Execute: (_, _) =>
             {
                 var sub = TryGetProxyTools(context)?.GetOwnSubscription();
+                int foundCount;
+                lock (_stateSync)
+                    foundCount = _foundNodes.Count;
+
                 var data = JsonSerializer.Serialize(new
                 {
                     running = _running,
                     sourcesTotal = _settings.Sources.Count,
                     sourcesEnabled = _settings.Sources.Count(s => s.Enabled),
+                    foundInSession = foundCount,
                     lastRunAt = _settings.LastRunAt,
-                    lastSavedCount = _settings.LastSavedCount,
                     lastSummary = _settings.LastSummary,
                     subscriptionExists = sub?.Exists ?? false,
                     subscriptionInPool = sub?.InPool ?? false,
@@ -308,30 +470,38 @@ public sealed class CollectorModEntry : IMod
                 });
                 return Task.FromResult(new ModAutomationActionResult(
                     true,
-                    _settings.LastSummary ?? "Сбор ещё не запускался.",
+                    _settings.LastSummary ?? "Поиск ещё не запускался.",
                     data));
             }));
 
         context.RegisterAutomationAction(new ModAutomationAction(
             Id: "run",
-            Title: "Запустить сбор и проверку бесплатных VPN",
-            Description: "Собирает конфигурации из включённых источников, проверяет через sing-box и обновляет локальную подписку коллектора.",
+            Title: "Найти живые бесплатные серверы VPN",
+            Description: "Собирает конфигурации из включённых источников и проверяет через sing-box; при add_all=true сразу добавляет найденные на вкладку «VPN».",
             RequiresControl: true,
-            Execute: async (_, ct) =>
+            Execute: async (args, ct) =>
             {
-                var res = await RunCollectionCoreAsync(null, ct).ConfigureAwait(false);
+                bool addAll = args.TryGetValue("add_all", out var v)
+                    && (string.Equals(v, "true", StringComparison.OrdinalIgnoreCase) || v == "1");
+                var res = await RunCollectionCoreAsync(null, autoSaveToVpn: addAll, ct).ConfigureAwait(false);
                 return new ModAutomationActionResult(res.Ok, res.Summary);
-            }));
+            },
+            Parameters:
+            [
+                new ModAutomationParam("add_all", "boolean", "Сразу добавить все найденные живые серверы на вкладку «VPN» (true/false)", Required: false),
+            ]));
 
         context.RegisterAutomationAction(new ModAutomationAction(
             Id: "clear",
-            Title: "Удалить подписку коллектора",
+            Title: "Очистить серверы коллектора на вкладке «VPN»",
             Description: "Удаляет собственную локальную подписку коллектора из вкладки «VPN» и с диска.",
             RequiresControl: true,
             Execute: (_, _) =>
             {
                 bool removed = TryGetProxyTools(context)?.RemoveOwnSubscription() == true;
-                SaveSettings(_settings with { LastAliveItems = [], LastSavedCount = 0, LastSummary = "Подписка коллектора удалена." });
+                SaveSettings(_settings with { LastSavedCount = 0 });
+                lock (_stateSync)
+                    _actionNotice = removed ? "Серверы коллектора убраны с вкладки «VPN»." : "На вкладке «VPN» серверов коллектора не было.";
                 NotifyUi();
                 return Task.FromResult(new ModAutomationActionResult(
                     true,
@@ -383,17 +553,26 @@ public sealed class CollectorModEntry : IMod
         var s = _settings;
 
         bool isRunning;
+        bool isSaving;
         CollectorProgress? progress;
+        string? countryFilter;
+        string? actionNotice;
+        List<CollectorFoundNode> foundNodes;
+
         lock (_stateSync)
         {
             isRunning = _running;
+            isSaving = _savingVpn;
             progress = _progress;
+            countryFilter = _countryFilter;
+            actionNotice = _actionNotice;
+            foundNodes = _foundNodes.ToList();
         }
 
         root.Children.Add(ModUi.Title("Коллектор бесплатных VPN"));
 
         var subCaption = ModUi.Caption(
-            "Собирает публичные списки конфигураций, отсеивает мёртвые реальным пингом через sing-box и сохраняет чистую локальную подписку на вкладку «VPN».");
+            "Находит и проверяет публичные серверы через sing-box, а понравившиеся добавляет на вкладку «VPN» по одному нажатию.");
         subCaption.Margin = new Thickness(0, 4, 0, 14);
         root.Children.Add(subCaption);
 
@@ -403,8 +582,8 @@ public sealed class CollectorModEntry : IMod
         warnBadge.Margin = new Thickness(0, 0, 12, 0);
         warnPanel.Children.Add(warnBadge);
         var warnText = ModUi.Caption(
-            "Публичные бесплатные серверы принадлежат неизвестным третьим лицам, часто меняются и могут попадать под капчи. "
-            + "Не вводите через них чувствительные пароли и банковские данные без HTTPS; по умолчанию собранная подписка не включается в пул сама.");
+            "Бесплатные публичные серверы принадлежат неизвестным третьим лицам, часто умирают и могут попадать под капчи. "
+            + "Не вводите через них чувствительные данные без HTTPS; серверы попадают на вкладку «VPN» только после вашего нажатия.");
         warnPanel.Children.Add(warnText);
         var warnCard = ModUi.Card(warnPanel, borderBrushKey: "Warn", padding: new Thickness(14, 12, 14, 12));
         warnCard.Margin = new Thickness(0, 0, 0, 14);
@@ -419,50 +598,67 @@ public sealed class CollectorModEntry : IMod
             return;
         }
 
-        // Карточка статуса и действий.
-        var statusStack = new StackPanel();
         var subInfo = tools.GetOwnSubscription();
+        var addedInVpn = TryReadOwnSubscription(tools);
+        var addedIdentities = addedInVpn.Select(c => c.Identity).ToHashSet(StringComparer.Ordinal);
+        var notYetAdded = foundNodes.Where(n => !addedIdentities.Contains(n.Item.Identity)).ToList();
 
-        var topRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
+        // Карточка управления и статуса.
+        var statusStack = new StackPanel();
+        var topRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
+
         if (isRunning)
         {
             var stopBtn = ModUi.DangerButton("Остановить", StopCollection, ModIcon.FromGlyph("\uE71A"));
-            stopBtn.Margin = new Thickness(0, 0, 10, 0);
+            stopBtn.Margin = new Thickness(0, 0, 8, 6);
             topRow.Children.Add(stopBtn);
         }
         else
         {
             var runBtn = ModUi.PrimaryButton(
-                "Собрать и проверить",
-                () => _ = RunCollectionCoreAsync(string.IsNullOrWhiteSpace(_pastedTextDraft) ? null : _pastedTextDraft, CancellationToken.None),
-                ModIcon.FromGlyph("\uE72C"));
-            runBtn.Margin = new Thickness(0, 0, 10, 0);
+                "Найти живые серверы",
+                () => _ = RunCollectionCoreAsync(
+                    string.IsNullOrWhiteSpace(_pastedTextDraft) ? null : _pastedTextDraft,
+                    autoSaveToVpn: false,
+                    CancellationToken.None),
+                ModIcon.FromGlyph("\uE721"));
+            runBtn.Margin = new Thickness(0, 0, 8, 6);
             topRow.Children.Add(runBtn);
+
+            if (notYetAdded.Count > 0)
+            {
+                var addAllBtn = ModUi.GhostButton(
+                    $"Добавить все в VPN ({notYetAdded.Count})",
+                    () => _ = AddAllFoundAsync(notYetAdded),
+                    ModIcon.FromGlyph("\uE710"));
+                addAllBtn.IsEnabled = !isSaving;
+                addAllBtn.Margin = new Thickness(0, 0, 8, 6);
+                topRow.Children.Add(addAllBtn);
+            }
         }
 
         var openVpnBtn = ModUi.GhostButton(
             "Открыть «VPN»",
             () => context?.OpenSection("vpn"),
             ModIcon.FromGlyph("\uE705"));
-        openVpnBtn.Margin = new Thickness(0, 0, 10, 0);
+        openVpnBtn.Margin = new Thickness(0, 0, 8, 6);
         topRow.Children.Add(openVpnBtn);
 
         if (subInfo.Exists && !isRunning)
         {
             var clearBtn = ModUi.DangerButton(
-                "Удалить подписку",
+                "Убрать все из VPN",
                 () =>
                 {
                     tools.RemoveOwnSubscription();
-                    SaveSettings(_settings with
-                    {
-                        LastAliveItems = [],
-                        LastSavedCount = 0,
-                        LastSummary = "Локальная подписка коллектора удалена.",
-                    });
+                    SaveSettings(_settings with { LastSavedCount = 0 });
+                    lock (_stateSync)
+                        _actionNotice = "Все серверы коллектора убраны с вкладки «VPN».";
                     NotifyUi();
                 },
                 ModIcon.FromGlyph("\uE74D"));
+            clearBtn.IsEnabled = !isSaving;
+            clearBtn.Margin = new Thickness(0, 0, 8, 6);
             topRow.Children.Add(clearBtn);
         }
 
@@ -483,46 +679,111 @@ public sealed class CollectorModEntry : IMod
         else
         {
             var badgeLine = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
-            var subBadge = subInfo.Exists
+
+            var foundBadge = ModUi.Badge(
+                foundNodes.Count > 0 ? $"Найдено живых: {foundNodes.Count}" : "Поиск ещё не запускался в этом сеансе",
+                foundNodes.Count > 0 ? ModBadgeTone.Accent : ModBadgeTone.Neutral);
+            foundBadge.Margin = new Thickness(0, 0, 8, 4);
+            badgeLine.Children.Add(foundBadge);
+
+            var vpnBadge = subInfo.Exists
                 ? ModUi.Badge(
-                    $"Подписка «{subInfo.Name}»: {subInfo.ServerCount} серв. · {(subInfo.InPool ? "в пуле" : "выключена")}",
+                    $"На вкладке «VPN»: {subInfo.ServerCount} · {(subInfo.InPool ? "в пуле" : "выключена")}",
                     subInfo.InPool ? ModBadgeTone.Accent : ModBadgeTone.Neutral)
-                : ModUi.Badge("Подписка ещё не создана", ModBadgeTone.Neutral);
-            subBadge.Margin = new Thickness(0, 0, 8, 4);
-            badgeLine.Children.Add(subBadge);
+                : ModUi.Badge("На вкладке «VPN»: 0", ModBadgeTone.Neutral);
+            vpnBadge.Margin = new Thickness(0, 0, 8, 4);
+            badgeLine.Children.Add(vpnBadge);
 
             if (s.LastRunAt is { } when)
             {
-                var timeBadge = ModUi.Badge($"Последний сбор: {when.ToLocalTime():dd.MM HH:mm}", ModBadgeTone.Neutral);
+                var timeBadge = ModUi.Badge($"Поиск: {when.ToLocalTime():dd.MM HH:mm}", ModBadgeTone.Neutral);
                 timeBadge.Margin = new Thickness(0, 0, 8, 4);
                 badgeLine.Children.Add(timeBadge);
             }
 
             statusStack.Children.Add(badgeLine);
 
-            if (!string.IsNullOrWhiteSpace(s.LastSummary))
-                statusStack.Children.Add(ModUi.Caption(s.LastSummary));
+            var note = !string.IsNullOrWhiteSpace(actionNotice) ? actionNotice : s.LastSummary;
+            if (!string.IsNullOrWhiteSpace(note))
+                statusStack.Children.Add(ModUi.Caption(note));
         }
 
         var statusCard = ModUi.Card(statusStack);
         statusCard.Margin = new Thickness(0, 0, 0, 14);
         root.Children.Add(statusCard);
 
-        // Последние найденные живые серверы (без секретов).
-        if (s.LastAliveItems.Count > 0)
+        // Найденные живые серверы текущего сеанса — с кнопкой «+ В VPN» / «Убрать» у каждого!
+        if (foundNodes.Count > 0)
         {
-            var heading = ModUi.SectionHeading($"Живые серверы ({s.LastAliveItems.Count})");
+            var countries = foundNodes
+                .Select(n => string.IsNullOrWhiteSpace(n.Item.CountryCode) ? "??" : n.Item.CountryCode!.ToUpperInvariant())
+                .GroupBy(c => c, StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(g => g.Count())
+                .ThenBy(g => g.Key, StringComparer.Ordinal)
+                .ToList();
+
+            var filtered = string.IsNullOrWhiteSpace(countryFilter)
+                ? foundNodes
+                : foundNodes.Where(n => string.Equals(
+                    string.IsNullOrWhiteSpace(n.Item.CountryCode) ? "??" : n.Item.CountryCode,
+                    countryFilter,
+                    StringComparison.OrdinalIgnoreCase)).ToList();
+
+            var heading = ModUi.SectionHeading($"Найденные живые серверы ({filtered.Count} из {foundNodes.Count})");
             heading.Margin = new Thickness(0, 4, 0, 8);
             root.Children.Add(heading);
 
+            if (countries.Count > 1)
+            {
+                var filterBar = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
+                var allBtn = ModUi.Button(
+                    $"Все ({foundNodes.Count})",
+                    () =>
+                    {
+                        lock (_stateSync)
+                            _countryFilter = null;
+                        NotifyUi();
+                    },
+                    kind: string.IsNullOrWhiteSpace(countryFilter) ? ModButtonKind.Primary : ModButtonKind.Ghost);
+                allBtn.Padding = new Thickness(10, 4, 10, 4);
+                allBtn.Margin = new Thickness(0, 0, 6, 6);
+                filterBar.Children.Add(allBtn);
+
+                foreach (var g in countries.Take(12))
+                {
+                    var code = g.Key;
+                    var label = code == "??"
+                        ? $"🌐 ({g.Count()})"
+                        : $"{CollectorEngine.CountryFlag(code)} {code} ({g.Count()})";
+                    bool active = string.Equals(countryFilter, code, StringComparison.OrdinalIgnoreCase);
+                    var btn = ModUi.Button(
+                        label,
+                        () =>
+                        {
+                            lock (_stateSync)
+                                _countryFilter = code;
+                            NotifyUi();
+                        },
+                        kind: active ? ModButtonKind.Primary : ModButtonKind.Ghost);
+                    btn.Padding = new Thickness(10, 4, 10, 4);
+                    btn.Margin = new Thickness(0, 0, 6, 6);
+                    filterBar.Children.Add(btn);
+                }
+
+                root.Children.Add(filterBar);
+            }
+
             var listStack = new StackPanel();
             int shown = 0;
-            foreach (var item in s.LastAliveItems.Take(25))
+            foreach (var node in filtered)
             {
                 if (shown++ > 0)
                     listStack.Children.Add(ModUi.RowLine());
 
-                var right = new StackPanel { Orientation = Orientation.Horizontal };
+                var item = node.Item;
+                bool inVpn = addedIdentities.Contains(item.Identity);
+                var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
                 var latTone = item.LatencyMs <= 400 ? ModBadgeTone.Accent : item.LatencyMs <= 1200 ? ModBadgeTone.Neutral : ModBadgeTone.Warn;
                 var latBadge = ModUi.Badge($"{item.LatencyMs} мс", latTone);
                 right.Children.Add(latBadge);
@@ -534,22 +795,79 @@ public sealed class CollectorModEntry : IMod
                     right.Children.Add(spBadge);
                 }
 
+                if (inVpn)
+                {
+                    var inVpnBadge = ModUi.Badge("В VPN", ModBadgeTone.Accent);
+                    inVpnBadge.Margin = new Thickness(8, 0, 0, 0);
+                    right.Children.Add(inVpnBadge);
+
+                    var removeBtn = ModUi.GhostButton(
+                        "Убрать",
+                        () => _ = RemoveSingleByIdentityAsync(item.Identity));
+                    removeBtn.Padding = new Thickness(10, 5, 10, 5);
+                    removeBtn.Margin = new Thickness(6, 0, 0, 0);
+                    removeBtn.IsEnabled = !isSaving && !isRunning;
+                    right.Children.Add(removeBtn);
+                }
+                else
+                {
+                    var addBtn = ModUi.GhostButton(
+                        "+ В VPN",
+                        () => _ = AddSingleNodeAsync(node));
+                    addBtn.Padding = new Thickness(12, 5, 12, 5);
+                    addBtn.Margin = new Thickness(8, 0, 0, 0);
+                    addBtn.IsEnabled = !isSaving && !isRunning;
+                    right.Children.Add(addBtn);
+                }
+
                 listStack.Children.Add(ModUi.Row(
                     item.Tag,
                     right,
                     subtitle: $"{item.Protocol.ToUpperInvariant()} · {item.Security} · {item.Host}:{item.Port}"));
             }
 
-            if (s.LastAliveItems.Count > 25)
-            {
-                var more = ModUi.Caption($"Показано 25 из {s.LastAliveItems.Count}. Полный список — на вкладке «VPN».");
-                more.Margin = new Thickness(0, 10, 0, 0);
-                listStack.Children.Add(more);
-            }
-
             var aliveCard = ModUi.Card(listStack);
             aliveCard.Margin = new Thickness(0, 0, 0, 14);
             root.Children.Add(aliveCard);
+        }
+
+        // Серверы, уже добавленные на вкладку «VPN» (видны и после перезапуска NetZapret).
+        var foundIds = foundNodes.Select(n => n.Item.Identity).ToHashSet(StringComparer.Ordinal);
+        var extraInVpn = addedInVpn.Where(c => !foundIds.Contains(c.Identity)).ToList();
+        if (extraInVpn.Count > 0)
+        {
+            var addedHeading = ModUi.SectionHeading($"Уже добавлены на вкладку «VPN» ({extraInVpn.Count})");
+            addedHeading.Margin = new Thickness(0, 4, 0, 8);
+            root.Children.Add(addedHeading);
+
+            var addedStack = new StackPanel();
+            for (int i = 0; i < extraInVpn.Count; i++)
+            {
+                if (i > 0)
+                    addedStack.Children.Add(ModUi.RowLine());
+
+                var srv = extraInVpn[i];
+                var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                var badge = ModUi.Badge("В VPN", ModBadgeTone.Accent);
+                right.Children.Add(badge);
+
+                var removeBtn = ModUi.GhostButton(
+                    "Убрать",
+                    () => _ = RemoveSingleByIdentityAsync(srv.Identity));
+                removeBtn.Padding = new Thickness(10, 5, 10, 5);
+                removeBtn.Margin = new Thickness(6, 0, 0, 0);
+                removeBtn.IsEnabled = !isSaving && !isRunning;
+                right.Children.Add(removeBtn);
+
+                addedStack.Children.Add(ModUi.Row(
+                    srv.Tag,
+                    right,
+                    subtitle: $"{srv.Protocol.ToUpperInvariant()} · {srv.Security} · {srv.Host}:{srv.Port}"));
+            }
+
+            var addedCard = ModUi.Card(addedStack);
+            addedCard.Margin = new Thickness(0, 0, 0, 14);
+            root.Children.Add(addedCard);
         }
 
         // Карточка источников.
@@ -656,7 +974,7 @@ public sealed class CollectorModEntry : IMod
         // Вставка произвольного текста/поста Telegram для быстрого просеивания.
         var pasteBox = ModUi.TextBox(
             _pastedTextDraft,
-            "Вставьте сюда пост Telegram, Markdown или список ссылок — они проверятся при нажатии «Собрать и проверить»",
+            "Вставьте сюда пост Telegram, Markdown или список ссылок — они проверятся при нажатии «Найти живые серверы»",
             text => _pastedTextDraft = text);
         pasteBox.AcceptsReturn = true;
         pasteBox.TextWrapping = TextWrapping.Wrap;
@@ -676,13 +994,13 @@ public sealed class CollectorModEntry : IMod
         var optsStack = new StackPanel();
 
         optsStack.Children.Add(ModUi.Row(
-            "Сразу включать подписку в пул VPN",
+            "Сразу включать папку в пул VPN при добавлении",
             ModUi.Switch(s.EnableInVpnPool, on =>
             {
                 SaveSettings(_settings with { EnableInVpnPool = on });
             }),
             subtitle: null,
-            info: "Если выключено (по умолчанию), подписка появится на вкладке «VPN» выключенной — её можно включить вручную."));
+            info: "При нажатии «+ В VPN» или «Добавить все» папка «Бесплатные (Коллектор)» сразу включается в работу на вкладке «VPN»."));
         optsStack.Children.Add(ModUi.RowLine());
 
         optsStack.Children.Add(ModUi.Row(
@@ -717,7 +1035,7 @@ public sealed class CollectorModEntry : IMod
         int candIdx = Array.IndexOf(candidateChoices, s.MaxCandidatesPerRun);
         if (candIdx < 0) candIdx = 1;
         optsStack.Children.Add(ModUi.Row(
-            "Максимум кандидатов за один прогон",
+            "Максимум кандидатов за один поиск",
             ModUi.ComboBox(
                 candidateChoices.Select(v => v.ToString(CultureInfo.InvariantCulture)),
                 candIdx,
@@ -730,7 +1048,7 @@ public sealed class CollectorModEntry : IMod
         int keepIdx = Array.IndexOf(keepChoices, s.MaxAliveToKeep);
         if (keepIdx < 0) keepIdx = 1;
         optsStack.Children.Add(ModUi.Row(
-            "Сколько лучших серверов сохранить",
+            "Сколько лучших серверов показывать",
             ModUi.ComboBox(
                 keepChoices.Select(v => v.ToString(CultureInfo.InvariantCulture)),
                 keepIdx,
@@ -753,13 +1071,13 @@ public sealed class CollectorModEntry : IMod
         int refIdx = Array.IndexOf(refreshHours, s.AutoRefreshHours);
         if (refIdx < 0) refIdx = 0;
         optsStack.Children.Add(ModUi.Row(
-            "Фоновое автообновление",
+            "Фоновое обновление списка",
             ModUi.ComboBox(
                 refreshLabels,
                 refIdx,
                 idx => SaveSettings(_settings with { AutoRefreshHours = refreshHours[idx] })),
             subtitle: null,
-            info: "Запускается только если до этого сбор уже запускался вручную и окно активно."));
+            info: "Перепроверяет источники в фоне и обновляет список на странице мода; добавление на вкладку «VPN» остаётся за вами."));
 
         var optsExp = ModUi.Expander("Фильтры и лимиты проверки", optsStack, isExpanded: false);
         optsExp.Margin = new Thickness(0, 0, 0, 14);
@@ -795,6 +1113,21 @@ public sealed class CollectorModEntry : IMod
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static IModProxyTools? GetProxyToolsCore(IModContext context) => context.ProxyTools;
+
+    private static IReadOnlyList<ModProxyCandidate> TryReadOwnSubscription(IModProxyTools tools)
+    {
+        try
+        {
+            return ReadOwnSubscriptionCore(tools);
+        }
+        catch (MissingMethodException) { return []; }
+        catch (TypeLoadException) { return []; }
+        catch { return []; }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static IReadOnlyList<ModProxyCandidate> ReadOwnSubscriptionCore(IModProxyTools tools) =>
+        tools.ReadOwnSubscription();
 
     private static IWebProxy? TryGetTunnelProxy(IModContext context)
     {
