@@ -122,6 +122,21 @@ public sealed record ProbeOptions
 
     /// <summary>Теги серверов REALITY, для которых автоподбор уже запомнил необходимость ML-KEM.</summary>
     public IReadOnlySet<string>? KnownRealityMlkem { get; init; }
+
+    /// <summary>
+    /// После успешного пинга определять двухбуквенный код страны выхода через
+    /// <c>cloudflare.com/cdn-cgi/trace</c> по тому же временному прокси (без сохранения IP).
+    /// </summary>
+    public bool DetectCountry { get; init; }
+
+    /// <summary>
+    /// После успешного пинга делать лёгкий замер скорости скачивания (по умолчанию 512 КБ)
+    /// через тот же временный прокси.
+    /// </summary>
+    public bool MeasureSpeed { get; init; }
+
+    /// <summary>Сколько байт скачать для лёгкого замера скорости (ограничено 64 КБ .. 2 МБ).</summary>
+    public int SpeedTestBytes { get; init; } = 524_288;
 }
 
 public sealed record ProbeResult
@@ -151,6 +166,12 @@ public sealed record ProbeResult
     /// он ответил; <c>null</c> — не REALITY или проверка не прошла.
     /// </summary>
     public bool? RealityMlkemUsed { get; init; }
+
+    /// <summary>Двухбуквенный ISO-код страны выхода (если включено <see cref="ProbeOptions.DetectCountry"/>).</summary>
+    public string? CountryCode { get; init; }
+
+    /// <summary>Оценка скорости скачивания в Мбит/с (если включено <see cref="ProbeOptions.MeasureSpeed"/>).</summary>
+    public double? DownloadMbps { get; init; }
 }
 
 /// <summary>
@@ -419,6 +440,13 @@ public sealed class ProxyProbe
                     }
                     else
                     {
+                        string? country = options.DetectCountry
+                            ? await DetectCountryAsync(http, cancellationToken).ConfigureAwait(false)
+                            : null;
+                        double? speedMbps = options.MeasureSpeed
+                            ? await MeasureDownloadSpeedAsync(http, options.SpeedTestBytes, cancellationToken).ConfigureAwait(false)
+                            : null;
+
                         stopwatch.Stop();
 
                         succeeded = new ProbeResult
@@ -428,6 +456,8 @@ public sealed class ProxyProbe
                             Latency = latency,
                             Elapsed = stopwatch.Elapsed,
                             LogPath = options.KeepArtifacts ? logPath : null,
+                            CountryCode = country,
+                            DownloadMbps = speedMbps,
                         };
                     }
                 }
@@ -550,6 +580,99 @@ public sealed class ProxyProbe
         url.Contains("generate_204", StringComparison.OrdinalIgnoreCase)
             ? status == HttpStatusCode.NoContent
             : (int)status is >= 200 and < 300;
+
+    /// <summary>
+    /// Извлекает двухбуквенный ISO-код страны из ответа <c>cloudflare.com/cdn-cgi/trace</c>
+    /// (<c>loc=DE</c>); сырой IP не сохраняется и не возвращается.
+    /// </summary>
+    public static string? ParseCloudflareTraceCountry(string? traceBody)
+    {
+        if (string.IsNullOrWhiteSpace(traceBody))
+            return null;
+
+        foreach (var raw in traceBody.Split('\n'))
+        {
+            var line = raw.Trim();
+            if (!line.StartsWith("loc=", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var code = line[4..].Trim().ToUpperInvariant();
+            if (code.Length == 2
+                && char.IsAsciiLetterUpper(code[0])
+                && char.IsAsciiLetterUpper(code[1])
+                && code is not ("XX" or "T1"))
+            {
+                return code;
+            }
+        }
+
+        return null;
+    }
+
+    private static async Task<string?> DetectCountryAsync(HttpClient http, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(TimeSpan.FromSeconds(3));
+            using var response = await http.GetAsync(
+                "https://www.cloudflare.com/cdn-cgi/trace",
+                HttpCompletionOption.ResponseHeadersRead,
+                cts.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+                return null;
+
+            var body = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+            return ParseCloudflareTraceCountry(body);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    private static async Task<double?> MeasureDownloadSpeedAsync(
+        HttpClient http,
+        int requestedBytes,
+        CancellationToken cancellationToken)
+    {
+        int bytes = Math.Clamp(requestedBytes, 65_536, 2_097_152);
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(TimeSpan.FromSeconds(6));
+
+            var sw = Stopwatch.StartNew();
+            using var response = await http.GetAsync(
+                $"https://speed.cloudflare.com/__down?bytes={bytes}",
+                HttpCompletionOption.ResponseHeadersRead,
+                cts.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+                return null;
+
+            await using var stream = await response.Content.ReadAsStreamAsync(cts.Token).ConfigureAwait(false);
+            var buffer = new byte[16 * 1024];
+            long total = 0;
+            while (total < bytes * 2L)
+            {
+                int read = await stream.ReadAsync(buffer, cts.Token).ConfigureAwait(false);
+                if (read == 0)
+                    break;
+                total += read;
+            }
+
+            sw.Stop();
+            if (total < 16_384 || sw.Elapsed.TotalSeconds < 0.005)
+                return null;
+
+            double mbps = total * 8.0 / sw.Elapsed.TotalSeconds / 1_000_000.0;
+            return Math.Round(mbps, 2);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
 
     private static string Short(string service) =>
         Uri.TryCreate(service, UriKind.Absolute, out var url) ? url.Host : service;

@@ -647,6 +647,13 @@ public static class SubscriptionPool
     /// этого не видела и сложила «Германию», «Францию» и ещё полтора десятка
     /// в один сервер.
     /// </remarks>
+    /// <summary>
+    /// Устойчивый необратимый хэш подключения (SHA-256 от <see cref="Identity"/>)
+    /// для дедупликации без раскрытия учётных данных и паролей.
+    /// </summary>
+    public static string IdentityHash(ProxyServer server) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Identity(server))))[..32].ToLowerInvariant();
+
     internal static string Identity(ProxyServer server) => string.Join("|",
         server.Protocol, server.Host.Trim().ToLowerInvariant(), server.Port,
         server.Credential, server.Password, server.Method, server.SocksVersion,

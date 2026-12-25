@@ -53,6 +53,8 @@
     <ProjectReference Include="..\..\examples\mcp-mod\bridge\NetZapret.McpBridge.csproj" ReferenceOutputAssembly="false" />
     <!-- Официальный мод AdBlock (DNS) тестируется напрямую (парсер, исключения, компиляция .srs, sing-box check). -->
     <ProjectReference Include="..\..\examples\adblock-mod\NetZapret.AdBlockMod.csproj" />
+    <!-- Мод «Коллектор бесплатных VPN» тестируется напрямую (конвейер, фильтры, IModProxyTools, WPF UI). -->
+    <ProjectReference Include="..\..\examples\collector-mod\NetZapret.CollectorMod.csproj" />
   </ItemGroup>
 
   <!--

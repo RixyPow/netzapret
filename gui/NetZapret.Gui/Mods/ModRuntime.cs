@@ -1880,6 +1880,7 @@ internal sealed class ModRuntime
         private readonly ModRuntime _runtime;
         private readonly InstalledMod _installed;
         private readonly LoadedMod _loaded;
+        private readonly Lazy<ModProxyToolsHost> _proxyTools;
         private readonly object _themeSync = new();
         private Action? _themeChanged;
 
@@ -1901,6 +1902,11 @@ internal sealed class ModRuntime
                 m.Description,
                 installed.Directory,
                 installed.DataDirectory);
+            _proxyTools = new Lazy<ModProxyToolsHost>(() => new ModProxyToolsHost(
+                m.Id,
+                installed.DataDirectory,
+                runtime._log,
+                runtime.RaiseChanged));
         }
 
         private static ModIcon? ResolveManifestIcon(string? rawIcon, string modDir)
@@ -2410,6 +2416,8 @@ internal sealed class ModRuntime
         }
 
         public System.Net.IWebProxy? GetTunnelProxy() => UpdateRun.TunnelForDownload();
+
+        public IModProxyTools ProxyTools => _proxyTools.Value;
 
         public void RaiseThemeChanged()
         {

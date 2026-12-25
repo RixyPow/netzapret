@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Официальный мод-коллектор бесплатных конфигураций VPN для NetZapret.
+    Использует единый парсер ссылок, пробник sing-box и изолированные локальные
+    подписки хоста через IModProxyTools (NetZapret.ModApi).
+  -->
+  <PropertyGroup>
+    <Version>1.0.0</Version>
+    <AssemblyName>NetZapret.CollectorMod</AssemblyName>
+    <RootNamespace>NetZapret.CollectorMod</RootNamespace>
+    <UseWPF>true</UseWPF>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\NetZapret.ModApi\NetZapret.ModApi.csproj">
+      <Private>false</Private>
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </ProjectReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="mod.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="NetZapret.Gui.Tests" />
+  </ItemGroup>
+
+</Project>

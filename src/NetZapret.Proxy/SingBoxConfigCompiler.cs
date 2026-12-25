@@ -3550,6 +3550,38 @@ public sealed class SingBoxConfigCompiler
         return outbound;
     }
 
+    /// <summary>
+    /// Сериализует один исходящий <see cref="ProxyServer"/> в санитизированный JSON-объект sing-box
+    /// (для узлов из YAML/JSON-источников без исходной URI-ссылки).
+    /// </summary>
+    public static string? BuildSingleOutboundJson(ProxyServer server, string? tag = null, bool realityMlkem = false)
+    {
+        if (server.IsEndpoint || !server.IsUsableOutbound)
+            return null;
+
+        var outbound = BuildOutbound(server, tag ?? server.Tag, realityMlkem || server.RealityMlkemHint);
+        return outbound.ToJsonString();
+    }
+
+    /// <summary>
+    /// Собирает документ JSON sing-box вида <c>{ "outbounds": [ ... ] }</c> из списка серверов
+    /// с заданными тегами (читается <see cref="SubscriptionParser.ParseBody"/> обратно без потерь).
+    /// </summary>
+    public static string BuildOutboundsDocument(IReadOnlyList<(ProxyServer Server, string Tag)> items)
+    {
+        var outbounds = new JsonArray();
+        foreach (var (server, tag) in items)
+        {
+            if (server.IsEndpoint || !server.IsUsableOutbound)
+                continue;
+
+            outbounds.Add(BuildOutbound(server, tag, server.RealityMlkemHint));
+        }
+
+        var doc = new JsonObject { ["outbounds"] = outbounds };
+        return doc.ToJsonString(SerializerOptions);
+    }
+
     private static JsonObject BuildOutbound(ProxyServer server, string tag, bool realityMlkem = true)
     {
         // MASQUE поверх HTTP/2, а не QUIC, — так WARP ожил 23.09, на движке

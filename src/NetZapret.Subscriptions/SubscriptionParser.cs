@@ -3,6 +3,9 @@ using NetZapret.Core;
 
 namespace NetZapret.Subscriptions;
 
+/// <summary>Разобранный сервер вместе с исходной URI-ссылкой, если источник был списком ссылок.</summary>
+public sealed record ParsedServerEntry(ProxyServer Server, string? OriginalUri);
+
 /// <summary>
 /// Разбирает тело подписки и её заголовки.
 /// </summary>
@@ -18,37 +21,51 @@ public static class SubscriptionParser
     /// </summary>
     public static (IReadOnlyList<ProxyServer> Servers, IReadOnlyList<string> Errors) ParseBody(string body)
     {
-        var (servers, errors) = ParseRaw(body);
+        var (entries, errors) = ParseBodyWithRaw(body);
+        return ([.. entries.Select(e => e.Server)], errors);
+    }
+
+    /// <summary>
+    /// Разбирает тело подписки и сохраняет исходную URI-ссылку рядом с каждым
+    /// сервером (для конфигов Xray/sing-box/Mihomo <see cref="ParsedServerEntry.OriginalUri"/> равен <c>null</c>).
+    /// </summary>
+    public static (IReadOnlyList<ParsedServerEntry> Entries, IReadOnlyList<string> Errors) ParseBodyWithRaw(string body)
+    {
+        var (entries, errors) = ParseRawWithUri(body);
 
         // Описание, приклеенное к имени панелью, — отдельно (ServerDescription):
         // здесь, а не в каждом разборщике, — хвост бывает и у ссылок, и у
         // имён в документе Xray.
-        return ([.. servers.Select(s => ServerDescription.Split(s.Tag) is var (name, description) && description is not null
-            ? s with { Tag = name, Description = description }
-            : s)], errors);
+        return ([.. entries.Select(e =>
+            ServerDescription.Split(e.Server.Tag) is var (name, description) && description is not null
+                ? e with { Server = e.Server with { Tag = name, Description = description } }
+                : e)], errors);
     }
 
-    private static (IReadOnlyList<ProxyServer> Servers, IReadOnlyList<string> Errors) ParseRaw(string body)
+    private static (IReadOnlyList<ParsedServerEntry> Entries, IReadOnlyList<string> Errors) ParseRawWithUri(string body)
     {
-        var servers = new List<ProxyServer>();
+        var entries = new List<ParsedServerEntry>();
         var errors = new List<string>();
 
         if (string.IsNullOrWhiteSpace(body))
-            return (servers, errors);
+            return (entries, errors);
 
         var text = body.Trim().TrimStart('\uFEFF').Trim();
+
+        static (IReadOnlyList<ParsedServerEntry>, IReadOnlyList<string>) Wrap((IReadOnlyList<ProxyServer> Servers, IReadOnlyList<string> Errors) parsed) =>
+            ([.. parsed.Servers.Select(s => new ParsedServerEntry(s, null))], parsed.Errors);
 
         // Конфиг распознаётся до всего остального. Часть поставщиков отдаёт
         // готовый документ Xray, и серверы в нём лежат в outbounds: ссылок нет
         // вовсе. Ставить проверку ниже нельзя — документ без «://» внутри
         // уходит в разбор base64, не проходит его и объявляется испорченным.
         if (XrayConfigParser.LooksLikeConfig(text))
-            return XrayConfigParser.Parse(text);
+            return Wrap(XrayConfigParser.Parse(text));
 
         // Конфиг mihomo / Clash Meta (YAML с разделом proxies: — обсуждение №87):
         // проверять до «://», потому что в proxy-groups / rule-providers бывают URL.
         if (MihomoConfigParser.LooksLikeConfig(text))
-            return MihomoConfigParser.Parse(text);
+            return Wrap(MihomoConfigParser.Parse(text));
 
         // HTML-страница (сайт, редирект, личный кабинет) часто содержит «https://» внутри
         // атрибутов тегов (отчёт NZ-B990A9, 12.12: <meta ...><input id="redir" value="https://...">).
@@ -57,7 +74,7 @@ public static class SubscriptionParser
         if (LooksLikeHtml(text))
         {
             errors.Add(HtmlBodyError);
-            return (servers, errors);
+            return (entries, errors);
         }
 
         // Признак открытого вида — наличие схемы. Пробовать base64 первым нельзя:
@@ -68,7 +85,7 @@ public static class SubscriptionParser
             if (decoded is null)
             {
                 errors.Add("тело подписки не разбирается: ни ссылок, ни корректного base64");
-                return (servers, errors);
+                return (entries, errors);
             }
 
             text = decoded.Trim().TrimStart('\uFEFF').Trim();
@@ -76,15 +93,15 @@ public static class SubscriptionParser
             // И ещё раз после раскодирования: конфиг попадается и запакованным
             // в base64, как обычный список ссылок.
             if (XrayConfigParser.LooksLikeConfig(text))
-                return XrayConfigParser.Parse(text);
+                return Wrap(XrayConfigParser.Parse(text));
 
             if (MihomoConfigParser.LooksLikeConfig(text))
-                return MihomoConfigParser.Parse(text);
+                return Wrap(MihomoConfigParser.Parse(text));
 
             if (LooksLikeHtml(text))
             {
                 errors.Add(HtmlBodyError);
-                return (servers, errors);
+                return (entries, errors);
             }
         }
 
@@ -97,7 +114,7 @@ public static class SubscriptionParser
 
             if (ProxyUriParser.TryParse(line, out var server, out var error))
             {
-                servers.Add(server!);
+                entries.Add(new ParsedServerEntry(server!, line));
                 continue;
             }
 
@@ -109,7 +126,7 @@ public static class SubscriptionParser
                 foreach (var candidate in extracted)
                 {
                     if (ProxyUriParser.TryParse(candidate, out var parsed, out var candidateError))
-                        servers.Add(parsed!);
+                        entries.Add(new ParsedServerEntry(parsed!, candidate));
                     else
                         errors.Add($"{Preview(candidate)}: {candidateError}");
                 }
@@ -120,7 +137,7 @@ public static class SubscriptionParser
             errors.Add($"{Preview(line)}: {error}");
         }
 
-        return (servers, errors);
+        return (entries, errors);
     }
 
     /// <summary>Похож ли ответ панели на HTML-разметку вместо списка серверов.</summary>

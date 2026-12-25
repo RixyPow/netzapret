@@ -236,4 +236,11 @@ public interface IModContext
     /// либо <c>null</c> — для резервного скачивания списков при недоступности прямой сети.
     /// </summary>
     System.Net.IWebProxy? GetTunnelProxy() => null;
+
+    /// <summary>
+    /// Фасад разбора прокси-ссылок/подписок, проверки серверов через временный <c>sing-box</c>
+    /// и управления собственной локальной подпиской мода на вкладке «VPN».
+    /// Возвращает <c>null</c> на старых версиях хоста.
+    /// </summary>
+    IModProxyTools? ProxyTools => null;
 }

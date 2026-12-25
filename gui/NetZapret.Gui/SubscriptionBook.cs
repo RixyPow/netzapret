@@ -108,7 +108,7 @@ public sealed class SubscriptionBook
     /// ссылка живёт только в <c>netzapret.json</c>, и без переноса раздел VPN
     /// показал бы пустоту человеку с работающим туннелем.
     /// </remarks>
-    public static SubscriptionBook Load(string? path = null)
+    public static SubscriptionBook Load(string? path = null, bool mergeSettingsUrl = true)
     {
         var target = path ?? DefaultPath;
         SubscriptionBook book;
@@ -164,7 +164,7 @@ public sealed class SubscriptionBook
             }
         }
 
-        var active = AppSettings.Load(AppSettings.DefaultPath).SubscriptionUrl;
+        var active = mergeSettingsUrl ? AppSettings.Load(AppSettings.DefaultPath).SubscriptionUrl : null;
 
         if (!string.IsNullOrWhiteSpace(active) && !book.Entries.Any(e => Same(e.Url, active)))
         {
@@ -317,6 +317,6 @@ public sealed class SubscriptionBook
         }
     }
 
-    private static bool Same(string? left, string? right) =>
+    internal static bool Same(string? left, string? right) =>
         string.Equals(left?.Trim(), right?.Trim(), StringComparison.Ordinal);
 }
