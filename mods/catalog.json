@@ -28,6 +28,21 @@
       "sha256": "deaeb7275dc4d38545ad3c74763be04ef8bd5c7d53692bc424339bef97ccad64",
       "sourceUrl": "https://github.com/RixyPow/netzapret/tree/master/examples/adblock-mod",
       "icon": ""
+    },
+    {
+      "id": "collector",
+      "name": "Коллектор бесплатных VPN",
+      "author": "RixyPow",
+      "trust": "official",
+      "version": "1.0.4",
+      "apiVersion": 2,
+      "minAppVersion": "1.14.0",
+      "description": "Быстро находит и проверяет публичные бесплатные серверы VPN (TCP-предфильтр, пакетный sing-box, проверка передачи 256 КБ против заморозки ТСПУ 32 КБ, определение страны выхода) и позволяет в один клик добавлять выбранные серверы на вкладку «VPN».",
+      "downloadUrl": "https://raw.githubusercontent.com/RixyPow/netzapret/master/docs/mods/collector-1.0.4.nzmod",
+      "size": 54080,
+      "sha256": "814f2d84c528812a29ccf665508614de42d3b102bc4fb409ab135d890e71a4c7",
+      "sourceUrl": "https://github.com/RixyPow/netzapret/tree/master/examples/collector-mod",
+      "icon": "\uE774"
     }
   ]
 }

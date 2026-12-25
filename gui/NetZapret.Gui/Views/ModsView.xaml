@@ -193,6 +193,15 @@
                                                         <TextBlock Text="{Binding TrustLabel}" FontSize="11"
                                                                    Foreground="{Binding TrustBrush}" />
                                                     </Border>
+                                                    <Border Background="{DynamicResource Raised}"
+                                                            BorderBrush="{Binding MinVersionBorderBrush}" BorderThickness="1.5"
+                                                            CornerRadius="6" Padding="8,2" Margin="0,0,6,4"
+                                                            VerticalAlignment="Center"
+                                                            Visibility="{Binding MinVersionShown}"
+                                                            ToolTip="{Binding MinVersionToolTip}">
+                                                        <TextBlock Text="{Binding MinVersionLabel}" FontSize="11"
+                                                                   Foreground="{Binding MinVersionBrush}" />
+                                                    </Border>
                                                 </WrapPanel>
 
                                                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
@@ -318,6 +327,15 @@
                                                             Visibility="{Binding CapabilityShown}">
                                                         <TextBlock Text="{Binding CapabilityLabel}" FontSize="11"
                                                                    Foreground="{DynamicResource Muted}" />
+                                                    </Border>
+                                                    <Border Background="{DynamicResource Raised}"
+                                                            BorderBrush="{Binding MinVersionBorderBrush}" BorderThickness="1.5"
+                                                            CornerRadius="6" Padding="8,2" Margin="0,0,6,4"
+                                                            VerticalAlignment="Center"
+                                                            Visibility="{Binding MinVersionShown}"
+                                                            ToolTip="{Binding MinVersionToolTip}">
+                                                        <TextBlock Text="{Binding MinVersionLabel}" FontSize="11"
+                                                                   Foreground="{Binding MinVersionBrush}" />
                                                     </Border>
                                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="2,0,0,4">
                                                         <Ellipse Width="7" Height="7" Fill="{Binding StateBrush}"

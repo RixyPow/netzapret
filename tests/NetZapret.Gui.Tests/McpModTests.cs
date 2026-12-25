@@ -1233,7 +1233,8 @@ public sealed class McpModTests
         Assert.Equal("1.3.4", mcp.Version);
         Assert.Equal(mcp.Version, McpProtocolHandler.ModVersion);
         Assert.Equal(ModTrust.Official, mcp.Trust);
-        Assert.Equal(ModManifest.CurrentApiVersion, mcp.ApiVersion);
+        Assert.Equal(1, mcp.ApiVersion);
+        Assert.True(mcp.IsCompatible);
         Assert.Equal("\uE99A", mcp.Icon);
         Assert.Equal(new FileInfo(archivePath).Length, mcp.Size);
 

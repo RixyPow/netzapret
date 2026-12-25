@@ -336,6 +336,9 @@ public static class ModInstaller
         if (!ModManifest.IsValidId(mod.Id))
             return ModInstallResult.Fail("Некорректный идентификатор мода в каталоге.");
 
+        if (mod.CompatibilityProblem() is { } catalogCompatError)
+            return ModInstallResult.Fail($"Мод «{mod.Name}»: {catalogCompatError}");
+
         var expectedSha = ModsCatalog.NormalizeSha256(mod.Sha256);
 
         if (expectedSha is null)
@@ -624,11 +627,9 @@ public static class ModInstaller
                     $"В архиве лежит мод «{manifest.Id}», а каталог ожидал «{expectedId}».");
             }
 
-            if (manifest.ApiVersion != ModManifest.CurrentApiVersion)
+            if (ModManifest.CompatibilityProblem(manifest.ApiVersion, manifest.MinAppVersion) is { } compatError)
             {
-                return ModInstallResult.Fail(
-                    $"Мод «{manifest.Name}» требует API версии {manifest.ApiVersion}, "
-                    + $"а эта версия NetZapret поддерживает {ModManifest.CurrentApiVersion}.");
+                return ModInstallResult.Fail($"Мод «{manifest.Name}»: {compatError}");
             }
 
             var targetDir = Path.Combine(modsRoot, manifest.Id);

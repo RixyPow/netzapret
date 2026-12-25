@@ -30,6 +30,9 @@ public sealed record CatalogMod
 
     public required int ApiVersion { get; init; }
 
+    /// <summary>Необязательная минимальная требуемая версия NetZapret (например, <c>"1.14.0"</c>).</summary>
+    public string? MinAppVersion { get; init; }
+
     public string Description { get; init; } = string.Empty;
 
     public required string DownloadUrl { get; init; }
@@ -48,7 +51,14 @@ public sealed record CatalogMod
     /// <summary>Необязательный значок мода в каталоге (символ системного шрифта значков Windows).</summary>
     public string? Icon { get; init; }
 
-    public bool IsCompatibleApi => ApiVersion == ModManifest.CurrentApiVersion;
+    public bool IsCompatibleApi => ModManifest.IsApiSupported(ApiVersion);
+
+    public bool IsCompatibleAppVersion => ModManifest.IsAppVersionCompatible(MinAppVersion);
+
+    public bool IsCompatible => IsCompatibleApi && IsCompatibleAppVersion;
+
+    public string? CompatibilityProblem(string? currentAppVersion = null) =>
+        ModManifest.CompatibilityProblem(ApiVersion, MinAppVersion, currentAppVersion);
 }
 
 /// <summary>Результат загрузки официального каталога модов.</summary>
@@ -379,7 +389,8 @@ public static class ModsCatalog
             if (string.IsNullOrWhiteSpace(raw.Name)
                 || string.IsNullOrWhiteSpace(raw.Author)
                 || string.IsNullOrWhiteSpace(raw.Version)
-                || raw.ApiVersion <= 0)
+                || raw.ApiVersion <= 0
+                || !ModManifest.IsValidMinAppVersion(raw.MinAppVersion))
             {
                 continue;
             }
@@ -410,6 +421,7 @@ public static class ModsCatalog
                 Trust = trust,
                 Version = raw.Version.Trim(),
                 ApiVersion = raw.ApiVersion,
+                MinAppVersion = ModManifest.FormatMinAppVersion(raw.MinAppVersion),
                 Description = raw.Description?.Trim() ?? string.Empty,
                 DownloadUrl = downloadUrl,
                 MirrorUrls = mirrors,
@@ -501,6 +513,9 @@ public static class ModsCatalog
 
         [JsonPropertyName("apiVersion")]
         public int ApiVersion { get; init; }
+
+        [JsonPropertyName("minAppVersion")]
+        public string? MinAppVersion { get; init; }
 
         [JsonPropertyName("description")]
         public string? Description { get; init; }

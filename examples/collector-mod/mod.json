@@ -1,11 +1,13 @@
 {
   "id": "collector",
   "name": "Коллектор бесплатных VPN",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "author": "RixyPow",
   "description": "Быстро находит и проверяет публичные бесплатные серверы VPN (TCP-предфильтр, пакетный sing-box, реальная передача 256 КБ против заморозки ТСПУ 32 КБ, страна выхода) и позволяет в один клик добавлять выбранные серверы на вкладку «VPN».",
-  "apiVersion": 1,
+  "apiVersion": 2,
+  "minAppVersion": "1.14.0",
   "entry": "NetZapret.CollectorMod.dll",
   "runInSupervisor": false,
+  "homepage": "https://github.com/RixyPow/netzapret/tree/master/examples/collector-mod",
   "icon": "\uE774"
 }

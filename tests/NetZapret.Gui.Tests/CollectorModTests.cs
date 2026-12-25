@@ -1,11 +1,15 @@
 using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text;
 using System.Windows;
 using NetZapret.CollectorMod;
+using NetZapret.Core.Mods;
 using NetZapret.Gui;
 using NetZapret.Gui.Mods;
+using NetZapret.Gui.Views;
 using NetZapret.ModApi;
 using NetZapret.Proxy;
 using NetZapret.Subscriptions;
@@ -495,6 +499,72 @@ public sealed class CollectorModTests
         CleanupDir(temp);
 
         Assert.Null(staError);
+    }
+
+    [Fact]
+    public void Catalog_ContainsValidCollectorEntryMatchingArchiveOnDisk()
+    {
+        var root = FindRepoRoot();
+        var catalogPath = Path.Combine(root, "mods", "catalog.json");
+        var archivePath = Path.Combine(root, "docs", "mods", "collector-1.0.4.nzmod");
+
+        Assert.True(File.Exists(catalogPath));
+        Assert.True(File.Exists(archivePath));
+
+        var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
+        var collector = Assert.Single(mods, m => m.Id == "collector");
+
+        Assert.Equal("1.0.4", collector.Version);
+        Assert.Equal(ModTrust.Official, collector.Trust);
+        Assert.Equal(2, collector.ApiVersion);
+        Assert.Equal("1.14.0", collector.MinAppVersion);
+        Assert.True(collector.IsCompatibleApi);
+        Assert.True(collector.IsCompatibleAppVersion);
+        Assert.True(collector.IsCompatible);
+        Assert.Equal("\uE774", collector.Icon);
+        Assert.Equal(new FileInfo(archivePath).Length, collector.Size);
+
+        var actualSha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(archivePath))).ToLowerInvariant();
+        Assert.Equal(actualSha, collector.Sha256);
+
+        // В архиве строго mod.json и NetZapret.CollectorMod.dll, без NetZapret.ModApi.dll, .pdb и data\.
+        using var zip = ZipFile.OpenRead(archivePath);
+        Assert.Contains(zip.Entries, e => e.FullName == "mod.json");
+        Assert.Contains(zip.Entries, e => e.FullName == "NetZapret.CollectorMod.dll");
+        Assert.DoesNotContain(zip.Entries, e => e.FullName.Contains("NetZapret.ModApi.dll", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(zip.Entries, e => e.FullName.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(zip.Entries, e => e.FullName.StartsWith("data/", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void ModsView_FormatMinVersionBadge_DistinguishesMetAndTooOldVersions()
+    {
+        var empty = ModsView.FormatMinVersionBadge(null, "1.14.0");
+        Assert.Equal(string.Empty, empty.Label);
+
+        var ok = ModsView.FormatMinVersionBadge("1.14.0", "1.14.0");
+        Assert.Equal("От 1.14.0", ok.Label);
+        Assert.Equal("Muted", ok.BrushKey);
+        Assert.Equal("Border", ok.BorderKey);
+
+        var warn = ModsView.FormatMinVersionBadge("1.14.0", "1.13.1");
+        Assert.Equal("Нужен 1.14.0+", warn.Label);
+        Assert.Equal("Warn", warn.BrushKey);
+        Assert.Equal("Warn", warn.BorderKey);
+        Assert.Contains("1.13.1", warn.ToolTip);
+    }
+
+    private static string FindRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "NetZapret.sln")))
+                return dir.FullName;
+            dir = dir.Parent;
+        }
+
+        throw new DirectoryNotFoundException("Не найден корень репозитория NetZapret.");
     }
 
     private static ModProxyCandidate MakeCandidate(string id, string protocol, string security, string host) => new()

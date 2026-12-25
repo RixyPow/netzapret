@@ -4,13 +4,19 @@ namespace NetZapret.ModApi;
 /// Версия контракта модов, которую предоставляет NetZapret.
 /// </summary>
 /// <remarks>
-/// Меняется только при несовместимом изменении интерфейсов. Мод указывает
-/// ожидаемую версию в поле <c>apiVersion</c> своего <c>mod.json</c>: при
-/// расхождении программа спокойно отказывает в загрузке вместо падения на
-/// отсутствующем методе.
+/// <para>
+/// Мод указывает минимально требуемую версию контракта в поле <c>apiVersion</c> своего
+/// <c>mod.json</c>: хост принимает диапазон <see cref="MinSupported"/>..<see cref="Current"/>,
+/// сохраняя обратную совместимость с модами <c>apiVersion: 1</c>, а более старые сборки
+/// NetZapret (например, 1.13.1 с поддержкой только v1) автоматически блокируют установку
+/// модов <c>apiVersion: 2</c>, которым нужен новый фасад <see cref="IModProxyTools"/>.
+/// </para>
 /// </remarks>
 public static class ModApiVersion
 {
-    /// <summary>Текущая версия API модов.</summary>
-    public const int Current = 1;
+    /// <summary>Минимальная поддерживаемая версия API модов (обратная совместимость).</summary>
+    public const int MinSupported = 1;
+
+    /// <summary>Текущая версия API модов (с NetZapret 1.14.0 — добавлен IModProxyTools).</summary>
+    public const int Current = 2;
 }

@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using NetZapret.Core.Updates;
 
 namespace NetZapret.Core.Mods;
 
@@ -26,8 +27,15 @@ public sealed record ModManifest
     /// <summary>Имя файла описания в корне папки мода.</summary>
     public const string FileName = "mod.json";
 
-    /// <summary>Версия контракта API, которую поддерживает эта сборка NetZapret.</summary>
-    public const int CurrentApiVersion = 1;
+    /// <summary>Минимальная поддерживаемая версия контракта API (обратная совместимость).</summary>
+    public const int MinSupportedApiVersion = 1;
+
+    /// <summary>Максимальная версия контракта API, которую поддерживает эта сборка NetZapret.</summary>
+    public const int CurrentApiVersion = 2;
+
+    /// <summary>Проверяет, поддерживается ли указанная версия контракта API этой сборкой NetZapret.</summary>
+    public static bool IsApiSupported(int apiVersion) =>
+        apiVersion is >= MinSupportedApiVersion and <= CurrentApiVersion;
 
     private static readonly Regex ValidId = new(@"^[a-z0-9][a-z0-9-]{1,47}$", RegexOptions.Compiled);
 
@@ -47,7 +55,14 @@ public sealed record ModManifest
     public string? Description { get; init; }
 
     [JsonPropertyName("apiVersion")]
-    public int ApiVersion { get; init; } = CurrentApiVersion;
+    public int ApiVersion { get; init; } = MinSupportedApiVersion;
+
+    /// <summary>
+    /// Необязательная минимальная требуемая версия NetZapret (например, <c>"1.14.0"</c>).
+    /// Если текущая сборка NetZapret старше, мод помечается несовместимым и не устанавливается/не загружается.
+    /// </summary>
+    [JsonPropertyName("minAppVersion")]
+    public string? MinAppVersion { get; init; }
 
     /// <summary>
     /// Относительный путь к входной сборке мода (<c>.dll</c>) внутри его папки.
@@ -143,6 +158,68 @@ public sealed record ModManifest
             : null;
     }
 
+    /// <summary>Проверяет поле <c>minAppVersion</c>: пустое значение допустимо, иначе нужна корректная версия.</summary>
+    public static bool IsValidMinAppVersion(string? minAppVersion)
+    {
+        if (string.IsNullOrWhiteSpace(minAppVersion))
+            return true;
+
+        var trimmed = minAppVersion.Trim();
+        return trimmed.Length <= 32 && UpdateCheck.IsValidVersion(trimmed);
+    }
+
+    /// <summary>Приводит <c>minAppVersion</c> к аккуратному виду без ведущей буквы <c>v</c> (например, <c>"1.14.0"</c>).</summary>
+    public static string? FormatMinAppVersion(string? minAppVersion)
+    {
+        if (string.IsNullOrWhiteSpace(minAppVersion))
+            return null;
+
+        var cleaned = minAppVersion.Trim().TrimStart('v', 'V').Trim();
+        return cleaned.Length > 0 ? cleaned : null;
+    }
+
+    /// <summary>
+    /// Проверяет, удовлетворяет ли текущая версия NetZapret требованию <paramref name="minAppVersion"/>.
+    /// </summary>
+    public static bool IsAppVersionCompatible(string? minAppVersion, string? currentAppVersion = null)
+    {
+        if (string.IsNullOrWhiteSpace(minAppVersion))
+            return true;
+
+        var required = minAppVersion.Trim();
+        if (!UpdateCheck.IsValidVersion(required))
+            return false;
+
+        var running = string.IsNullOrWhiteSpace(currentAppVersion) ? UpdateCheck.Current : currentAppVersion.Trim();
+        return !UpdateCheck.IsNewer(required, running);
+    }
+
+    /// <summary>
+    /// Возвращает текст проблемы совместимости по <paramref name="apiVersion"/> и
+    /// <paramref name="minAppVersion"/> либо <c>null</c>, если мод совместим с текущей версией NetZapret.
+    /// </summary>
+    public static string? CompatibilityProblem(
+        int apiVersion,
+        string? minAppVersion,
+        string? currentAppVersion = null)
+    {
+        if (!IsAppVersionCompatible(minAppVersion, currentAppVersion))
+        {
+            var required = FormatMinAppVersion(minAppVersion) ?? minAppVersion!.Trim();
+            var running = string.IsNullOrWhiteSpace(currentAppVersion) ? UpdateCheck.Current : currentAppVersion.Trim();
+            return $"Требуется NetZapret {required} или новее (сейчас {running}).";
+        }
+
+        if (!IsApiSupported(apiVersion))
+        {
+            return MinSupportedApiVersion == CurrentApiVersion
+                ? $"Мод собран под API версии {apiVersion}, а NetZapret поддерживает версию {CurrentApiVersion}."
+                : $"Мод собран под API версии {apiVersion}, а NetZapret поддерживает версии {MinSupportedApiVersion}–{CurrentApiVersion}.";
+        }
+
+        return null;
+    }
+
     /// <summary>Проверяет поля манифеста и возвращает описание первой ошибки либо <c>null</c>.</summary>
     public string? Validate()
     {
@@ -163,6 +240,9 @@ public sealed record ModManifest
 
         if (ApiVersion <= 0)
             return "Некорректная версия API (apiVersion).";
+
+        if (!IsValidMinAppVersion(MinAppVersion))
+            return "Некорректная требуемая версия NetZapret (minAppVersion).";
 
         if (!string.IsNullOrWhiteSpace(Entry) && !IsSafeEntry(Entry))
             return "Некорректный путь к входной сборке (entry): нужен относительный путь к .dll внутри папки мода.";
@@ -191,6 +271,7 @@ public sealed record ModManifest
                 Version = (manifest.Version ?? string.Empty).Trim(),
                 Author = (manifest.Author ?? string.Empty).Trim(),
                 Description = manifest.Description?.Trim(),
+                MinAppVersion = FormatMinAppVersion(manifest.MinAppVersion),
                 Entry = (manifest.Entry ?? string.Empty).Trim(),
                 Homepage = SafeHttpsUrl(manifest.Homepage),
             };
@@ -256,7 +337,11 @@ public sealed record InstalledMod
     /// <summary><c>true</c>, если мод чисто контентный (без <c>.dll</c>).</summary>
     public bool IsContentOnly => Manifest is not null && !HasCode && Content.HasAny;
 
-    public bool IsCompatibleApi => Manifest is not null && Manifest.ApiVersion == ModManifest.CurrentApiVersion;
+    public bool IsCompatibleApi => Manifest is not null && ModManifest.IsApiSupported(Manifest.ApiVersion);
+
+    public bool IsCompatibleAppVersion => Manifest is not null && ModManifest.IsAppVersionCompatible(Manifest.MinAppVersion);
+
+    public bool IsCompatible => IsCompatibleApi && IsCompatibleAppVersion;
 
     public string DataDirectory => Path.Combine(Directory, "data");
 }
@@ -770,9 +855,7 @@ public static partial class ModDiscovery
         {
             string? contentProblem = !content.HasAny
                 ? "В моде не указана сборка entry и нет контента (themes, presets, lists, blobs, lua или rules.yaml)."
-                : manifest.ApiVersion != ModManifest.CurrentApiVersion
-                    ? $"Мод собран под API версии {manifest.ApiVersion}, а NetZapret поддерживает версию {ModManifest.CurrentApiVersion}."
-                    : null;
+                : ModManifest.CompatibilityProblem(manifest.ApiVersion, manifest.MinAppVersion);
 
             return new InstalledMod
             {
@@ -799,9 +882,7 @@ public static partial class ModDiscovery
             };
         }
 
-        string? problem = manifest.ApiVersion != ModManifest.CurrentApiVersion
-            ? $"Мод собран под API версии {manifest.ApiVersion}, а NetZapret поддерживает версию {ModManifest.CurrentApiVersion}."
-            : null;
+        string? problem = ModManifest.CompatibilityProblem(manifest.ApiVersion, manifest.MinAppVersion);
 
         return new InstalledMod
         {

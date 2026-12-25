@@ -426,7 +426,8 @@ public sealed class AdBlockModTests
 
         Assert.Equal("1.1.2", adblock.Version);
         Assert.Equal(ModTrust.Official, adblock.Trust);
-        Assert.Equal(ModManifest.CurrentApiVersion, adblock.ApiVersion);
+        Assert.Equal(1, adblock.ApiVersion);
+        Assert.True(adblock.IsCompatible);
         Assert.Equal("\uEA18", adblock.Icon);
         Assert.Equal(new FileInfo(archivePath).Length, adblock.Size);
 

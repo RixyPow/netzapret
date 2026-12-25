@@ -35,6 +35,16 @@ public sealed record CatalogModRow : System.ComponentModel.INotifyPropertyChange
 
     public Brush TrustBorderBrush { get; init; } = Brushes.Gray;
 
+    public string MinVersionLabel { get; init; } = string.Empty;
+
+    public string MinVersionToolTip { get; init; } = string.Empty;
+
+    public Brush MinVersionBrush { get; init; } = Brushes.Gray;
+
+    public Brush MinVersionBorderBrush { get; init; } = Brushes.Gray;
+
+    public Visibility MinVersionShown => string.IsNullOrWhiteSpace(MinVersionLabel) ? Visibility.Collapsed : Visibility.Visible;
+
     public string? SourceUrl { get; init; }
 
     public Visibility SourceShown => string.IsNullOrWhiteSpace(SourceUrl) ? Visibility.Collapsed : Visibility.Visible;
@@ -115,6 +125,16 @@ public sealed record InstalledModRow : System.ComponentModel.INotifyPropertyChan
     public string CapabilityLabel { get; init; } = string.Empty;
 
     public Visibility CapabilityShown => string.IsNullOrWhiteSpace(CapabilityLabel) ? Visibility.Collapsed : Visibility.Visible;
+
+    public string MinVersionLabel { get; init; } = string.Empty;
+
+    public string MinVersionToolTip { get; init; } = string.Empty;
+
+    public Brush MinVersionBrush { get; init; } = Brushes.Gray;
+
+    public Brush MinVersionBorderBrush { get; init; } = Brushes.Gray;
+
+    public Visibility MinVersionShown => string.IsNullOrWhiteSpace(MinVersionLabel) ? Visibility.Collapsed : Visibility.Visible;
 
     public required string StateLabel { get; init; }
 
@@ -502,6 +522,8 @@ public partial class ModsView : UserControl
         bool hasNewer = installed?.Installed.Manifest is { } local
             && UpdateCheck.IsNewer(mod.Version, local.Version);
         bool isCurrent = installed is not null && !hasNewer && !installed.PendingDelete;
+        var compatProblem = mod.CompatibilityProblem();
+        bool compatible = compatProblem is null;
 
         string actionLabel;
         bool actionEnabled;
@@ -511,9 +533,11 @@ public partial class ModsView : UserControl
             actionLabel = progressText!;
             actionEnabled = false;
         }
-        else if (!mod.IsCompatibleApi)
+        else if (!compatible)
         {
-            actionLabel = "Несовместим";
+            actionLabel = !mod.IsCompatibleAppVersion && !string.IsNullOrWhiteSpace(mod.MinAppVersion)
+                ? $"Нужен {mod.MinAppVersion}"
+                : "Несовместим";
             actionEnabled = false;
         }
         else if (hasNewer)
@@ -531,6 +555,8 @@ public partial class ModsView : UserControl
             actionLabel = "Установить";
             actionEnabled = true;
         }
+
+        var (minVerLabel, minVerTip, minVerBrushKey, minVerBorderKey) = FormatMinVersionBadge(mod.MinAppVersion);
 
         var meta = $"Автор: {mod.Author}";
 
@@ -553,10 +579,12 @@ public partial class ModsView : UserControl
             TrustLabel = TrustLabelOf(mod.Trust),
             TrustBrush = BrushOf(mod.Trust == ModTrust.Unverified ? "Warn" : "Muted"),
             TrustBorderBrush = BrushOf(mod.Trust == ModTrust.Unverified ? "Warn" : "Border"),
+            MinVersionLabel = minVerLabel,
+            MinVersionToolTip = minVerTip,
+            MinVersionBrush = BrushOf(minVerBrushKey),
+            MinVersionBorderBrush = BrushOf(minVerBorderKey),
             SourceUrl = mod.SourceUrl,
-            ApiWarning = mod.IsCompatibleApi
-                ? string.Empty
-                : $"Требуется API версии {mod.ApiVersion}, а эта сборка NetZapret поддерживает {ModManifest.CurrentApiVersion}.",
+            ApiWarning = compatProblem ?? string.Empty,
             ActionLabel = actionLabel,
             ActionEnabled = actionEnabled,
             IsAlreadyCurrent = isCurrent && !busy,
@@ -566,6 +594,21 @@ public partial class ModsView : UserControl
             IconBrush = BrushOf("Text"),
             IconBorderBrush = BrushOf("Border"),
         };
+    }
+
+    internal static (string Label, string ToolTip, string BrushKey, string BorderKey) FormatMinVersionBadge(
+        string? minAppVersion,
+        string? currentAppVersion = null)
+    {
+        var formatted = ModManifest.FormatMinAppVersion(minAppVersion);
+        if (string.IsNullOrWhiteSpace(formatted))
+            return (string.Empty, string.Empty, "Muted", "Border");
+
+        var running = string.IsNullOrWhiteSpace(currentAppVersion) ? UpdateCheck.Current : currentAppVersion.Trim();
+        bool ok = ModManifest.IsAppVersionCompatible(formatted, running);
+        return ok
+            ? ($"От {formatted}", $"Требуемая версия NetZapret: {formatted} или новее", "Muted", "Border")
+            : ($"Нужен {formatted}+", $"Требуется NetZapret {formatted} или новее (сейчас {running})", "Warn", "Warn");
     }
 
     private InstalledModRow BuildInstalledRow(ModEntryState entry, CatalogMod? catalog)
@@ -637,7 +680,7 @@ public partial class ModsView : UserControl
 
         string updateLabel = string.Empty;
 
-        if (catalog is { IsCompatibleApi: true }
+        if (catalog is { IsCompatible: true }
             && m is not null
             && !entry.PendingDelete
             && !entry.PendingInstall
@@ -647,6 +690,9 @@ public partial class ModsView : UserControl
                 ? progress
                 : $"Обновить до {catalog.Version}";
         }
+
+        var (minVerLabel, minVerTip, minVerBrushKey, minVerBorderKey) =
+            FormatMinVersionBadge(m?.MinAppVersion ?? catalog?.MinAppVersion);
 
         var contentParts = new List<string>();
         var contentDesc = entry.Installed.Content.Describe();
@@ -689,6 +735,10 @@ public partial class ModsView : UserControl
             TrustBrush = BrushOf(trustBrushKey),
             TrustBorderBrush = BrushOf(trustBorderKey),
             CapabilityLabel = capability,
+            MinVersionLabel = minVerLabel,
+            MinVersionToolTip = minVerTip,
+            MinVersionBrush = BrushOf(minVerBrushKey),
+            MinVersionBorderBrush = BrushOf(minVerBorderKey),
             StateLabel = stateLabel,
             StateBrush = BrushOf(stateColor),
             ContentLine = string.Join(" · ", contentParts),

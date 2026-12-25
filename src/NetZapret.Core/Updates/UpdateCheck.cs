@@ -761,6 +761,10 @@ public static class UpdateCheck
     public static bool IsOlder(string candidate, string current) =>
         Parse(candidate) is { } older && Parse(current) is { } running && Compare(older, running) < 0;
 
+    /// <summary>Проверяет, является ли строка корректным номером версии (например, <c>1.14.0</c> или <c>1.14</c>).</summary>
+    public static bool IsValidVersion(string? value) =>
+        !string.IsNullOrWhiteSpace(value) && Parse(value) is not null;
+
     /// <summary>
     /// Порядок версий от старой к новой — для лент выпусков; неразобранные — первыми.
     /// </summary>

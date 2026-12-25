@@ -593,7 +593,7 @@ public sealed class CollectorModEntry : IMod
         if (tools is null)
         {
             var compatCard = ModUi.Card(
-                ModUi.Caption("Эта версия NetZapret ещё не предоставляет фасад ProxyTools. Обновите NetZapret для работы коллектора."),
+                ModUi.Caption("Для работы коллектора нужен NetZapret 1.14.0 или новее (с фасадом ProxyTools). Обновите программу."),
                 borderBrushKey: "Danger");
             root.Children.Add(compatCard);
             return;

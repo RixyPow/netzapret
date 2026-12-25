@@ -899,7 +899,7 @@ internal sealed partial class ModAutomationHost
                 m.Version,
                 installedVer,
                 hasUpdate,
-                m.IsCompatibleApi,
+                m.IsCompatible,
                 m.Size,
                 m.Description,
                 m.SourceUrl);
@@ -931,8 +931,8 @@ internal sealed partial class ModAutomationHost
         if (mod is null)
             return new ModActionResult(false, $"Мод «{id}» не найден в официальном каталоге модов.");
 
-        if (!mod.IsCompatibleApi)
-            return new ModActionResult(false, $"Мод «{mod.Name}» требует API версии {mod.ApiVersion} (текущая {ModManifest.CurrentApiVersion}).");
+        if (mod.CompatibilityProblem() is { } compatError)
+            return new ModActionResult(false, $"Мод «{mod.Name}»: {compatError}");
 
         if (mod.Trust == ModTrust.Unverified)
             return new ModActionResult(false, $"Мод «{mod.Name}» не имеет статуса Official/Approved в каталоге.");

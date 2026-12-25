@@ -1840,6 +1840,101 @@ public sealed class ModsTests : IDisposable
         writer.Write(content);
     }
 
+    [Fact]
+    public void MinAppVersion_And_ApiRange_EnforceCompatibilityAcrossManifestCatalogAndInstaller()
+    {
+        // Диапазон API 1..2: старые моды v1 и новые v2 совместимы, будущие v3 — нет.
+        Assert.True(ModManifest.IsApiSupported(1));
+        Assert.True(ModManifest.IsApiSupported(2));
+        Assert.False(ModManifest.IsApiSupported(0));
+        Assert.False(ModManifest.IsApiSupported(3));
+
+        // Сравнение минимальной требуемой версии NetZapret (SemVer).
+        Assert.True(ModManifest.IsAppVersionCompatible(null, "1.13.1"));
+        Assert.True(ModManifest.IsAppVersionCompatible("1.14.0", "1.14.0"));
+        Assert.True(ModManifest.IsAppVersionCompatible("1.14", "1.14.0"));
+        Assert.True(ModManifest.IsAppVersionCompatible("v1.14.0", "1.15.2"));
+        Assert.False(ModManifest.IsAppVersionCompatible("1.14.0", "1.13.1"));
+        Assert.False(ModManifest.IsAppVersionCompatible("1.14.0", "1.14.0-pre.1"));
+
+        var problemOld = ModManifest.CompatibilityProblem(2, "1.14.0", "1.13.1");
+        Assert.NotNull(problemOld);
+        Assert.Contains("1.14.0", problemOld);
+        Assert.Contains("1.13.1", problemOld);
+        Assert.Null(ModManifest.CompatibilityProblem(2, "1.14.0", "1.14.0"));
+
+        // Битая строка minAppVersion отклоняется и в mod.json, и в catalog.json (fail-closed).
+        ModManifest.Parse("""{"id":"bad-min","name":"Bad","version":"1.0.0","author":"Dev","apiVersion":2,"minAppVersion":"not-a-ver"}""", out var parseErr);
+        Assert.NotNull(parseErr);
+
+        var catalogJson = """
+        {
+          "format": 1,
+          "mods": [
+            {
+              "id": "good-v2",
+              "name": "Good",
+              "author": "Dev",
+              "trust": "official",
+              "version": "1.0.0",
+              "apiVersion": 2,
+              "minAppVersion": "v1.14.0",
+              "downloadUrl": "https://example.com/good.nzmod",
+              "size": 123,
+              "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            },
+            {
+              "id": "bad-ver",
+              "name": "BadVer",
+              "author": "Dev",
+              "trust": "official",
+              "version": "1.0.0",
+              "apiVersion": 2,
+              "minAppVersion": "oops",
+              "downloadUrl": "https://example.com/bad.nzmod",
+              "size": 123,
+              "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            }
+          ]
+        }
+        """;
+        var parsedCatalog = ModsCatalog.Parse(catalogJson);
+        var only = Assert.Single(parsedCatalog);
+        Assert.Equal("good-v2", only.Id);
+        Assert.Equal("1.14.0", only.MinAppVersion);
+        Assert.True(only.IsCompatibleApi);
+
+        // Установка архива с minAppVersion = 99.0.0 отклоняется до распаковки в mods\ и в ModDiscovery.
+        var modsDir = Path.Combine(_root, "mods-minver");
+        var statePath = Path.Combine(_root, "mods-minver.json");
+        var staging = Path.Combine(_root, "staging-minver");
+        var futureZip = Path.Combine(_root, "future-minver.nzmod");
+        using (var z = ZipFile.Open(futureZip, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(z, "mod.json", """
+            { "id": "need-99", "name": "Need99", "version": "1.0.0", "author": "Dev", "apiVersion": 2, "minAppVersion": "99.0.0", "entry": "Need99.dll" }
+            """);
+            WriteZipEntry(z, "Need99.dll", "bytes");
+        }
+
+        var installRes = ModInstaller.InstallFromArchive(futureZip, ModTrust.Unverified, false, false, null, modsDir, statePath, staging);
+        Assert.False(installRes.Ok);
+        Assert.Contains("99.0.0", installRes.Message);
+
+        // И при ручной распаковке в mods\ ModDiscovery тоже помечает мод несовместимым.
+        var manualDir = Path.Combine(modsDir, "need-99");
+        Directory.CreateDirectory(manualDir);
+        File.WriteAllText(Path.Combine(manualDir, "mod.json"), """
+        { "id": "need-99", "name": "Need99", "version": "1.0.0", "author": "Dev", "apiVersion": 2, "minAppVersion": "99.0.0", "entry": "Need99.dll" }
+        """);
+        File.WriteAllText(Path.Combine(manualDir, "Need99.dll"), "bytes");
+        var discovered = Assert.Single(ModDiscovery.Scan(modsDir));
+        Assert.False(discovered.IsCompatibleAppVersion);
+        Assert.False(discovered.IsCompatible);
+        Assert.NotNull(discovered.Problem);
+        Assert.Contains("99.0.0", discovered.Problem);
+    }
+
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
