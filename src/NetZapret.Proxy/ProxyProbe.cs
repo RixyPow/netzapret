@@ -1,6 +1,10 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text;
+using System.Text.RegularExpressions;
 using NetZapret.Subscriptions;
 using NetZapret.Core;
 
@@ -137,6 +141,26 @@ public sealed record ProbeOptions
 
     /// <summary>Сколько байт скачать для лёгкого замера скорости (ограничено 64 КБ .. 2 МБ).</summary>
     public int SpeedTestBytes { get; init; } = 524_288;
+
+    /// <summary>
+    /// Обязательная проверка передачи реального объёма данных (в байтах, <c>0</c> — выключена).
+    /// Когда задано (например, 131 072 или 262 144 Б), сервер с обрывом/заморозкой ТСПУ на 16–32 КБ
+    /// признаётся нерабочим (<see cref="ProbeResult.Success"/> = <c>false</c>), а для выживших сразу
+    /// заполняется <see cref="ProbeResult.DownloadMbps"/> без повторного запуска <c>sing-box</c>.
+    /// </summary>
+    public int VerifyPayloadBytes { get; init; }
+
+    /// <summary>
+    /// В пакетном режиме (<see cref="ProxyProbe.RunManyBatchAsync"/>) заранее отсеивать мёртвые
+    /// TCP-порты быстрым параллельным <c>TcpClient.ConnectAsync</c> (UDP-протоколы не трогает).
+    /// </summary>
+    public bool TcpPrecheck { get; init; }
+
+    /// <summary>Таймаут быстрого TCP-предфильтра в миллисекундах (400..4000).</summary>
+    public int TcpPrecheckTimeoutMs { get; init; } = 1200;
+
+    /// <summary>Сколько серверов объединять в один временный процесс <c>sing-box</c> в пакетном режиме (10..120).</summary>
+    public int BatchSize { get; init; } = 80;
 }
 
 public sealed record ProbeResult
@@ -185,6 +209,10 @@ public sealed record ProbeResult
 public sealed class ProxyProbe
 {
     private static readonly char[] InvalidFileNameChars = Path.GetInvalidFileNameChars();
+    private static readonly Regex BatchOutboundIndexPattern = new(
+        @"\boutbounds\[(\d+)\]",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(250));
     private readonly string _singBoxPath;
     private readonly SingBoxConfigCompiler _compiler = new();
 
@@ -286,6 +314,549 @@ public sealed class ProxyProbe
         await Task.WhenAll(tasks).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
         return results;
+    }
+
+    /// <summary>
+    /// Быстрая пакетная проверка большого списка серверов (десятки и сотни кандидатов):
+    /// при <see cref="ProbeOptions.TcpPrecheck"/> сперва отсеивает мёртвые TCP-порты за секунды,
+    /// затем валидирует пачку через <c>sing-box check</c> и проверяет до <see cref="ProbeOptions.BatchSize"/>
+    /// серверов внутри <b>одного</b> временного процесса <c>sing-box</c> (разводка по <c>auth_user</c>
+    /// на одном SOCKS5-порту). Для серверов REALITY, не ответивших без ML-KEM, при включённом
+    /// <see cref="ProbeOptions.RealityMlkemAuto"/> делается второй пакетный проход с ML-KEM.
+    /// </summary>
+    /// <remarks>
+    /// Гарантирует ровно один вызов <paramref name="onResult"/> на каждый переданный сервер
+    /// (если проверка не отменена извне). Конечные точки (<c>WireGuard</c>) проверяются штатной
+    /// одиночной пробой <see cref="RunManyAsync"/>.
+    /// </remarks>
+    public async Task<IReadOnlyList<ProbeResult>> RunManyBatchAsync(
+        IReadOnlyList<ProxyServer> servers,
+        ProbeOptions options,
+        Action<ProbeResult>? onResult,
+        CancellationToken cancellationToken)
+    {
+        if (servers.Count == 0)
+            return [];
+
+        Directory.CreateDirectory(options.WorkDirectory);
+        if (!options.KeepArtifacts)
+            await Task.Run(() => CleanWorkDirectory(options.WorkDirectory), CancellationToken.None).ConfigureAwait(false);
+
+        var results = new List<ProbeResult>(servers.Count);
+        var sync = new object();
+
+        void Emit(ProbeResult result)
+        {
+            lock (sync)
+                results.Add(result);
+            try { onResult?.Invoke(result); } catch { }
+        }
+
+        var endpoints = servers.Where(s => s.IsEndpoint).ToList();
+        var outbounds = servers.Where(s => !s.IsEndpoint).ToList();
+
+        if (endpoints.Count > 0)
+        {
+            await RunManyAsync(endpoints, options, Emit, cancellationToken, cleanWorkDirectory: false)
+                .ConfigureAwait(false);
+        }
+
+        if (outbounds.Count == 0)
+            return results;
+
+        // Фаза 1: параллельное предварительное разрешение DNS (через DoH мимо TUN) + опциональный TCP-предфильтр.
+        var prechecked = new List<(ProxyServer Server, string? ResolvedAddress, long TcpRttMs)>(outbounds.Count);
+        int preTimeoutMs = Math.Clamp(options.TcpPrecheckTimeoutMs, 400, 4000);
+        var preTimeout = TimeSpan.FromMilliseconds(preTimeoutMs);
+
+        using (var preGate = new SemaphoreSlim(64))
+        {
+            var preTasks = outbounds.Select(async server =>
+            {
+                await preGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    var sw = Stopwatch.StartNew();
+                    string? resolved = IPAddress.TryParse(server.Host, out _)
+                        ? server.Host
+                        : await EphemeralSingBoxProxy.ResolveServerAddressAsync(server.Host, preTimeout, cancellationToken)
+                            .ConfigureAwait(false);
+
+                    if (options.TcpPrecheck && IsTcpBasedServer(server))
+                    {
+                        var connectHost = resolved ?? server.Host;
+                        var tcpSw = Stopwatch.StartNew();
+                        bool open = await TcpConnectCheckAsync(connectHost, server.Port, preTimeout, cancellationToken)
+                            .ConfigureAwait(false);
+                        tcpSw.Stop();
+
+                        if (!open)
+                        {
+                            sw.Stop();
+                            Emit(Failure(server, sw.Elapsed, null, "TCP-порт не отвечает", Array.Empty<string>()));
+                            return;
+                        }
+
+                        lock (prechecked)
+                            prechecked.Add((server, resolved, tcpSw.ElapsedMilliseconds));
+                    }
+                    else
+                    {
+                        lock (prechecked)
+                            prechecked.Add((server, resolved, 0));
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    Emit(Failure(server, TimeSpan.Zero, null, ProxyLogScrubber.Scrub(ex.GetBaseException().Message), Array.Empty<string>()));
+                }
+                finally
+                {
+                    preGate.Release();
+                }
+            });
+
+            await Task.WhenAll(preTasks).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        if (prechecked.Count == 0)
+            return results;
+
+        // В режиме TCP-предфильтра сначала проверяем узлы с самым быстрым TCP-откликом (UDP-протоколы идут первыми с rtt=0).
+        if (options.TcpPrecheck)
+            prechecked.Sort((a, b) => a.TcpRttMs.CompareTo(b.TcpRttMs));
+
+        int batchSize = Math.Clamp(options.BatchSize, 10, 120);
+        var mlkemRetryQueue = new List<(ProxyServer Server, string? ResolvedAddress)>();
+
+        // Фаза 2: пакетный проход (1 процесс sing-box на пачку до batchSize серверов).
+        for (int offset = 0; offset < prechecked.Count; offset += batchSize)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var slice = prechecked.GetRange(offset, Math.Min(batchSize, prechecked.Count - offset));
+            var entries = new List<SingBoxConfigCompiler.BatchProbeEntry>(slice.Count);
+
+            for (int i = 0; i < slice.Count; i++)
+            {
+                var (server, resolved, _) = slice[i];
+                bool isReality = server.Security.Equals("reality", StringComparison.OrdinalIgnoreCase);
+                bool initialMlkem = isReality
+                    && (options.RealityMlkem
+                        || server.RealityMlkemHint
+                        || (options.RealityMlkemAuto && options.KnownRealityMlkem?.Contains(server.Tag) == true));
+
+                entries.Add(new SingBoxConfigCompiler.BatchProbeEntry(
+                    server,
+                    OutboundTag: $"bp-{i}",
+                    AuthUser: $"u{i}",
+                    ResolvedAddress: resolved,
+                    RealityMlkem: initialMlkem));
+            }
+
+            await ProbeBatchSliceAsync(
+                entries,
+                options,
+                allowMlkemDefer: options.RealityMlkemAuto && !options.RealityMlkem,
+                mlkemRetryQueue,
+                Emit,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        // Фаза 3: пакетный повтор с ML-KEM для серверов REALITY, не ответивших на короткое приветствие.
+        if (mlkemRetryQueue.Count > 0 && !cancellationToken.IsCancellationRequested)
+        {
+            for (int offset = 0; offset < mlkemRetryQueue.Count; offset += batchSize)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var slice = mlkemRetryQueue.GetRange(offset, Math.Min(batchSize, mlkemRetryQueue.Count - offset));
+                var entries = new List<SingBoxConfigCompiler.BatchProbeEntry>(slice.Count);
+
+                for (int i = 0; i < slice.Count; i++)
+                {
+                    var (server, resolved) = slice[i];
+                    entries.Add(new SingBoxConfigCompiler.BatchProbeEntry(
+                        server,
+                        OutboundTag: $"pq-{i}",
+                        AuthUser: $"q{i}",
+                        ResolvedAddress: resolved,
+                        RealityMlkem: true));
+                }
+
+                await ProbeBatchSliceAsync(
+                    entries,
+                    options,
+                    allowMlkemDefer: false,
+                    mlkemRetryQueue: null,
+                    Emit,
+                    cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return results;
+    }
+
+    private async Task ProbeBatchSliceAsync(
+        List<SingBoxConfigCompiler.BatchProbeEntry> rawEntries,
+        ProbeOptions options,
+        bool allowMlkemDefer,
+        List<(ProxyServer Server, string? ResolvedAddress)>? mlkemRetryQueue,
+        Action<ProbeResult> emit,
+        CancellationToken cancellationToken)
+    {
+        if (rawEntries.Count == 0)
+            return;
+
+        using var portLease = ProbePortPool.Shared.Acquire(0);
+        int port = portLease.Port;
+        string batchPassword = EngineKeys.Generate().Password;
+        var batchId = Guid.NewGuid().ToString("N")[..8];
+        var configPath = Path.Combine(options.WorkDirectory, $"batch-{batchId}-{port}.json");
+        var logPath = Path.Combine(options.WorkDirectory, $"batch-{batchId}-{port}.log");
+
+        var (validEntries, rejectedEntries) = await ValidateBatchEntriesAsync(
+            rawEntries, port, batchPassword, logPath, options.Fragment, cancellationToken).ConfigureAwait(false);
+
+        foreach (var (badServer, reason) in rejectedEntries)
+            emit(Failure(badServer, TimeSpan.Zero, null, reason, Array.Empty<string>()));
+
+        if (validEntries.Count == 0)
+            return;
+
+        var json = _compiler.CompileBatchProbeConfig(
+            validEntries, port, batchPassword, logPath, logLevel: "error", fragment: options.Fragment);
+
+        SingBoxRunner? runner = null;
+        try
+        {
+            SingBoxConfigCompiler.WriteToFile(configPath, json);
+            runner = new SingBoxRunner(_singBoxPath, configPath);
+
+            var startupTimeout = options.StartupTimeout < TimeSpan.FromSeconds(6)
+                ? TimeSpan.FromSeconds(6)
+                : options.StartupTimeout;
+
+            bool ready;
+            try
+            {
+                ready = await runner.StartAsync(port, startupTimeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                ready = false;
+            }
+
+            if (!ready)
+            {
+                string err = runner.ExitCode is { } code
+                    ? $"пакетный sing-box завершился с кодом {code}"
+                    : "пакетный sing-box не поднял инбаунд вовремя";
+                foreach (var entry in validEntries)
+                    emit(Failure(entry.Server, TimeSpan.Zero, null, err, Array.Empty<string>()));
+                return;
+            }
+
+            int maxConcurrency = Math.Clamp(options.Parallelism, 1, 32);
+            using var gate = new SemaphoreSlim(maxConcurrency);
+
+            var tasks = validEntries.Select(async entry =>
+            {
+                await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                var sw = Stopwatch.StartNew();
+                bool isReality = entry.Server.Security.Equals("reality", StringComparison.OrdinalIgnoreCase);
+
+                try
+                {
+                    using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    budget.CancelAfter(options.TotalTimeout);
+
+                    var creds = new EngineKeys(string.Empty, entry.AuthUser, batchPassword);
+                    using var handler = new HttpClientHandler
+                    {
+                        Proxy = creds.Proxy(port),
+                        UseProxy = true,
+                        AllowAutoRedirect = true,
+                    };
+                    using var http = new HttpClient(handler, disposeHandler: false)
+                    {
+                        Timeout = Timeout.InfiniteTimeSpan,
+                    };
+
+                    var (latency, error, timedOut, fastRefusal) = await MeasureFastBatchAsync(
+                        http, options.ConnectivityUrls, options.RequestTimeout, budget.Token).ConfigureAwait(false);
+
+                    if (latency is null)
+                    {
+                        // В пакетном режиме на второй проход с ML-KEM отправляем только узлы REALITY,
+                        // которые активно оборвали рукопожатие (fastRefusal), а не молча ушли в таймаут —
+                        // иначе каждый мёртвый узел REALITY удваивает время сканирования (замер 25.12: 76 с).
+                        if (allowMlkemDefer
+                            && mlkemRetryQueue is not null
+                            && isReality
+                            && !entry.RealityMlkem
+                            && fastRefusal
+                            && !timedOut
+                            && !cancellationToken.IsCancellationRequested)
+                        {
+                            lock (mlkemRetryQueue)
+                                mlkemRetryQueue.Add((entry.Server, entry.ResolvedAddress));
+                            return;
+                        }
+
+                        sw.Stop();
+                        var reason = timedOut || (budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                            ? "превышен бюджет времени"
+                            : ProxyLogScrubber.Scrub(error ?? "трафик через сервер не пошёл");
+                        emit(Failure(entry.Server, sw.Elapsed, null, reason, Array.Empty<string>()));
+                        return;
+                    }
+
+                    string? country = options.DetectCountry
+                        ? await DetectCountryAsync(http, budget.Token).ConfigureAwait(false)
+                        : null;
+
+                    double? speedMbps = null;
+                    int payloadBytes = Math.Max(
+                        options.VerifyPayloadBytes,
+                        options.MeasureSpeed ? options.SpeedTestBytes : 0);
+                    if (payloadBytes > 0)
+                    {
+                        speedMbps = await MeasureDownloadSpeedAsync(http, payloadBytes, budget.Token)
+                            .ConfigureAwait(false);
+                    }
+
+                    sw.Stop();
+
+                    if (options.VerifyPayloadBytes > 0 && speedMbps is null)
+                    {
+                        emit(Failure(
+                            entry.Server,
+                            sw.Elapsed,
+                            null,
+                            "обрыв при передаче данных (заморозка ТСПУ 16–32 КБ)",
+                            Array.Empty<string>()));
+                        return;
+                    }
+
+                    emit(new ProbeResult
+                    {
+                        ServerTag = entry.Server.Tag,
+                        Success = true,
+                        Latency = latency,
+                        Elapsed = sw.Elapsed,
+                        CountryCode = country,
+                        DownloadMbps = speedMbps,
+                        RealityMlkemUsed = isReality ? entry.RealityMlkem : null,
+                    });
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (OperationCanceledException)
+                {
+                    sw.Stop();
+                    emit(Failure(entry.Server, sw.Elapsed, null, "превышен бюджет времени", Array.Empty<string>()));
+                }
+                catch (Exception ex)
+                {
+                    sw.Stop();
+                    emit(Failure(entry.Server, sw.Elapsed, null, ProxyLogScrubber.Scrub(ex.GetBaseException().Message), Array.Empty<string>()));
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            });
+
+            await Task.WhenAll(tasks).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        finally
+        {
+            if (runner is not null)
+            {
+                try { await runner.StopAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false); } catch { }
+                try { await runner.DisposeAsync().ConfigureAwait(false); } catch { }
+            }
+
+            if (!options.KeepArtifacts)
+            {
+                EphemeralSingBoxProxy.DeleteQuietly(configPath);
+                EphemeralSingBoxProxy.DeleteQuietly(configPath + ".built-by");
+                EphemeralSingBoxProxy.DeleteQuietly(logPath);
+            }
+        }
+    }
+
+    private async Task<(List<SingBoxConfigCompiler.BatchProbeEntry> Valid, List<(ProxyServer Server, string Reason)> Rejected)>
+        ValidateBatchEntriesAsync(
+            List<SingBoxConfigCompiler.BatchProbeEntry> entries,
+            int port,
+            string password,
+            string logPath,
+            TlsFragment fragment,
+            CancellationToken cancellationToken)
+    {
+        var active = new List<SingBoxConfigCompiler.BatchProbeEntry>(entries);
+        var rejected = new List<(ProxyServer Server, string Reason)>();
+
+        // До 10 быстрых снятий по outbounds[N] в stderr sing-box check; если ошибка без индекса — дихотомия.
+        for (int step = 0; step < 10 && active.Count > 0; step++)
+        {
+            var json = _compiler.CompileBatchProbeConfig(active, port, password, logPath, "error", fragment);
+            var (ok, err) = await SingBoxOutboundValidator.RunSingBoxCheckAsync(_singBoxPath, json, cancellationToken)
+                .ConfigureAwait(false);
+            if (ok)
+                return (active, rejected);
+
+            var m = err is not null ? BatchOutboundIndexPattern.Match(err) : Match.Empty;
+            if (m.Success
+                && int.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int outIdx))
+            {
+                int idx = outIdx - 1; // outbounds[0] — direct
+                if (idx >= 0 && idx < active.Count)
+                {
+                    rejected.Add((active[idx].Server, "отклонён sing-box check: " + (err ?? "неверный исходящий")));
+                    active.RemoveAt(idx);
+                    continue;
+                }
+            }
+
+            // Запасной путь: бинарная дихотомия по половинам пачки (бюджет 12 проверок).
+            int checksLeft = 12;
+            var good = await FilterBatchByDichotomyAsync(
+                active,
+                port,
+                password,
+                logPath,
+                fragment,
+                () => checksLeft > 0,
+                () => checksLeft--,
+                rejected,
+                cancellationToken).ConfigureAwait(false);
+            return (good, rejected);
+        }
+
+        if (active.Count > 0)
+        {
+            var finalJson = _compiler.CompileBatchProbeConfig(active, port, password, logPath, "error", fragment);
+            var (ok, err) = await SingBoxOutboundValidator.RunSingBoxCheckAsync(_singBoxPath, finalJson, cancellationToken)
+                .ConfigureAwait(false);
+            if (!ok)
+            {
+                foreach (var e in active)
+                    rejected.Add((e.Server, "отклонён sing-box check: " + (err ?? "неверный исходящий")));
+                active.Clear();
+            }
+        }
+
+        return (active, rejected);
+    }
+
+    private async Task<List<SingBoxConfigCompiler.BatchProbeEntry>> FilterBatchByDichotomyAsync(
+        List<SingBoxConfigCompiler.BatchProbeEntry> slice,
+        int port,
+        string password,
+        string logPath,
+        TlsFragment fragment,
+        Func<bool> hasBudget,
+        Action consumeBudget,
+        List<(ProxyServer Server, string Reason)> rejected,
+        CancellationToken cancellationToken)
+    {
+        if (slice.Count == 0 || !hasBudget())
+            return [];
+
+        if (slice.Count == 1)
+        {
+            consumeBudget();
+            var json = _compiler.CompileBatchProbeConfig(slice, port, password, logPath, "error", fragment);
+            var (ok, err) = await SingBoxOutboundValidator.RunSingBoxCheckAsync(_singBoxPath, json, cancellationToken)
+                .ConfigureAwait(false);
+            if (ok)
+                return slice;
+
+            rejected.Add((slice[0].Server, "отклонён sing-box check: " + (err ?? "неверный исходящий")));
+            return [];
+        }
+
+        int mid = slice.Count / 2;
+        var left = slice.GetRange(0, mid);
+        var right = slice.GetRange(mid, slice.Count - mid);
+        var kept = new List<SingBoxConfigCompiler.BatchProbeEntry>(slice.Count);
+
+        foreach (var half in new[] { left, right })
+        {
+            if (!hasBudget())
+                break;
+
+            consumeBudget();
+            var json = _compiler.CompileBatchProbeConfig(half, port, password, logPath, "error", fragment);
+            var (ok, err) = await SingBoxOutboundValidator.RunSingBoxCheckAsync(_singBoxPath, json, cancellationToken)
+                .ConfigureAwait(false);
+            if (ok)
+                kept.AddRange(half);
+            else if (half.Count == 1)
+                rejected.Add((half[0].Server, "отклонён sing-box check: " + (err ?? "неверный исходящий")));
+            else
+                kept.AddRange(await FilterBatchByDichotomyAsync(
+                    half, port, password, logPath, fragment, hasBudget, consumeBudget, rejected, cancellationToken)
+                    .ConfigureAwait(false));
+        }
+
+        return kept;
+    }
+
+    internal static bool IsTcpBasedServer(ProxyServer server)
+    {
+        if (server.Protocol is ProxyProtocol.Hysteria2
+            or ProxyProtocol.Hysteria
+            or ProxyProtocol.Tuic
+            or ProxyProtocol.Wireguard)
+        {
+            return false;
+        }
+
+        if (server.Transport.Equals("mkcp", StringComparison.OrdinalIgnoreCase)
+            || server.Transport.Equals("quic", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static async Task<bool> TcpConnectCheckAsync(
+        string host,
+        int port,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(host) || port is < 1 or > 65535)
+            return false;
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(timeout);
+
+        try
+        {
+            using var client = new TcpClient();
+            await client.ConnectAsync(host, port, cts.Token).ConfigureAwait(false);
+            return client.Connected;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -428,8 +999,9 @@ public sealed class ProxyProbe
                 }
                 else if (failureError is null)
                 {
-                    using var http = proxy.CreateHttpClient(options.RequestTimeout);
-                    var (latency, error) = await MeasureAsync(http, options.ConnectivityUrls, cancellationToken).ConfigureAwait(false);
+                    using var http = proxy.CreateHttpClient(Timeout.InfiniteTimeSpan);
+                    var (latency, error) = await MeasureAsync(
+                        http, options.ConnectivityUrls, options.RequestTimeout, cancellationToken).ConfigureAwait(false);
 
                     if (latency is null)
                     {
@@ -443,22 +1015,34 @@ public sealed class ProxyProbe
                         string? country = options.DetectCountry
                             ? await DetectCountryAsync(http, cancellationToken).ConfigureAwait(false)
                             : null;
-                        double? speedMbps = options.MeasureSpeed
-                            ? await MeasureDownloadSpeedAsync(http, options.SpeedTestBytes, cancellationToken).ConfigureAwait(false)
-                            : null;
+                        double? speedMbps = null;
+                        int payloadBytes = Math.Max(
+                            options.VerifyPayloadBytes,
+                            options.MeasureSpeed ? options.SpeedTestBytes : 0);
+                        if (payloadBytes > 0)
+                        {
+                            speedMbps = await MeasureDownloadSpeedAsync(http, payloadBytes, cancellationToken).ConfigureAwait(false);
+                        }
 
                         stopwatch.Stop();
 
-                        succeeded = new ProbeResult
+                        if (options.VerifyPayloadBytes > 0 && speedMbps is null)
                         {
-                            ServerTag = server.Tag,
-                            Success = true,
-                            Latency = latency,
-                            Elapsed = stopwatch.Elapsed,
-                            LogPath = options.KeepArtifacts ? logPath : null,
-                            CountryCode = country,
-                            DownloadMbps = speedMbps,
-                        };
+                            failureError = "обрыв при передаче данных (заморозка ТСПУ 16–32 КБ)";
+                        }
+                        else
+                        {
+                            succeeded = new ProbeResult
+                            {
+                                ServerTag = server.Tag,
+                                Success = true,
+                                Latency = latency,
+                                Elapsed = stopwatch.Elapsed,
+                                LogPath = options.KeepArtifacts ? logPath : null,
+                                CountryCode = country,
+                                DownloadMbps = speedMbps,
+                            };
+                        }
                     }
                 }
             }
@@ -538,6 +1122,7 @@ public sealed class ProxyProbe
     private static async Task<(TimeSpan? Latency, string? Error)> MeasureAsync(
         HttpClient http,
         IReadOnlyList<string> urls,
+        TimeSpan requestTimeout,
         CancellationToken cancellationToken)
     {
         var reasons = new List<string>();
@@ -548,10 +1133,13 @@ public sealed class ProxyProbe
 
             try
             {
+                using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                reqCts.CancelAfter(requestTimeout);
+
                 using var response = await http.GetAsync(
                     url,
                     HttpCompletionOption.ResponseHeadersRead,
-                    cancellationToken).ConfigureAwait(false);
+                    reqCts.Token).ConfigureAwait(false);
 
                 stopwatch.Stop();
 
@@ -559,6 +1147,10 @@ public sealed class ProxyProbe
                     return (stopwatch.Elapsed, null);
 
                 reasons.Add($"{Short(url)}: {(int)response.StatusCode}");
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                reasons.Add($"{Short(url)}: таймаут");
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
@@ -570,6 +1162,66 @@ public sealed class ProxyProbe
         }
 
         return (null, reasons.Count > 0 ? string.Join("; ", reasons) : null);
+    }
+
+    /// <summary>
+    /// Быстрая проверка связности для пакетного сканирования сотен кандидатов:
+    /// на таймауте или сетевом отказе первого адреса прекращает попытки сразу (вместо 3 последовательных
+    /// таймаутов по 2,5 с = 7,5 с на каждый мёртвый узел), а второй адрес пробует только если первый
+    /// реально ответил чужим HTTP-кодом (например, WAF 403 на публичном IP).
+    /// </summary>
+    private static async Task<(TimeSpan? Latency, string? Error, bool TimedOut, bool FastRefusal)> MeasureFastBatchAsync(
+        HttpClient http,
+        IReadOnlyList<string> urls,
+        TimeSpan requestTimeout,
+        CancellationToken cancellationToken)
+    {
+        if (urls.Count == 0)
+            return (null, "нет адресов проверки", false, false);
+
+        var reasons = new List<string>(2);
+        int maxAttempts = Math.Min(urls.Count, 2);
+
+        for (int i = 0; i < maxAttempts; i++)
+        {
+            var url = urls[i];
+            var stopwatch = Stopwatch.StartNew();
+
+            try
+            {
+                using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                reqCts.CancelAfter(requestTimeout);
+
+                using var response = await http.GetAsync(
+                    url,
+                    HttpCompletionOption.ResponseHeadersRead,
+                    reqCts.Token).ConfigureAwait(false);
+
+                stopwatch.Stop();
+
+                if (IsConnectivitySuccess(url, response.StatusCode))
+                    return (stopwatch.Elapsed, null, false, false);
+
+                // Прокси реально доставил HTTP-ответ (например 403/503), но этот конкретный адрес
+                // не дал 204 — пробуем запасной адрес (google.com/generate_204).
+                reasons.Add($"{Short(url)}: {(int)response.StatusCode}");
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                stopwatch.Stop();
+                reasons.Add($"{Short(url)}: таймаут");
+                return (null, string.Join("; ", reasons), true, false);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                stopwatch.Stop();
+                reasons.Add($"{Short(url)}: {ex.GetBaseException().Message}");
+                bool fast = stopwatch.Elapsed < requestTimeout - TimeSpan.FromMilliseconds(200);
+                return (null, string.Join("; ", reasons), false, fast);
+            }
+        }
+
+        return (null, reasons.Count > 0 ? string.Join("; ", reasons) : null, false, false);
     }
 
     /// <summary>
@@ -637,18 +1289,65 @@ public sealed class ProxyProbe
         CancellationToken cancellationToken)
     {
         int bytes = Math.Clamp(requestedBytes, 65_536, 2_097_152);
+        // Требуем реального скачивания не меньше 85 % запрошенного объёма (и строго ≥ 64 КБ),
+        // чтобы гарантированно отсеивать ТСПУ-заморозку на 16–32 КБ (замер 25.12: AWS Shadowsocks
+        // рвался ровно на 31 446 Б по HTTP и >16 КБ по HTTPS при живом generate_204).
+        long minRequired = Math.Max(65_536L, (long)bytes * 85 / 100);
+        var dlTimeout = TimeSpan.FromSeconds(bytes >= 524_288 ? 8 : 6);
+
+        var primary = await TryDownloadPayloadAsync(
+            http,
+            () => new HttpRequestMessage(HttpMethod.Get, $"https://speed.cloudflare.com/__down?bytes={bytes}"),
+            bytes,
+            minRequired,
+            dlTimeout,
+            cancellationToken).ConfigureAwait(false);
+
+        if (primary.Mbps is { } mbps)
+            return mbps;
+
+        // Запасной источник пробуем только при HTTP-отказе Cloudflare (например, WAF 403 на публичном IP),
+        // но не при таймауте/обрыве потока — иначе потеряли бы ещё 6 с на узле с заморозкой ТСПУ.
+        if (!primary.HttpRejected)
+            return null;
+
+        var fallback = await TryDownloadPayloadAsync(
+            http,
+            () =>
+            {
+                var req = new HttpRequestMessage(HttpMethod.Get, "https://fsn1-speed.hetzner.com/100MB.bin");
+                req.Headers.Range = new RangeHeaderValue(0, bytes - 1);
+                return req;
+            },
+            bytes,
+            minRequired,
+            dlTimeout,
+            cancellationToken).ConfigureAwait(false);
+
+        return fallback.Mbps;
+    }
+
+    private static async Task<(double? Mbps, bool HttpRejected)> TryDownloadPayloadAsync(
+        HttpClient http,
+        Func<HttpRequestMessage> buildRequest,
+        int bytes,
+        long minRequired,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
         try
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            cts.CancelAfter(TimeSpan.FromSeconds(6));
+            cts.CancelAfter(timeout);
 
             var sw = Stopwatch.StartNew();
-            using var response = await http.GetAsync(
-                $"https://speed.cloudflare.com/__down?bytes={bytes}",
+            using var request = buildRequest();
+            using var response = await http.SendAsync(
+                request,
                 HttpCompletionOption.ResponseHeadersRead,
                 cts.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
-                return null;
+                return (null, true);
 
             await using var stream = await response.Content.ReadAsStreamAsync(cts.Token).ConfigureAwait(false);
             var buffer = new byte[16 * 1024];
@@ -662,15 +1361,15 @@ public sealed class ProxyProbe
             }
 
             sw.Stop();
-            if (total < 16_384 || sw.Elapsed.TotalSeconds < 0.005)
-                return null;
+            if (total < minRequired || sw.Elapsed.TotalSeconds < 0.005)
+                return (null, false);
 
             double mbps = total * 8.0 / sw.Elapsed.TotalSeconds / 1_000_000.0;
-            return Math.Round(mbps, 2);
+            return (Math.Round(mbps, 2), false);
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
-            return null;
+            return (null, false);
         }
     }
 
@@ -682,7 +1381,7 @@ public sealed class ProxyProbe
     private static ProbeResult Failure(
         ProxyServer server,
         TimeSpan elapsed,
-        string logPath,
+        string? logPath,
         string error,
         IReadOnlyList<string> logTail) => new()
     {

@@ -56,7 +56,7 @@ public sealed record ModProxyParseResult(
 /// <summary>Параметры проверки списка кандидатов через временный <c>sing-box</c>.</summary>
 public sealed record ModProxyProbeOptions
 {
-    /// <summary>Максимум одновременных проб (хост ограничивает в пределах 1..12).</summary>
+    /// <summary>Максимум одновременных проб (хост ограничивает 1..12 в одиночном и 1..32 в пакетном режиме).</summary>
     public int MaxParallelism { get; init; } = 6;
 
     /// <summary>Таймаут одного HTTP-запроса проверки связности, мс (1000..10000).</summary>
@@ -76,6 +76,24 @@ public sealed record ModProxyProbeOptions
 
     /// <summary>Свой адрес проверки связности (HTTP 204/2xx); <c>null</c> — стандартный список NetZapret.</summary>
     public string? ConnectivityUrl { get; init; }
+
+    /// <summary>
+    /// Проверять кандидатов пачками (до 80 серверов в одном процессе <c>sing-box</c> с разводкой по <c>auth_user</c>)
+    /// вместо отдельного процесса на каждый сервер — в 5–10 раз быстрее на больших списках.
+    /// </summary>
+    public bool UseBatchEngine { get; init; }
+
+    /// <summary>
+    /// В пакетном режиме заранее отсеивать недоступные TCP-порты быстрым параллельным подключением
+    /// (UDP-протоколы вроде Hysteria2/TUIC не затрагиваются).
+    /// </summary>
+    public bool TcpPrecheck { get; init; }
+
+    /// <summary>
+    /// Обязательная проверка скачивания реального объёма данных в байтах (<c>0</c> — выключено; иначе 64 КБ .. 2 МБ).
+    /// Отсекает узлы с заморозкой ТСПУ на 16–32 КБ и сразу вычисляет <see cref="ModProxyProbeItemResult.DownloadMbps"/>.
+    /// </summary>
+    public int VerifyPayloadBytes { get; init; }
 }
 
 /// <summary>Итог проверки одного кандидата через временный <c>sing-box</c>.</summary>

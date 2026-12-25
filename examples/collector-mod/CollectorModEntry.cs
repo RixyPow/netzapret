@@ -1016,6 +1016,20 @@ public sealed class CollectorModEntry : IMod
         optsStack.Children.Add(ModUi.RowLine());
 
         optsStack.Children.Add(ModUi.Row(
+            "Проверять передачу данных (256 КБ, защита от ТСПУ 32 КБ)",
+            ModUi.Switch(s.VerifyRealTraffic, on => SaveSettings(_settings with { VerifyRealTraffic = on })),
+            subtitle: null,
+            info: "Обязательно скачивает 256 КБ в том же проходе: отсекает узлы, которые отвечают на пинг, но зависают на ~16–32 КБ на ТСПУ, и сразу показывает скорость."));
+        optsStack.Children.Add(ModUi.RowLine());
+
+        optsStack.Children.Add(ModUi.Row(
+            "Отсекать голый Shadowsocks",
+            ModUi.Switch(s.SkipPlainShadowsocks, on => SaveSettings(_settings with { SkipPlainShadowsocks = on })),
+            subtitle: null,
+            info: "Прямой Shadowsocks на зарубежных хостингах ТСПУ часто замораживает на 32 КБ, поэтому по умолчанию приоритет отдаётся VLESS REALITY / TLS, Trojan и Hysteria2."));
+        optsStack.Children.Add(ModUi.RowLine());
+
+        optsStack.Children.Add(ModUi.Row(
             "Только с TLS или REALITY (для VLESS/VMess)",
             ModUi.Switch(s.RequireTlsOrReality, on => SaveSettings(_settings with { RequireTlsOrReality = on })),
             subtitle: null,
@@ -1030,15 +1044,15 @@ public sealed class CollectorModEntry : IMod
         optsStack.Children.Add(ModUi.RowLine());
 
         optsStack.Children.Add(ModUi.Row(
-            "Этап 2: лёгкий замер скорости (512 КБ)",
+            "Этап 2: строгий отбор по скорости (512 КБ)",
             ModUi.Switch(s.MeasureSpeed, on => SaveSettings(_settings with { MeasureSpeed = on })),
             subtitle: null,
-            info: "Для лучших по пингу серверов скачивает 512 КБ через прокси и отбирает те, что быстрее порога."));
+            info: "Дополнительно скачивает 512 КБ для лучших выживших и отбрасывает серверы медленнее заданного порога."));
         optsStack.Children.Add(ModUi.RowLine());
 
-        int[] candidateChoices = [30, 60, 100, 200];
+        int[] candidateChoices = [100, 200, 350, 500, 750];
         int candIdx = Array.IndexOf(candidateChoices, s.MaxCandidatesPerRun);
-        if (candIdx < 0) candIdx = 1;
+        if (candIdx < 0) candIdx = 2;
         optsStack.Children.Add(ModUi.Row(
             "Максимум кандидатов за один поиск",
             ModUi.ComboBox(
@@ -1046,7 +1060,7 @@ public sealed class CollectorModEntry : IMod
                 candIdx,
                 idx => SaveSettings(_settings with { MaxCandidatesPerRun = candidateChoices[idx] })),
             subtitle: null,
-            info: "Кандидаты берутся равномерно из всех включённых источников, чтобы не перегружать домашний канал."));
+            info: "Быстрый TCP-предфильтр за пару секунд отсеивает мёртвые порты, а выжившие проверяются пачками по 80 серверов внутри одного sing-box."));
         optsStack.Children.Add(ModUi.RowLine());
 
         int[] keepChoices = [10, 20, 35, 50];
@@ -1060,11 +1074,11 @@ public sealed class CollectorModEntry : IMod
                 idx => SaveSettings(_settings with { MaxAliveToKeep = keepChoices[idx] }))));
         optsStack.Children.Add(ModUi.RowLine());
 
-        int[] parChoices = [2, 4, 6, 8, 10];
+        int[] parChoices = [8, 16, 24, 32];
         int parIdx = Array.IndexOf(parChoices, s.Parallelism);
         if (parIdx < 0) parIdx = 2;
         optsStack.Children.Add(ModUi.Row(
-            "Параллельных проверок sing-box",
+            "Параллельных проверок (пакетный sing-box)",
             ModUi.ComboBox(
                 parChoices.Select(v => v.ToString(CultureInfo.InvariantCulture)),
                 parIdx,

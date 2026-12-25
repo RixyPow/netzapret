@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Runtime.CompilerServices;
 using System.Text;
 using NetZapret.ModApi;
 
@@ -96,6 +98,7 @@ public sealed class CollectorEngine
         ArgumentNullException.ThrowIfNull(tools);
         ArgumentNullException.ThrowIfNull(http);
 
+        var runStopwatch = Stopwatch.StartNew();
         var normalized = settings.Normalize();
         var enabledSources = normalized.Sources.Where(s => s.Enabled).ToList();
         bool hasPasted = !string.IsNullOrWhiteSpace(pastedText);
@@ -180,21 +183,14 @@ public sealed class CollectorEngine
             };
         }
 
-        // Этап 1: быстрый пинг и (опционально) определение страны выхода.
+        // Этап 1: быстрый TCP-предфильтр + пакетный sing-box (пинг, страна, и при VerifyRealTraffic — 256 КБ против ТСПУ 32 КБ).
         int stage1Done = 0;
         int stage1AliveCount = 0;
-        var stage1Options = new ModProxyProbeOptions
-        {
-            MaxParallelism = normalized.Parallelism,
-            RequestTimeoutMs = Math.Clamp(normalized.MaxLatencyMs, 1000, 5000),
-            TotalTimeoutMs = Math.Clamp(normalized.MaxLatencyMs * 2 + 2500, 4000, 15_000),
-            DetectCountry = normalized.DetectCountry,
-            MeasureSpeed = false,
-        };
+        var stage1Options = BuildStage1ProbeOptions(normalized);
 
         onProgress?.Invoke(new CollectorProgress(
             "probe-stage1",
-            $"Этап 1: проверяю {selected.Count} кандидатов…",
+            $"Проверяю {selected.Count} кандидатов (TCP-предфильтр + пакетный sing-box)…",
             0,
             selected.Count,
             0));
@@ -212,12 +208,17 @@ public sealed class CollectorEngine
                         : Volatile.Read(ref stage1AliveCount);
                 onProgress?.Invoke(new CollectorProgress(
                     "probe-stage1",
-                    $"Этап 1: проверено {done} из {selected.Count}, живых {aliveNow}",
+                    $"Проверено {done} из {selected.Count}, живых {aliveNow}",
                     done,
                     selected.Count,
                     aliveNow));
             },
             cancellationToken).ConfigureAwait(false);
+
+        int tcpClosedCount = stage1Results.Count(r =>
+            !r.Alive && r.Error?.Contains("TCP-порт", StringComparison.OrdinalIgnoreCase) == true);
+        int tspuFrozenCount = stage1Results.Count(r =>
+            !r.Alive && r.Error?.Contains("32 КБ", StringComparison.OrdinalIgnoreCase) == true);
 
         var survivors = stage1Results
             .Where(r => r.Alive
@@ -228,15 +229,21 @@ public sealed class CollectorEngine
 
         if (survivors.Count == 0)
         {
+            runStopwatch.Stop();
             int rawAlive = stage1Results.Count(r => r.Alive);
-            var hint = rawAlive > 0 && normalized.ExcludeRussia
-                ? $" ({rawAlive} живых отсеяны фильтром «Исключать выход РФ» или порогом пинга {normalized.MaxLatencyMs} мс)"
-                : string.Empty;
+            var details = new List<string>();
+            if (tcpClosedCount > 0)
+                details.Add($"TCP закрыт: {tcpClosedCount}");
+            if (tspuFrozenCount > 0)
+                details.Add($"обрыв >32 КБ (ТСПУ): {tspuFrozenCount}");
+            if (rawAlive > 0 && normalized.ExcludeRussia)
+                details.Add($"отсеяны по RU/пингу: {rawAlive}");
+            var hint = details.Count > 0 ? $" ({string.Join(", ", details)})" : string.Empty;
 
             return new CollectorRunResult
             {
                 Ok = false,
-                Summary = $"Ни один из {selected.Count} проверенных кандидатов не прошёл отбор{hint}.",
+                Summary = $"Ни один из {selected.Count} кандидатов не прошёл отбор за {FormatElapsed(runStopwatch.Elapsed)}{hint}.",
                 TotalParsed = totalParsed,
                 TotalUniqueUsable = totalUniqueUsable,
                 TotalProbed = selected.Count,
@@ -246,7 +253,7 @@ public sealed class CollectorEngine
             };
         }
 
-        // Этап 2 (опционально): лёгкий замер скорости скачивания 512 КБ для лучших выживших.
+        // Этап 2 (опционально): дополнительный строгий отсев по скорости скачивания 512 КБ (≥ MinDownloadMbps).
         List<ModProxyProbeItemResult> ranked = survivors;
         if (normalized.MeasureSpeed)
         {
@@ -266,20 +273,12 @@ public sealed class CollectorEngine
 
             onProgress?.Invoke(new CollectorProgress(
                 "probe-stage2",
-                $"Этап 2: замер скорости для {stage2Slice.Count} лучших…",
+                $"Этап 2: замер скорости 512 КБ для {stage2Slice.Count} лучших…",
                 0,
                 stage2Slice.Count,
                 0));
 
-            var stage2Options = new ModProxyProbeOptions
-            {
-                MaxParallelism = Math.Min(normalized.Parallelism, 4),
-                RequestTimeoutMs = 4000,
-                TotalTimeoutMs = 14_000,
-                DetectCountry = false,
-                MeasureSpeed = true,
-                SpeedTestBytes = 524_288,
-            };
+            var stage2Options = BuildStage2ProbeOptions(normalized);
 
             var stage2Results = await tools.ProbeManyAsync(
                 stage2Slice.Select(r => r.Candidate).ToList(),
@@ -429,10 +428,17 @@ public sealed class CollectorEngine
             savedCount = write.SavedCount;
         }
 
-        var rejectedNote = validated.RejectedCount > 0 ? $", отсеяно sing-box check: {validated.RejectedCount}" : string.Empty;
+        runStopwatch.Stop();
+        var extraNotes = new List<string>();
+        if (tspuFrozenCount > 0)
+            extraNotes.Add($"отсеяно ТСПУ 32 КБ: {tspuFrozenCount}");
+        if (validated.RejectedCount > 0)
+            extraNotes.Add($"sing-box check: -{validated.RejectedCount}");
+        var extraText = extraNotes.Count > 0 ? $", {string.Join(", ", extraNotes)}" : string.Empty;
+        var elapsedText = FormatElapsed(runStopwatch.Elapsed);
         var summary = autoSaveToVpn
-            ? $"Найдено {validFound.Count} живых из {selected.Count} проверенных{rejectedNote}; в «VPN» сохранено: {savedCount}."
-            : $"Найдено {validFound.Count} живых из {selected.Count} проверенных (всего разобрано {totalParsed}){rejectedNote}. Нажмите «+ В VPN» у нужного сервера или «Добавить все».";
+            ? $"Найдено {validFound.Count} живых из {selected.Count} за {elapsedText}{extraText}; в «VPN» сохранено: {savedCount}."
+            : $"Найдено {validFound.Count} живых из {selected.Count} за {elapsedText} (всего разобрано {totalParsed}{extraText}). Нажмите «+ В VPN» у нужного сервера или «Добавить все».";
 
         return new CollectorRunResult
         {
@@ -560,8 +566,10 @@ public sealed class CollectorEngine
     }
 
     /// <summary>
-    /// Фильтрует, дедуплицирует по <see cref="ModProxyCandidate.Identity"/> и распределяет
-    /// квоту <see cref="CollectorSettings.MaxCandidatesPerRun"/> равномерно между источниками.
+    /// Фильтрует, дедуплицирует по <see cref="ModProxyCandidate.Identity"/>, расставляет внутри
+    /// каждого источника приоритет протоколов (VLESS REALITY / Hysteria2 / TUIC / AnyTLS →
+    /// VLESS TLS / Trojan → VMess / прочие, чтобы «шапка» из сотен <c>ss://</c> не съедала квоту)
+    /// и равномерно распределяет <see cref="CollectorSettings.MaxCandidatesPerRun"/> между источниками.
     /// </summary>
     public static (IReadOnlyList<ModProxyCandidate> Selected, int TotalUniqueUsable) SelectBalancedCandidates(
         IReadOnlyList<(string SourceId, IReadOnlyList<ModProxyCandidate> Candidates)> perSource,
@@ -574,7 +582,10 @@ public sealed class CollectorEngine
 
         foreach (var (_, list) in perSource)
         {
-            var q = new Queue<ModProxyCandidate>();
+            var tier0 = new List<ModProxyCandidate>();
+            var tier1 = new List<ModProxyCandidate>();
+            var tier2 = new List<ModProxyCandidate>();
+
             foreach (var c in list)
             {
                 if (!c.IsUsable)
@@ -583,6 +594,12 @@ public sealed class CollectorEngine
                 if (!allowed.Contains(c.Protocol))
                     continue;
 
+                if (settings.SkipPlainShadowsocks
+                    && c.Protocol.Equals("shadowsocks", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 if (settings.RequireTlsOrReality && NeedsTlsEncryption(c.Protocol) && IsUnencrypted(c.Security))
                     continue;
 
@@ -590,11 +607,33 @@ public sealed class CollectorEngine
                     continue;
 
                 totalUsable++;
-                q.Enqueue(c);
+                switch (ProtocolPriorityTier(c))
+                {
+                    case 0: tier0.Add(c); break;
+                    case 1: tier1.Add(c); break;
+                    default: tier2.Add(c); break;
+                }
             }
 
-            if (q.Count > 0)
+            if (tier0.Count + tier1.Count + tier2.Count > 0)
+            {
+                // Чередуем Tier 0 (VLESS REALITY / Hysteria2 / TUIC / AnyTLS) и Tier 1 (VLESS TLS / Trojan)
+                // в пропорции 2:1, чтобы в больших смешанных списках проверялись и REALITY, и TLS-узлы,
+                // а голые/вторичные протоколы (Tier 2) всегда шли в самом конце.
+                var q = new Queue<ModProxyCandidate>(tier0.Count + tier1.Count + tier2.Count);
+                int i0 = 0, i1 = 0;
+                while (i0 < tier0.Count || i1 < tier1.Count)
+                {
+                    for (int k = 0; k < 2 && i0 < tier0.Count; k++)
+                        q.Enqueue(tier0[i0++]);
+                    if (i1 < tier1.Count)
+                        q.Enqueue(tier1[i1++]);
+                }
+
+                foreach (var c in tier2)
+                    q.Enqueue(c);
                 queues.Add(q);
+            }
         }
 
         var selected = new List<ModProxyCandidate>(Math.Min(totalUsable, settings.MaxCandidatesPerRun));
@@ -611,6 +650,112 @@ public sealed class CollectorEngine
         }
 
         return (selected, totalUsable);
+    }
+
+    internal static int ProtocolPriorityTier(ModProxyCandidate c)
+    {
+        if (c.Protocol.Equals("vless", StringComparison.OrdinalIgnoreCase)
+            && c.Security.Equals("reality", StringComparison.OrdinalIgnoreCase))
+        {
+            return 0;
+        }
+
+        if (c.Protocol.Equals("hysteria2", StringComparison.OrdinalIgnoreCase)
+            || c.Protocol.Equals("tuic", StringComparison.OrdinalIgnoreCase)
+            || c.Protocol.Equals("anytls", StringComparison.OrdinalIgnoreCase))
+        {
+            return 0;
+        }
+
+        if (c.Protocol.Equals("vless", StringComparison.OrdinalIgnoreCase)
+            || c.Protocol.Equals("trojan", StringComparison.OrdinalIgnoreCase))
+        {
+            return 1;
+        }
+
+        return 2;
+    }
+
+    private static ModProxyProbeOptions BuildStage1ProbeOptions(CollectorSettings normalized)
+    {
+        int reqMs = Math.Clamp(normalized.MaxLatencyMs, 1000, 2500);
+        int totalMs = normalized.VerifyRealTraffic
+            ? Math.Clamp(reqMs * 2 + 8000, 12_000, 16_000)
+            : Math.Clamp(reqMs * 2 + 2000, 4000, 10_000);
+
+        try
+        {
+            return BuildStage1BatchOptionsCore(normalized, reqMs, totalMs);
+        }
+        catch (MissingMethodException)
+        {
+            return new ModProxyProbeOptions
+            {
+                MaxParallelism = Math.Min(normalized.Parallelism, 12),
+                RequestTimeoutMs = reqMs,
+                TotalTimeoutMs = totalMs,
+                DetectCountry = normalized.DetectCountry,
+                MeasureSpeed = normalized.VerifyRealTraffic,
+                SpeedTestBytes = 262_144,
+            };
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ModProxyProbeOptions BuildStage1BatchOptionsCore(CollectorSettings normalized, int reqMs, int totalMs) =>
+        new()
+        {
+            MaxParallelism = normalized.Parallelism,
+            RequestTimeoutMs = reqMs,
+            TotalTimeoutMs = totalMs,
+            DetectCountry = normalized.DetectCountry,
+            MeasureSpeed = false,
+            UseBatchEngine = true,
+            TcpPrecheck = true,
+            VerifyPayloadBytes = normalized.VerifyRealTraffic ? 262_144 : 0,
+        };
+
+    private static ModProxyProbeOptions BuildStage2ProbeOptions(CollectorSettings normalized)
+    {
+        try
+        {
+            return BuildStage2BatchOptionsCore(normalized);
+        }
+        catch (MissingMethodException)
+        {
+            return new ModProxyProbeOptions
+            {
+                MaxParallelism = Math.Min(normalized.Parallelism, 6),
+                RequestTimeoutMs = 4000,
+                TotalTimeoutMs = 14_000,
+                DetectCountry = false,
+                MeasureSpeed = true,
+                SpeedTestBytes = 524_288,
+            };
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ModProxyProbeOptions BuildStage2BatchOptionsCore(CollectorSettings normalized) =>
+        new()
+        {
+            MaxParallelism = Math.Clamp(normalized.Parallelism, 4, 16),
+            RequestTimeoutMs = 4000,
+            TotalTimeoutMs = 14_000,
+            DetectCountry = false,
+            MeasureSpeed = true,
+            SpeedTestBytes = 524_288,
+            UseBatchEngine = true,
+            TcpPrecheck = false,
+            VerifyPayloadBytes = 0,
+        };
+
+    private static string FormatElapsed(TimeSpan elapsed)
+    {
+        double sec = elapsed.TotalSeconds;
+        return sec < 10
+            ? string.Create(CultureInfo.InvariantCulture, $"{sec:0.#} с")
+            : $"{Math.Max(1, (int)Math.Round(sec))} с";
     }
 
     private static readonly Dictionary<string, string> CountryNamesRu = new(StringComparer.OrdinalIgnoreCase)

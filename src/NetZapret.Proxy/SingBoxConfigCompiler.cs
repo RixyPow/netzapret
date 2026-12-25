@@ -1116,6 +1116,114 @@ public sealed class SingBoxConfigCompiler
     }
 
     /// <summary>
+    /// Запись одного исходящего сервера в пакетном конфиге пробника
+    /// (<see cref="CompileBatchProbeConfig"/>).
+    /// </summary>
+    public sealed record BatchProbeEntry(
+        ProxyServer Server,
+        string OutboundTag,
+        string AuthUser,
+        string? ResolvedAddress = null,
+        bool RealityMlkem = false);
+
+    /// <summary>
+    /// Собирает конфиг одного временного <c>sing-box</c> без TUN для пакетной проверки
+    /// десятков серверов разом: один локальный SOCKS5-вход на петле с общим случайным
+    /// паролем и разводкой каждого сервера по <c>auth_user</c>.
+    /// </summary>
+    /// <remarks>
+    /// Вместо запуска десятков отдельных процессов <c>sing-box.exe</c> (каждый по ~0,5–1 с
+    /// старта и проверке антивирусом) один процесс поднимается за ~0,5 с и позволяет
+    /// проверять 24–32 сервера одновременно через <c>socks5://uN:pass@127.0.0.1:port</c>.
+    /// Записи с <see cref="ProxyServer.IsEndpoint"/> пропускаются (их проверяют одиночной пробой).
+    /// Порядок в <c>outbounds</c>: индекс <c>0</c> всегда <c>"direct"</c>, далее non-endpoint записи по порядку.
+    /// </remarks>
+    public string CompileBatchProbeConfig(
+        IReadOnlyList<BatchProbeEntry> entries,
+        int listenPort,
+        string password,
+        string? logPath,
+        string logLevel = "error",
+        TlsFragment fragment = TlsFragment.Off)
+    {
+        var log = new JsonObject { ["level"] = logLevel, ["timestamp"] = true };
+        if (!string.IsNullOrEmpty(logPath))
+            log["output"] = Path.GetFullPath(logPath);
+
+        var users = new JsonArray();
+        var outbounds = new JsonArray
+        {
+            new JsonObject { ["type"] = "direct", ["tag"] = "direct" },
+        };
+        var rules = new JsonArray
+        {
+            new JsonObject
+            {
+                ["ip_cidr"] = new JsonArray { ProbeDnsServer + "/32" },
+                ["outbound"] = "direct",
+            },
+        };
+
+        foreach (var entry in entries)
+        {
+            if (entry.Server.IsEndpoint)
+                continue;
+
+            users.Add(new JsonObject
+            {
+                ["username"] = entry.AuthUser,
+                ["password"] = password,
+            });
+            outbounds.Add(Fragment(
+                PinAddress(BuildOutbound(entry.Server, entry.OutboundTag, entry.RealityMlkem), entry.Server, entry.ResolvedAddress),
+                fragment));
+            rules.Add(new JsonObject
+            {
+                ["auth_user"] = new JsonArray { entry.AuthUser },
+                ["outbound"] = entry.OutboundTag,
+            });
+        }
+
+        var inbound = new JsonObject
+        {
+            ["type"] = "socks",
+            ["tag"] = "batch-in",
+            ["listen"] = "127.0.0.1",
+            ["listen_port"] = listenPort,
+            ["users"] = users,
+        };
+
+        var root = new JsonObject
+        {
+            ["log"] = log,
+            ["certificate"] = Certificates(),
+            ["inbounds"] = new JsonArray { inbound },
+            ["outbounds"] = outbounds,
+            ["route"] = new JsonObject
+            {
+                ["rules"] = rules,
+                ["final"] = "direct",
+                ["auto_detect_interface"] = true,
+                ["default_domain_resolver"] = new JsonObject { ["server"] = "probe-dns" },
+            },
+            ["dns"] = new JsonObject
+            {
+                ["servers"] = new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["tag"] = "probe-dns",
+                        ["type"] = "udp",
+                        ["server"] = ProbeDnsServer,
+                    },
+                },
+            },
+        };
+
+        return root.ToJsonString(SerializerOptions);
+    }
+
+    /// <summary>
     /// Пишет конфиг на диск в UTF-8 <b>без BOM</b>.
     /// </summary>
     /// <remarks>

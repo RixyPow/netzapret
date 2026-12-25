@@ -205,6 +205,7 @@ public sealed class CollectorModTests
             var http = new HttpClient(new StubHttpHandler(httpBody));
 
             int probeStages = 0;
+            ProbeOptions? capturedStage1Options = null;
             var host = new ModProxyToolsHost(
                 "collector",
                 dataDir,
@@ -214,7 +215,8 @@ public sealed class CollectorModTests
                 bookPath: bookPath,
                 probeOverride: (servers, opts, onResult, _) =>
                 {
-                    Interlocked.Increment(ref probeStages);
+                    if (Interlocked.Increment(ref probeStages) == 1)
+                        capturedStage1Options = opts;
                     var list = new List<ProbeResult>();
                     foreach (var s in servers)
                     {
@@ -294,6 +296,9 @@ public sealed class CollectorModTests
 
             Assert.True(res.Ok, res.Summary);
             Assert.Equal(2, probeStages);
+            Assert.NotNull(capturedStage1Options);
+            Assert.True(capturedStage1Options!.TcpPrecheck);
+            Assert.Equal(262_144, capturedStage1Options.VerifyPayloadBytes);
             Assert.Contains("probe-stage1", stagesSeen);
             Assert.Contains("probe-stage2", stagesSeen);
 
@@ -368,6 +373,72 @@ public sealed class CollectorModTests
         Assert.Equal(10, selected.Count);
         Assert.Equal(5, selected.Count(c => c.Identity.StartsWith("small-", StringComparison.Ordinal)));
         Assert.Equal(5, selected.Count(c => c.Identity.StartsWith("big-", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void CollectorEngine_SelectBalancedCandidates_prioritizes_reality_and_skips_plain_shadowsocks()
+    {
+        var mixed = new List<ModProxyCandidate>();
+        // 20 голых SS в шапке файла (как в старых агрегаторах), а VLESS REALITY / Hysteria2 / Trojan — в хвосте.
+        for (int i = 0; i < 20; i++)
+            mixed.Add(MakeCandidate($"ss-{i}", "shadowsocks", "none", $"192.0.2.{10 + i}"));
+        mixed.Add(MakeCandidate("tr-1", "trojan", "tls", "198.51.100.1"));
+        mixed.Add(MakeCandidate("vl-r1", "vless", "reality", "198.51.100.2"));
+        mixed.Add(MakeCandidate("hy2-1", "hysteria2", "tls", "198.51.100.3"));
+
+        // При SkipPlainShadowsocks = true голый SS отбрасывается целиком.
+        var strictSettings = new CollectorSettings { MaxCandidatesPerRun = 10, SkipPlainShadowsocks = true }.Normalize();
+        var (strictSelected, strictUsable) = CollectorEngine.SelectBalancedCandidates([("mix", mixed)], strictSettings);
+        Assert.Equal(3, strictUsable);
+        Assert.Equal(3, strictSelected.Count);
+        Assert.DoesNotContain(strictSelected, c => c.Protocol == "shadowsocks");
+        Assert.Equal("vl-r1", strictSelected[0].Identity);
+        Assert.Equal("hy2-1", strictSelected[1].Identity);
+        Assert.Equal("tr-1", strictSelected[2].Identity);
+
+        // Даже при SkipPlainShadowsocks = false приоритет остаётся за REALITY/Hysteria2/Trojan, а не шапкой SS.
+        var relaxedSettings = new CollectorSettings { MaxCandidatesPerRun = 10, SkipPlainShadowsocks = false }.Normalize();
+        var (relaxedSelected, _) = CollectorEngine.SelectBalancedCandidates([("mix", mixed)], relaxedSettings);
+        Assert.Equal("vl-r1", relaxedSelected[0].Identity);
+        Assert.Equal("hy2-1", relaxedSelected[1].Identity);
+        Assert.Equal("tr-1", relaxedSelected[2].Identity);
+        Assert.Equal("shadowsocks", relaxedSelected[3].Protocol);
+    }
+
+    [Fact]
+    public void CollectorSettings_Load_migrates_legacy_v0_settings_and_preserves_user_sources()
+    {
+        var temp = CreateTempDir();
+        try
+        {
+            var legacyJson = """
+                {
+                  "SubscriptionName": "Бесплатные (Коллектор)",
+                  "Sources": [
+                    { "Id": "epodonios-all", "Name": "Epodonios", "Location": "https://example.invalid/404.txt", "Enabled": true, "BuiltIn": true },
+                    { "Id": "barry-far-sub1", "Name": "barry-far Sub1", "Location": "https://example.invalid/Sub1.txt", "Enabled": true, "BuiltIn": true },
+                    { "Id": "user-custom1", "Name": "Мой список", "Location": "https://my-list.example/vless.txt", "Enabled": true, "BuiltIn": false }
+                  ],
+                  "MaxCandidatesPerRun": 60,
+                  "Parallelism": 6
+                }
+                """;
+            File.WriteAllText(CollectorSettings.FilePath(temp), legacyJson, new UTF8Encoding(false));
+
+            var loaded = CollectorSettings.Load(temp);
+            Assert.Equal(CollectorSettings.CurrentSchemaVersion, loaded.SchemaVersion);
+            Assert.DoesNotContain(loaded.Sources, s => s.Id == "epodonios-all");
+            Assert.Contains(loaded.Sources, s => s.Id == "igareck-black-vless" && s.Enabled);
+            Assert.Contains(loaded.Sources, s => s.Id == "user-custom1" && !s.BuiltIn);
+            Assert.Equal(350, loaded.MaxCandidatesPerRun);
+            Assert.Equal(24, loaded.Parallelism);
+            Assert.True(loaded.VerifyRealTraffic);
+            Assert.True(loaded.SkipPlainShadowsocks);
+        }
+        finally
+        {
+            CleanupDir(temp);
+        }
     }
 
     [Fact]

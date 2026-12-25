@@ -6,7 +6,7 @@
     подписки хоста через IModProxyTools (NetZapret.ModApi).
   -->
   <PropertyGroup>
-    <Version>1.0.2</Version>
+    <Version>1.0.3</Version>
     <AssemblyName>NetZapret.CollectorMod</AssemblyName>
     <RootNamespace>NetZapret.CollectorMod</RootNamespace>
     <UseWPF>true</UseWPF>

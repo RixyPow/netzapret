@@ -193,10 +193,14 @@ internal sealed class ModProxyToolsHost : IModProxyTools
             return results;
         }
 
-        int parallelism = Math.Clamp(options.MaxParallelism, 1, 12);
+        int maxPar = options.UseBatchEngine ? 32 : 12;
+        int parallelism = Math.Clamp(options.MaxParallelism, 1, maxPar);
         int requestMs = Math.Clamp(options.RequestTimeoutMs, 1000, 10_000);
         int totalMs = Math.Clamp(options.TotalTimeoutMs, 2000, 20_000);
-        if (options.MeasureSpeed && totalMs < 12_000)
+        int verifyPayloadBytes = options.VerifyPayloadBytes > 0
+            ? Math.Clamp(options.VerifyPayloadBytes, 65_536, 2_097_152)
+            : 0;
+        if ((options.MeasureSpeed || verifyPayloadBytes > 0) && totalMs < 12_000)
             totalMs = 12_000;
 
         IReadOnlyList<string> urls = !string.IsNullOrWhiteSpace(options.ConnectivityUrl)
@@ -225,6 +229,10 @@ internal sealed class ModProxyToolsHost : IModProxyTools
             DetectCountry = options.DetectCountry,
             MeasureSpeed = options.MeasureSpeed,
             SpeedTestBytes = Math.Clamp(options.SpeedTestBytes, 65_536, 2_097_152),
+            VerifyPayloadBytes = verifyPayloadBytes,
+            TcpPrecheck = options.TcpPrecheck,
+            TcpPrecheckTimeoutMs = 1100,
+            BatchSize = 100,
         };
 
         var sync = new object();
@@ -261,7 +269,10 @@ internal sealed class ModProxyToolsHost : IModProxyTools
             else
             {
                 var probe = new ProxyProbe(singBox!);
-                await probe.RunManyAsync(serversToProbe, probeOptions, HandleOne, cancellationToken).ConfigureAwait(false);
+                if (options.UseBatchEngine)
+                    await probe.RunManyBatchAsync(serversToProbe, probeOptions, HandleOne, cancellationToken).ConfigureAwait(false);
+                else
+                    await probe.RunManyAsync(serversToProbe, probeOptions, HandleOne, cancellationToken).ConfigureAwait(false);
             }
         }
         finally

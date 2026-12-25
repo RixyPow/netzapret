@@ -311,4 +311,126 @@ public sealed class ProbeResultTests
                 Directory.Delete(workDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void CompileBatchProbeConfig_BuildsAuthUserRoutesAndSkipsEndpoints()
+    {
+        var compiler = new SingBoxConfigCompiler();
+        var entries = new[]
+        {
+            new SingBoxConfigCompiler.BatchProbeEntry(
+                new NetZapret.Subscriptions.ProxyServer
+                {
+                    Protocol = NetZapret.Subscriptions.ProxyProtocol.Vless,
+                    Tag = "V1",
+                    Host = "v1.example.com",
+                    Port = 443,
+                    Credential = "11111111-2222-3333-4444-555555555555",
+                    Security = "reality",
+                    Sni = "www.example.com",
+                    RealityPublicKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                },
+                OutboundTag: "bp-0",
+                AuthUser: "u0",
+                ResolvedAddress: "203.0.113.10",
+                RealityMlkem: true),
+            new SingBoxConfigCompiler.BatchProbeEntry(
+                new NetZapret.Subscriptions.ProxyServer
+                {
+                    Protocol = NetZapret.Subscriptions.ProxyProtocol.Hysteria2,
+                    Tag = "H2",
+                    Host = "203.0.113.20",
+                    Port = 8443,
+                    Credential = "secret-pw",
+                    Security = "tls",
+                    Sni = "h2.example.com",
+                },
+                OutboundTag: "bp-1",
+                AuthUser: "u1"),
+            new SingBoxConfigCompiler.BatchProbeEntry(
+                new NetZapret.Subscriptions.ProxyServer
+                {
+                    Protocol = NetZapret.Subscriptions.ProxyProtocol.Wireguard,
+                    Tag = "WG",
+                    Host = "203.0.113.30",
+                    Port = 51820,
+                    Credential = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                    RealityPublicKey = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+                },
+                OutboundTag: "bp-2",
+                AuthUser: "u2"),
+        };
+
+        var json = compiler.CompileBatchProbeConfig(entries, listenPort: 29123, password: "batch-secret-password", logPath: null);
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        var root = doc.RootElement;
+
+        var inbound = root.GetProperty("inbounds")[0];
+        Assert.Equal("socks", inbound.GetProperty("type").GetString());
+        Assert.Equal(29123, inbound.GetProperty("listen_port").GetInt32());
+        Assert.Equal(2, inbound.GetProperty("users").GetArrayLength());
+
+        var outbounds = root.GetProperty("outbounds");
+        Assert.Equal(3, outbounds.GetArrayLength()); // direct + 2 non-endpoint servers
+        Assert.Equal("direct", outbounds[0].GetProperty("tag").GetString());
+        Assert.Equal("bp-0", outbounds[1].GetProperty("tag").GetString());
+        Assert.Equal("203.0.113.10", outbounds[1].GetProperty("server").GetString());
+        Assert.True(outbounds[1].GetProperty("tls").GetProperty("reality").GetProperty("support_x25519mlkem768").GetBoolean());
+        Assert.Equal("bp-1", outbounds[2].GetProperty("tag").GetString());
+
+        var rules = root.GetProperty("route").GetProperty("rules");
+        Assert.Equal(3, rules.GetArrayLength()); // 1.1.1.1/32 direct + 2 auth_user rules
+        Assert.Equal("u0", rules[1].GetProperty("auth_user")[0].GetString());
+        Assert.Equal("bp-0", rules[1].GetProperty("outbound").GetString());
+        Assert.Equal("u1", rules[2].GetProperty("auth_user")[0].GetString());
+        Assert.Equal("bp-1", rules[2].GetProperty("outbound").GetString());
+    }
+
+    [Fact]
+    public void IsTcpBasedServer_DistinguishesTcpAndUdpProtocols()
+    {
+        Assert.True(ProxyProbe.IsTcpBasedServer(new NetZapret.Subscriptions.ProxyServer
+        {
+            Protocol = NetZapret.Subscriptions.ProxyProtocol.Vless,
+            Tag = "v",
+            Host = "1.2.3.4",
+            Port = 443,
+            Credential = "x",
+            Transport = "tcp",
+        }));
+        Assert.True(ProxyProbe.IsTcpBasedServer(new NetZapret.Subscriptions.ProxyServer
+        {
+            Protocol = NetZapret.Subscriptions.ProxyProtocol.Trojan,
+            Tag = "t",
+            Host = "1.2.3.4",
+            Port = 443,
+            Credential = "x",
+            Transport = "ws",
+        }));
+        Assert.False(ProxyProbe.IsTcpBasedServer(new NetZapret.Subscriptions.ProxyServer
+        {
+            Protocol = NetZapret.Subscriptions.ProxyProtocol.Hysteria2,
+            Tag = "h",
+            Host = "1.2.3.4",
+            Port = 443,
+            Credential = "x",
+        }));
+        Assert.False(ProxyProbe.IsTcpBasedServer(new NetZapret.Subscriptions.ProxyServer
+        {
+            Protocol = NetZapret.Subscriptions.ProxyProtocol.Tuic,
+            Tag = "u",
+            Host = "1.2.3.4",
+            Port = 443,
+            Credential = "x",
+        }));
+        Assert.False(ProxyProbe.IsTcpBasedServer(new NetZapret.Subscriptions.ProxyServer
+        {
+            Protocol = NetZapret.Subscriptions.ProxyProtocol.Vless,
+            Tag = "m",
+            Host = "1.2.3.4",
+            Port = 443,
+            Credential = "x",
+            Transport = "mkcp",
+        }));
+    }
 }
