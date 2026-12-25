@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -74,6 +75,8 @@ public partial class UpdateApplyWindow : Window
     private bool _busy;
     private bool _started;
     private DispatcherTimer? _closing;
+
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
 
     public UpdateApplyWindow(ApplyOptions options)
     {
@@ -516,15 +519,21 @@ internal sealed class StepRow
         return row;
     }
 
+    private StepState? _state;
+
     public void Show(StepState state, string? sub)
     {
-        _mark.Child = state switch
+        if (_state != state || _mark.Child is null)
         {
-            StepState.Done => Circle("Accent", ""),
-            StepState.Failed => Circle("Danger", ""),
-            StepState.Running => Spinner(),
-            _ => Circle("Border", null),
-        };
+            _state = state;
+            _mark.Child = state switch
+            {
+                StepState.Done => Circle("Accent", ""),
+                StepState.Failed => Circle("Danger", ""),
+                StepState.Running => Spinner(),
+                _ => Circle("Border", null),
+            };
+        }
 
         if (sub is not null)
         {
@@ -556,18 +565,38 @@ internal sealed class StepRow
             {
                 Text = glyph,
                 FontSize = 12,
-                Foreground = Brushes.White,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
             };
             mark.SetResourceReference(TextBlock.FontFamilyProperty, "IconFont");
+            mark.SetResourceReference(TextBlock.ForegroundProperty, "Backdrop");
             circle.Child = mark;
         }
 
         return circle;
     }
 
-    /// <summary>Кольцо с разрывом, вращается — пока шаг идёт.</summary>
+    private static readonly DoubleCollection SpinnerDash = FreezeCollection(new DoubleCollection([18, 7]));
+
+    private static readonly DoubleAnimation SpinnerAnim = FreezeAnimation(
+        new DoubleAnimation(0, 360, TimeSpan.FromSeconds(1.1))
+        {
+            RepeatBehavior = RepeatBehavior.Forever,
+        });
+
+    private static DoubleCollection FreezeCollection(DoubleCollection c)
+    {
+        c.Freeze();
+        return c;
+    }
+
+    private static DoubleAnimation FreezeAnimation(DoubleAnimation a)
+    {
+        a.Freeze();
+        return a;
+    }
+
+    /// <summary>Кольцо с разрывом, вращается — пока шаг идёт и окно на экране.</summary>
     private static FrameworkElement Spinner()
     {
         var ring = new Ellipse
@@ -575,7 +604,7 @@ internal sealed class StepRow
             Width = 24,
             Height = 24,
             StrokeThickness = 3,
-            StrokeDashArray = new DoubleCollection([18, 7]),
+            StrokeDashArray = SpinnerDash,
             StrokeDashCap = PenLineCap.Round,
             RenderTransformOrigin = new Point(0.5, 0.5),
         };
@@ -584,18 +613,49 @@ internal sealed class StepRow
         var turn = new RotateTransform();
         ring.RenderTransform = turn;
 
-        // Вращаем только при включённых анимациях и снимаем бесконечные часы при выгрузке,
-        // чтобы заменённый шаг не гонял поток отрисовки после завершения.
-        if (Motion.Enabled)
+        bool spinning = false;
+        void Apply(bool active)
         {
-            var anim = new DoubleAnimation(0, 360, TimeSpan.FromSeconds(1.1))
-            {
-                RepeatBehavior = RepeatBehavior.Forever,
-            };
-            anim.Freeze();
-            turn.BeginAnimation(RotateTransform.AngleProperty, anim);
-            ring.Unloaded += (_, _) => turn.BeginAnimation(RotateTransform.AngleProperty, null);
+            bool want = active && Motion.Enabled;
+            if (want == spinning)
+                return;
+
+            spinning = want;
+            if (want)
+                turn.BeginAnimation(RotateTransform.AngleProperty, SpinnerAnim);
+            else
+                turn.BeginAnimation(RotateTransform.AngleProperty, null);
         }
+
+        // Старт сразу, если анимации включены (совместимо с созданием вне дерева),
+        // а OnScreen.Watch и Motion.Changed поставят на паузу при сворачивании/выгрузке/выключении.
+        Apply(true);
+
+        bool seen = true;
+        void OnMotionChanged()
+        {
+            if (ring.Dispatcher.CheckAccess())
+                Apply(seen);
+        }
+
+        OnScreen.Watch(ring, now =>
+        {
+            seen = now;
+            Apply(now);
+        });
+
+        ring.Loaded += (_, _) =>
+        {
+            Motion.Changed -= OnMotionChanged;
+            Motion.Changed += OnMotionChanged;
+        };
+
+        ring.Unloaded += (_, _) =>
+        {
+            Motion.Changed -= OnMotionChanged;
+            seen = false;
+            Apply(false);
+        };
 
         return ring;
     }

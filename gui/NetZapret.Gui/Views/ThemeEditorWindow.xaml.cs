@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.IO;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -127,11 +128,14 @@ public partial class ThemeEditorWindow : Window
     /// <summary>Сохранена копией, потому что правка не читалась.</summary>
     public bool SavedAsCopy { get; private set; }
 
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+
     /// <param name="from">Тема, с которой начинаем.</param>
     /// <param name="editing">Имя папки правимой темы; <c>null</c> — новая.</param>
     public ThemeEditorWindow(Theme from, string? editing)
     {
         InitializeComponent();
+        MaxHeight = Math.Max(MinHeight, SystemParameters.WorkArea.Height - 40);
         HomeMini.LostMouseCapture += (_, _) => _dragging = false;
 
         _from = from;

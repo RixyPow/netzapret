@@ -480,18 +480,34 @@ public partial class VpnView : UserControl, IConfigRefreshable
 
         _exitTimer.Tick += async (_, _) =>
         {
+            if (_exitTickBusy || !IsLoaded)
+                return;
+
+            _exitTickBusy = true;
             try
             {
                 await ShowExitAsync();
+                if (!IsLoaded)
+                    return;
+
                 await ProbeExitAsync();
+                if (!IsLoaded)
+                    return;
+
                 await RefreshMeasuresAsync();
             }
             catch (Exception)
             {
                 // Периодический опрос состояния туннеля не должен ронять окно.
             }
+            finally
+            {
+                _exitTickBusy = false;
+            }
         };
     }
+
+    private bool _exitTickBusy;
 
     private static void CancelSafely(CancellationTokenSource? cts)
     {
@@ -520,6 +536,7 @@ public partial class VpnView : UserControl, IConfigRefreshable
         if (!Dispatcher.CheckAccess() || !IsLoaded)
             return;
 
+        _recentShown = null;
         Reshow();
     }
 
@@ -665,6 +682,9 @@ public partial class VpnView : UserControl, IConfigRefreshable
     /// </remarks>
     private async Task ProbeExitAsync()
     {
+        if (!IsLoaded)
+            return;
+
         var (running, tag, _, _, _, _) = _live;
 
         if (!running || tag is null || _probing || _measuring.Count > 0
@@ -2106,7 +2126,7 @@ public partial class VpnView : UserControl, IConfigRefreshable
 
     private async Task RefreshMeasuresAsync()
     {
-        if (_freshTick++ % FreshEvery != 0 || _measuring.Count > 0 || _refreshingMeasures)
+        if (!IsLoaded || _freshTick++ % FreshEvery != 0 || _measuring.Count > 0 || _refreshingMeasures)
             return;
 
         _refreshingMeasures = true;

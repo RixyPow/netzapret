@@ -112,12 +112,15 @@ public partial class PendingChangesBar : UserControl
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        Motion.Changed -= OnMotionChanged;
+        Motion.Changed += OnMotionChanged;
         Subscribe();
         SyncFromService();
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        Motion.Changed -= OnMotionChanged;
         Unsubscribe();
         DetachPopupOwner();
         _hoverCloseTimer.Stop();
@@ -370,6 +373,14 @@ public partial class PendingChangesBar : UserControl
         BarVisualRoot.BeginAnimation(OpacityProperty, fade);
     }
 
+    private void OnMotionChanged()
+    {
+        if (!Dispatcher.CheckAccess() || !IsLoaded)
+            return;
+
+        SyncSpin();
+    }
+
     /// <summary>Полоса уезжает влево; beginDelay позволяет Popover «вытолкнуть» её с опозданием.</summary>
     private void BeginExitAnimation(TimeSpan? beginDelay = null)
     {
@@ -393,13 +404,15 @@ public partial class PendingChangesBar : UserControl
         BarVisibilityChanged?.Invoke(false);
 
         double offset = _compact ? 66.0 : 236.0;
+        double fromX = BarSlide.X;
+        double fromOpacity = BarVisualRoot.Opacity;
 
-        var slide = new DoubleAnimation(0, -offset, ExitDuration)
+        var slide = new DoubleAnimation(fromX, -offset, ExitDuration)
         {
             EasingFunction = Motion.EaseIn,
             BeginTime = beginDelay ?? TimeSpan.Zero,
         };
-        var fade = new DoubleAnimation(1, 0, new Duration(TimeSpan.FromMilliseconds(240)))
+        var fade = new DoubleAnimation(fromOpacity, 0, new Duration(TimeSpan.FromMilliseconds(240)))
         {
             EasingFunction = Motion.EaseIn,
             BeginTime = beginDelay ?? TimeSpan.Zero,

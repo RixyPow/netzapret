@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -41,6 +42,8 @@ public partial class ColorPickerWindow : Window
         Loaded += (_, _) => Show(updateFields: true);
     }
 
+    protected override AutomationPeer OnCreateAutomationPeer() => WindowAutomation.PeerFor(this);
+
     private static SolidColorBrush FrozenBrush(Color color)
     {
         var b = new SolidColorBrush(color);
@@ -61,8 +64,8 @@ public partial class ColorPickerWindow : Window
         Canvas.SetLeft(SquareMark, _s * Square.ActualWidth - SquareMark.Width / 2);
         Canvas.SetTop(SquareMark, (1 - _v) * Square.ActualHeight - SquareMark.Height / 2);
 
-        // Кольцо тёмное на светлом и светлое на тёмном — иначе теряется.
-        SquareMark.Stroke = _v > 0.6 && _s < 0.4 ? Brushes.Black : Brushes.White;
+        // Кольцо тёмное на светлом и светлое на тёмном — по реальной яркости (жёлтый/бирюзовый тоже светлые).
+        SquareMark.Stroke = color.Luminance > 0.45 ? Brushes.Black : Brushes.White;
 
         Canvas.SetLeft(HueMark, _h / 360 * HueBar.ActualWidth - HueMark.Width / 2);
 
@@ -134,7 +137,10 @@ public partial class ColorPickerWindow : Window
     private void OnFieldKey(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Enter)
+        {
             OnField(sender, e);
+            e.Handled = true;
+        }
     }
 
     /// <summary>Поле правили — пересчитать цвет из него; неразборчивое — вернуть прежнее.</summary>
@@ -153,7 +159,7 @@ public partial class ColorPickerWindow : Window
 
         switch (key)
         {
-            case "hex" when ThemeColor.TryParse("#" + text, out var parsed) && text.Length == 6:
+            case "hex" when ThemeColor.TryParse("#" + text, out var parsed) && (text.Length == 6 || text.Length == 8):
                 next = parsed with { A = _old.A };
                 break;
 

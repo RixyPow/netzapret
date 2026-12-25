@@ -286,7 +286,10 @@ public sealed class DnsPlusUiTests
             var search = (TextBox)picker.FindName("PickerSearch");
 
             Assert.Equal(PlacementMode.Top, popup.Placement);
-            Assert.Equal(280, popup.MaxHeight);
+            // MaxHeight задаётся внутри UiScaleTransform (на PickerPopupShell), а не на внешнем Popup,
+            // чтобы при масштабе > 100 % строка поиска внизу не обрезалась.
+            Assert.Equal(280, picker.PopupMaxHeight);
+            Assert.Equal(280, ((FrameworkElement)picker.FindName("PickerPopupShell")).MaxHeight);
 
             // Поиск по названию "quad" фильтрует список, не переключая верхний ComboBox.
             window.FilterResolverList("quad");

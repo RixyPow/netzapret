@@ -29,9 +29,9 @@
 
         <Grid Grid.Row="1" Margin="0,18,0,0">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" MinWidth="320" />
+                <ColumnDefinition Width="*" MinWidth="280" />
                 <ColumnDefinition Width="14" />
-                <ColumnDefinition Width="300" />
+                <ColumnDefinition Width="280" />
             </Grid.ColumnDefinitions>
 
             <!-- Шаги. -->
@@ -52,7 +52,9 @@
 
                     <TextBlock x:Name="NotesTitle" Text="Что нового" FontSize="15" FontWeight="SemiBold" />
 
-                    <StackPanel Grid.Row="1" x:Name="Notes" Margin="0,12,0,0" />
+                    <ScrollViewer Grid.Row="1" Margin="0,12,0,0" VerticalScrollBarVisibility="Auto" Focusable="False">
+                        <StackPanel x:Name="Notes" />
+                    </ScrollViewer>
 
                     <TextBlock Grid.Row="2" HorizontalAlignment="Right" Margin="0,10,0,0">
                         <Hyperlink x:Name="AllNotes" Click="OnAllNotes" Foreground="{DynamicResource Accent}"
@@ -65,7 +67,7 @@
         <!-- Низ: подсказка, ошибка с кнопками или итог. -->
         <Grid Grid.Row="2" Margin="0,14,0,0">
 
-            <gui:Card x:Name="InfoPanel" Style="{StaticResource Card}" Padding="20,14">
+            <gui:Card x:Name="InfoPanel" Style="{StaticResource Card}" Padding="20,16">
                 <StackPanel Orientation="Horizontal">
                     <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE946;" FontSize="18"
                                VerticalAlignment="Center" Foreground="{DynamicResource Muted}" />
@@ -75,7 +77,7 @@
             </gui:Card>
 
             <StackPanel x:Name="ErrorPanel" Visibility="Collapsed">
-                <gui:Card Style="{StaticResource Card}" Padding="20,14" BorderBrush="{DynamicResource Danger}">
+                <gui:Card Style="{StaticResource Card}" Padding="20,16" BorderBrush="{DynamicResource Danger}">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
@@ -85,7 +87,7 @@
                         <Border Width="26" Height="26" CornerRadius="13" Background="{DynamicResource Danger}"
                                 VerticalAlignment="Top" Margin="0,1,14,0">
                             <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE711;" FontSize="12"
-                                       Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                       Foreground="{DynamicResource Backdrop}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
 
                         <StackPanel Grid.Column="1">
@@ -104,17 +106,17 @@
 
                 <StackPanel x:Name="ErrorButtons" Orientation="Horizontal" Margin="0,12,0,0">
                     <Button x:Name="RetryButton" Style="{StaticResource Primary}" Content="Повторить"
-                            Padding="22,9" Margin="0,0,10,0" Click="OnRetry" />
+                            Padding="22,8" Margin="0,0,10,0" Click="OnRetry" />
                     <Button x:Name="RollBackButton" Style="{StaticResource Ghost}" Content="Вернуть прежнюю"
-                            Padding="18,9" Margin="0,0,10,0" Click="OnRollBack" />
+                            Padding="18,8" Margin="0,0,10,0" Click="OnRollBack" />
                     <Button x:Name="AsIsButton" Style="{StaticResource Ghost}" Content="Запустить как есть"
-                            Padding="18,9" Click="OnAsIs"
+                            Padding="18,8" Click="OnAsIs"
                             ToolTip="Часть файлов уже новая, часть осталась прежней — программа может работать неверно" />
                 </StackPanel>
             </StackPanel>
 
             <StackPanel x:Name="DonePanel" Visibility="Collapsed">
-                <gui:Card Style="{StaticResource Card}" Padding="20,14">
+                <gui:Card Style="{StaticResource Card}" Padding="20,16">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
@@ -135,7 +137,7 @@
                         </StackPanel>
 
                         <Button Grid.Column="2" x:Name="OpenButton" Style="{StaticResource Primary}"
-                                Content="Открыть сейчас" Padding="22,9" VerticalAlignment="Center" Click="OnOpenNow" />
+                                Content="Открыть сейчас" Padding="22,8" VerticalAlignment="Center" Click="OnOpenNow" />
                     </Grid>
                 </gui:Card>
 

@@ -202,7 +202,7 @@
                                 <Slider Grid.Column="1" x:Name="SizeSlider" Minimum="0.2" Maximum="3"
                                         VerticalAlignment="Center" ValueChanged="OnSize" />
                                 <TextBlock Grid.Column="2" x:Name="SizeText" Style="{StaticResource Mono}"
-                                           Width="52" TextAlignment="Right" VerticalAlignment="Center" />
+                                           MinWidth="64" Margin="8,0,0,0" TextAlignment="Right" VerticalAlignment="Center" />
                             </Grid>
 
                             <Button Style="{StaticResource Ghost}" Content="Как было: по высоте, посередине колонки"

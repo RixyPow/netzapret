@@ -145,8 +145,15 @@ public partial class OnboardingView : UserControl
 
         StepLabel.Text = $"Шаг {step} из {LastStep}";
 
-        // Направленный сдвиг: вперёд шаг въезжает справа, назад — слева.
-        double dx = step < previous ? -20 : 20;
+        // Снимаем незавершённые анимации со скрытых панелей шагов; при первом
+        // открытии мастера (step == previous) проявляем шаг 1 без бокового сдвига.
+        for (int i = 1; i <= LastStep; i++)
+        {
+            if (i != step)
+                Motion.Cancel(Panel(i));
+        }
+
+        double dx = step == previous ? 0 : (step < previous ? -20 : 20);
         Arrive(Panel(step), dx);
 
         if (step == 2)

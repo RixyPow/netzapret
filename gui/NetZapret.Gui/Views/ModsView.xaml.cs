@@ -162,6 +162,8 @@ public sealed record InstalledModRow : System.ComponentModel.INotifyPropertyChan
 
     public Visibility UpdateShown => string.IsNullOrWhiteSpace(UpdateLabel) ? Visibility.Collapsed : Visibility.Visible;
 
+    public bool UpdateEnabled { get; init; } = true;
+
     public string? IconGlyph { get; init; }
 
     public Geometry? IconGeometry { get; init; }
@@ -698,6 +700,7 @@ public partial class ModsView : UserControl
             FirstTabKey = entry.Tabs.FirstOrDefault()?.SectionKey,
             HasSettings = entry.HasSettingsView,
             UpdateLabel = updateLabel,
+            UpdateEnabled = !_busyDownloads.ContainsKey(entry.Installed.Id),
             IconGlyph = icon.Kind == ModIconKind.Glyph ? icon.Glyph : null,
             IconGeometry = icon.Kind == ModIconKind.Geometry ? icon.Geometry : null,
             IconImage = icon.Kind == ModIconKind.Image ? icon.Image : null,
@@ -731,6 +734,7 @@ public partial class ModsView : UserControl
     private async Task RefreshAsync(CancellationToken token)
     {
         RefreshButton.IsEnabled = false;
+        _fileIconCache.Clear();
 
         try
         {
@@ -953,6 +957,7 @@ public partial class ModsView : UserControl
         finally
         {
             _busyDownloads.Remove(mod.Id);
+            _fileIconCache.Clear();
 
             if (!token.IsCancellationRequested && IsLoaded)
                 RenderAll();
@@ -1007,6 +1012,8 @@ public partial class ModsView : UserControl
         }
 
         ShowStatus(attempt.Message);
+        if (!attempt.Ok)
+            RenderAll();
     }
 
     private void OnDeleteMod(object sender, RoutedEventArgs e)

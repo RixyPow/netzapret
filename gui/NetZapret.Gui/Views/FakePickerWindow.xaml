@@ -27,12 +27,13 @@
         </StackPanel>
 
         <TextBox Grid.Row="1" x:Name="Search" Margin="0,16,0,0" TextChanged="OnSearch"
+                 gui:Hint.Search="True" gui:Hint.Clearable="True"
                  gui:Hint.Text="Поиск по имени…" />
 
         <TextBlock Grid.Row="2" x:Name="Status" Style="{StaticResource Caption}" Margin="4,8,0,8"
                    TextWrapping="Wrap" />
 
-        <ScrollViewer Grid.Row="3" Style="{StaticResource PageScroll}">
+        <ScrollViewer Grid.Row="3" Style="{StaticResource PageScroll}" Margin="0,0,-18,0" Padding="0,0,18,0">
             <ItemsControl x:Name="List">
                 <ItemsControl.ItemTemplate>
                     <DataTemplate>

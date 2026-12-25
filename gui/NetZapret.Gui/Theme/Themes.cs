@@ -233,7 +233,7 @@ public static class Themes
             if (problems.Count == 0)
             {
                 Swap(dictionary, notify: false);
-                Glass.Set(dictionary["GlassImage"] as ImageSource, System.Windows.Media.Stretch.UniformToFill);
+                ApplyGlass(dictionary, pending.Theme);
                 BackdropVideo.Take(dictionary);
                 Current = pending.WantedId;
                 WideHome = pending.Theme.HomeWide;
@@ -282,7 +282,7 @@ public static class Themes
                 if (problems.Count == 0)
                 {
                     Swap(dictionary, notify: false);
-                    Glass.Set(dictionary["GlassImage"] as ImageSource, System.Windows.Media.Stretch.UniformToFill);
+                    ApplyGlass(dictionary, theme);
                     BackdropVideo.Take(dictionary);
                     Current = wanted;
                     WideHome = theme.HomeWide;
@@ -304,15 +304,43 @@ public static class Themes
         return ApplyFallback(wanted, load.Theme, look, problems);
     }
 
+    private static void ApplyGlass(ResourceDictionary dictionary, Theme theme)
+    {
+        var fit = theme.Background?.Fit ?? BackgroundFit.Cover;
+        var (stretch, tile) = fit switch
+        {
+            BackgroundFit.Contain => (System.Windows.Media.Stretch.Uniform, TileMode.None),
+            BackgroundFit.Tile => (System.Windows.Media.Stretch.None, TileMode.Tile),
+            _ => (System.Windows.Media.Stretch.UniformToFill, TileMode.None),
+        };
+        Glass.Set(dictionary["GlassImage"] as ImageSource, stretch, tile);
+    }
+
     private static ThemeApplied ApplyFallback(string wanted, Theme? theme, Appearance look, List<string> problems)
     {
         // Тема не применилась — остаётся встроенная, ближайшая по смыслу:
-        // светлая, если просили её или подложка темы светлая, иначе тёмная.
-        var fallback = wanted == "light" || theme?.Colors[ThemeSlots.Backdrop].Luminance > 0.5
+        // светлая, если просили её или подложка темы светлая (общий порог > 0.4, как в IsDark/Lift.For).
+        var fallback = wanted == "light" || theme?.Colors[ThemeSlots.Backdrop].Luminance > 0.4
             ? LightPath
             : DarkPath;
 
         var builtIn = new ResourceDictionary { Source = new Uri(fallback, UriKind.Absolute) };
+
+        if (fallback == LightPath
+            && builtIn["BackdropColor"] is Color bgColor
+            && builtIn["TextColor"] is Color textColor
+            && builtIn["BorderColor"] is Color borderColor
+            && builtIn["SurfaceColor"] is Color surfColor)
+        {
+            double lum = new ThemeColor(bgColor.A, bgColor.R, bgColor.G, bgColor.B).Luminance;
+            if (Lift.For(textColor, lum) is { } lift)
+            {
+                builtIn[Card.LiftKey] = lift;
+                byte Toward(byte from, byte to) => (byte)Math.Round(from + (to - from) * 0.4);
+                var soft = Color.FromArgb(borderColor.A, Toward(borderColor.R, surfColor.R), Toward(borderColor.G, surfColor.G), Toward(borderColor.B, surfColor.B));
+                builtIn["CardEdge"] = Frozen(new SolidColorBrush(soft));
+            }
+        }
 
         // Масштаб — настройка человека, а не темы: переживает и отказ темы.
         builtIn["UiScaleTransform"] = Scale(look.Scale);
@@ -378,8 +406,9 @@ public static class Themes
                 _pendingBackdrop = null;
                 _backdropLoading = false;
                 Swap(dictionary, notify: false);
-                Glass.Set(dictionary["GlassImage"] as ImageSource, System.Windows.Media.Stretch.UniformToFill);
+                ApplyGlass(dictionary, theme);
                 BackdropVideo.Take(dictionary);
+                WideHome = theme.HomeWide;
                 Changed?.Invoke();
             }
             else

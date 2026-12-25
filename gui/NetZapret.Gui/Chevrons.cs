@@ -34,6 +34,24 @@ internal static class Chevrons
 
     private static readonly Duration TurnDuration = new(TimeSpan.FromMilliseconds(170));
 
+    private static readonly DoubleAnimation OpenAnim = Freeze(new DoubleAnimation(Shut, Open, TurnDuration)
+    {
+        EasingFunction = Motion.EaseOut,
+        FillBehavior = FillBehavior.Stop,
+    });
+
+    private static readonly DoubleAnimation ShutAnim = Freeze(new DoubleAnimation(Open, Shut, TurnDuration)
+    {
+        EasingFunction = Motion.EaseOut,
+        FillBehavior = FillBehavior.Stop,
+    });
+
+    private static DoubleAnimation Freeze(DoubleAnimation animation)
+    {
+        animation.Freeze();
+        return animation;
+    }
+
     /// <summary>Какой угол положен состоянию.</summary>
     public static double Angle(bool open) => open ? Open : Shut;
 
@@ -83,12 +101,24 @@ internal static class Chevrons
             }
         }
 
-        var anim = new DoubleAnimation(from, target, TurnDuration)
+        DoubleAnimation anim;
+        if (open && Math.Abs(from - Shut) < 0.1)
         {
-            EasingFunction = Motion.EaseOut,
-            FillBehavior = FillBehavior.Stop,
-        };
-        anim.Freeze();
+            anim = OpenAnim;
+        }
+        else if (!open && Math.Abs(from - Open) < 0.1)
+        {
+            anim = ShutAnim;
+        }
+        else
+        {
+            anim = Freeze(new DoubleAnimation(from, target, TurnDuration)
+            {
+                EasingFunction = Motion.EaseOut,
+                FillBehavior = FillBehavior.Stop,
+            });
+        }
+
         turn.BeginAnimation(RotateTransform.AngleProperty, anim);
     }
 }

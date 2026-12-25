@@ -180,13 +180,27 @@ public static class ModUi
     /// </summary>
     public static Border Card(UIElement content, string? borderBrushKey = null, Thickness? padding = null)
     {
+        bool native = _createCard is not null;
         var card = _createCard?.Invoke() ?? new Border();
-        card.CornerRadius = new CornerRadius(14);
-        card.BorderThickness = new Thickness(2);
-        card.Padding = padding ?? new Thickness(18, 16, 18, 16);
         card.Child = content;
-        card.SetResourceReference(Border.BackgroundProperty, "Surface");
-        card.SetResourceReference(Border.BorderBrushProperty, borderBrushKey ?? "CardEdge");
+
+        if (!native)
+        {
+            card.CornerRadius = new CornerRadius(14);
+            card.BorderThickness = new Thickness(2);
+            card.Padding = padding ?? new Thickness(18, 16, 18, 16);
+            card.SetResourceReference(Border.BackgroundProperty, "Surface");
+            card.SetResourceReference(Border.BorderBrushProperty, borderBrushKey ?? "CardEdge");
+        }
+        else
+        {
+            // Родной стиль Card уже задаёт Background=Surface (для Glass.cs), CardEdge, CornerRadius и Padding.
+            if (padding is { } customPadding)
+                card.Padding = customPadding;
+            if (borderBrushKey is not null)
+                card.SetResourceReference(Border.BorderBrushProperty, borderBrushKey);
+        }
+
         return card;
     }
 
@@ -276,8 +290,6 @@ public static class ModUi
         var button = new Button
         {
             Content = Icon(icon, size: 15, brushKey: "Text"),
-            Padding = new Thickness(8, 8, 8, 8),
-            MinWidth = 0,
             ToolTip = tooltip,
         };
         button.SetResourceReference(FrameworkElement.StyleProperty, "IconGhost");
@@ -316,6 +328,9 @@ public static class ModUi
             word.Text = on ? "вкл." : "выкл.";
             onChanged(on);
         }, tooltip);
+        // Синхронизируем подпись и при программном изменении IsChecked (без клика).
+        sw.Checked += (_, _) => word.Text = "вкл.";
+        sw.Unchecked += (_, _) => word.Text = "выкл.";
         toggle = sw;
 
         var panel = new StackPanel

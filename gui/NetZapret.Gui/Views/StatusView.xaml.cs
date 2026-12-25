@@ -133,6 +133,7 @@ public partial class StatusView : UserControl, IConfigRefreshable
     /// </para>
     /// </remarks>
     private (double Width, double Height, Rect Tile, object? Source, HomePlacement? Placement, Color Backdrop)? _artApplied;
+    private (Color Backdrop, SolidColorBrush Brush)? _artShadeCache;
 
     private void PlaceArt()
     {
@@ -225,9 +226,14 @@ public partial class StatusView : UserControl, IConfigRefreshable
         ArtGround.Fill = placement is null ? null : TryFindResource(HomePlacement.GroundKey) as Brush;
         Art.OpacityMask = placement is null ? null : HomePlacement.Feather(new Rect(left, top, w, h));
 
-        var shade = new SolidColorBrush(Color.FromArgb((byte)Math.Round(ArtDim * 255), backdrop.R, backdrop.G, backdrop.B));
-        shade.Freeze();
-        ArtShade.Fill = shade;
+        if (_artShadeCache is not { } cachedShade || cachedShade.Backdrop != backdrop)
+        {
+            var shade = new SolidColorBrush(Color.FromArgb((byte)Math.Round(ArtDim * 255), backdrop.R, backdrop.G, backdrop.B));
+            shade.Freeze();
+            cachedShade = (backdrop, shade);
+            _artShadeCache = cachedShade;
+        }
+        ArtShade.Fill = cachedShade.Brush;
     }
 
     /// <summary>
@@ -2248,8 +2254,11 @@ public partial class StatusView : UserControl, IConfigRefreshable
 
     private void OnSiteKey(object sender, System.Windows.Input.KeyEventArgs e)
     {
-        if (e.Key == System.Windows.Input.Key.Enter)
+        if (e.Key == System.Windows.Input.Key.Enter && SiteFixButton.IsEnabled)
+        {
+            e.Handled = true;
             FixSite();
+        }
     }
 
     private void OnSiteFix(object sender, RoutedEventArgs e) => FixSite();

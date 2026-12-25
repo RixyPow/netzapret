@@ -667,8 +667,21 @@ public partial class WatchView : UserControl
         var token = _work.Token;
         _ = Task.Run(() => ReadAsync(watch, token));
 
-        if (_open is { } open)
-            open.Dispatcher.BeginInvoke(() => open.ShowPower(true));
+        WatchView? open;
+        lock (Gate)
+            open = _open;
+
+        if (open is not null)
+        {
+            open.Dispatcher.BeginInvoke(() =>
+            {
+                if (!open.IsLoaded)
+                    return;
+
+                open.ShowPower(true);
+                open.SyncFlushTimer();
+            });
+        }
     }
 
     /// <summary>
@@ -1694,10 +1707,23 @@ public partial class WatchView : UserControl
         try { prevWork?.Cancel(); }
         catch (ObjectDisposedException) { }
 
-        if (_open is { } openView)
-            openView.SyncFlushTimer();
+        var watch = Interlocked.Exchange(ref _watch, null);
 
-        if (Interlocked.Exchange(ref _watch, null) is { } watch)
+        WatchView? openView;
+        lock (Gate)
+            openView = _open;
+
+        // Останавливаем таймер _flush строго ПОСЛЕ обнуления _watch (и на UI-потоке),
+        // иначе SyncFlushTimer видел живой _watch и оставлял 250-мс таймер тикать бесконечно.
+        if (openView is not null)
+        {
+            if (openView.Dispatcher.CheckAccess())
+                openView.SyncFlushTimer();
+            else if (!openView.Dispatcher.HasShutdownStarted && !openView.Dispatcher.HasShutdownFinished)
+                openView.Dispatcher.BeginInvoke(() => openView.SyncFlushTimer());
+        }
+
+        if (watch is not null)
         {
             var before = _stopping;
 

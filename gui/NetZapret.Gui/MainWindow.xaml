@@ -43,8 +43,15 @@
             Боковое меню. Полоса, а не вкладки: разделов девять, и все они
             равноправны — проверку блокировок нельзя прятать глубже
             остальных, она и отличает нас от любого клиента VPN.
+            RailSpacer держит ширину колонки 0, а RailBorder на время
+            сворачивания/разворота режется GPU-клипом вместе со сдвигом SectionArea,
+            чтобы не устраивать 15–30 перекладок окна (ApplyRail).
         -->
-        <Border Grid.Column="0" x:Name="RailBorder" Style="{StaticResource RailPanel}" Width="236">
+        <Border Grid.Column="0" x:Name="RailSpacer" Width="236" IsHitTestVisible="False"
+                Visibility="{Binding Visibility, ElementName=RailBorder}" />
+
+        <Border Grid.Column="0" Grid.ColumnSpan="2" HorizontalAlignment="Left" Panel.ZIndex="1"
+                x:Name="RailBorder" Style="{StaticResource RailPanel}" Width="236">
             <DockPanel LastChildFill="True">
 
                 <!--
@@ -190,7 +197,19 @@
             </DockPanel>
         </Border>
 
+        <!-- Временный разделитель правого края меню на время GPU-сворачивания (220 мс). -->
+        <Border Grid.Column="0" Grid.ColumnSpan="2" HorizontalAlignment="Left" Panel.ZIndex="2"
+                x:Name="RailEdge" Width="1.5" Background="{DynamicResource Border}"
+                IsHitTestVisible="False" Visibility="Collapsed">
+            <Border.RenderTransform>
+                <TranslateTransform x:Name="RailEdgeSlide" X="0" />
+            </Border.RenderTransform>
+        </Border>
+
         <Grid Grid.Column="1" x:Name="SectionArea">
+            <Grid.RenderTransform>
+                <TranslateTransform x:Name="SectionSlide" X="0" />
+            </Grid.RenderTransform>
             <ContentControl x:Name="Section">
                 <views:StatusView />
             </ContentControl>
@@ -217,7 +236,7 @@
                 чтобы карточка не сливалась со стеклом и не теряла ClearType.
             -->
             <Grid x:Name="GreetingToast" Visibility="Collapsed" MaxWidth="500" Margin="0,0,0,12">
-                <Border CornerRadius="14" Background="{DynamicResource Backdrop}" Margin="2">
+                <Border CornerRadius="14" Background="{DynamicResource Backdrop}" Margin="2" CacheMode="BitmapCache">
                     <Border.Effect>
                         <DropShadowEffect po:Freeze="True" BlurRadius="24" ShadowDepth="6" Direction="270" Opacity="0.38" Color="Black" />
                     </Border.Effect>
@@ -272,7 +291,7 @@
                 Сама не уходит, чтобы не потеряться; если движки ожили — прячется сама.
             -->
             <Grid x:Name="ProblemToast" Visibility="Collapsed" MaxWidth="480" Margin="0,0,0,12">
-                <Border CornerRadius="14" Background="{DynamicResource Backdrop}" Margin="2">
+                <Border CornerRadius="14" Background="{DynamicResource Backdrop}" Margin="2" CacheMode="BitmapCache">
                     <Border.Effect>
                         <DropShadowEffect po:Freeze="True" BlurRadius="24" ShadowDepth="6" Direction="270" Opacity="0.38" Color="Black" />
                     </Border.Effect>
@@ -318,7 +337,7 @@
                 заход бывает десяток.
             -->
             <Grid x:Name="Toast" Visibility="Collapsed" MaxWidth="460">
-                <Border CornerRadius="14" Background="{DynamicResource Backdrop}" Margin="2">
+                <Border CornerRadius="14" Background="{DynamicResource Backdrop}" Margin="2" CacheMode="BitmapCache">
                     <Border.Effect>
                         <DropShadowEffect po:Freeze="True" BlurRadius="24" ShadowDepth="6" Direction="270" Opacity="0.38" Color="Black" />
                     </Border.Effect>
@@ -352,7 +371,7 @@
             ввода ровно на строку поиска в меню (OnPaletteOpen) — поиск словно
             раскрывается вниз, как у стенда разработчика.
         -->
-        <Grid x:Name="PaletteLayer" Grid.ColumnSpan="2" Visibility="Collapsed" Background="Transparent"
+        <Grid x:Name="PaletteLayer" Grid.ColumnSpan="2" Panel.ZIndex="10" Visibility="Collapsed" Background="Transparent"
               MouseLeftButtonDown="OnPaletteBackdrop">
             <Grid x:Name="PaletteBox" HorizontalAlignment="Left" VerticalAlignment="Top" Width="560">
                 <Grid.RenderTransform>

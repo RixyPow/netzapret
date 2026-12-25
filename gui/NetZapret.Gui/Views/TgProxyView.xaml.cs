@@ -27,9 +27,15 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
     public TgProxyView()
     {
         InitializeComponent();
-        Loaded += (_, _) => _ = ShowStateAsync();
+        Loaded += (_, _) =>
+        {
+            Motion.Changed -= OnMotionChanged;
+            Motion.Changed += OnMotionChanged;
+            _ = ShowStateAsync();
+        };
         Unloaded += (_, _) =>
         {
+            Motion.Changed -= OnMotionChanged;
             _stateGen++;
             Interlocked.Exchange(ref _tuneWork, null)?.Cancel();
         };
@@ -295,6 +301,29 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
         Pulse(_wantPulse && _seen);
     }
 
+    private static readonly System.Windows.Media.Animation.DoubleAnimation PulseAnim = CreatePulseAnim();
+
+    private static System.Windows.Media.Animation.DoubleAnimation CreatePulseAnim()
+    {
+        var blink = new System.Windows.Media.Animation.DoubleAnimation(1, 0.25, TimeSpan.FromSeconds(0.9))
+        {
+            AutoReverse = true,
+            RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever,
+            EasingFunction = Motion.SineInOut,
+        };
+        System.Windows.Media.Animation.Timeline.SetDesiredFrameRate(blink, 30);
+        blink.Freeze();
+        return blink;
+    }
+
+    private void OnMotionChanged()
+    {
+        if (!Dispatcher.CheckAccess() || !IsLoaded)
+            return;
+
+        Pulse(_wantPulse && _seen);
+    }
+
     private bool _pulsing;
 
     /// <summary>
@@ -321,16 +350,7 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
             return;
         }
 
-        var blink = new System.Windows.Media.Animation.DoubleAnimation(1, 0.25, TimeSpan.FromSeconds(0.9))
-        {
-            AutoReverse = true,
-            RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever,
-            EasingFunction = Motion.SineInOut,
-        };
-
-        System.Windows.Media.Animation.Timeline.SetDesiredFrameRate(blink, 30);
-        blink.Freeze();
-        HealthDot.BeginAnimation(OpacityProperty, blink);
+        HealthDot.BeginAnimation(OpacityProperty, PulseAnim);
     }
 
     /// <summary>Пояснение «Когда он нужен» — по кнопке шапки.</summary>
@@ -341,7 +361,9 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
         HowCard.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         HowButton.Content = open ? "Скрыть пояснение" : "Как это работает?";
         if (open && IsLoaded)
-            Motion.Reveal(HowCard, dy: -6, ms: 170);
+            Motion.Reveal(HowCard, dy: -6, ms: Motion.RevealMs);
+        else
+            Motion.Cancel(HowCard);
     }
 
     /// <summary>Раскрывает или сворачивает блок ручной настройки и текущих параметров прокси.</summary>
@@ -353,7 +375,9 @@ public partial class TgProxyView : UserControl, IConfigRefreshable
         ManualToggleWord.Text = open ? "Скрыть" : "Показать";
         Chevrons.Turn(ManualChevron, open);
         if (open && IsLoaded)
-            Motion.Reveal(ManualBody, dy: -6, ms: 170);
+            Motion.Reveal(ManualBody, dy: -6, ms: Motion.RevealMs);
+        else
+            Motion.Cancel(ManualBody);
     }
 
     private bool? _narrow;

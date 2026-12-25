@@ -58,7 +58,12 @@
                             <ContentPresenter Grid.Column="0" Margin="12,7" VerticalAlignment="Center" />
                             <Path Grid.Column="1" Margin="0,0,12,0" VerticalAlignment="Center"
                                   Data="M 0 0 L 4 4 L 8 0" Stroke="{DynamicResource Muted}"
-                                  StrokeThickness="1.4" />
+                                  StrokeThickness="1.4" RenderTransformOrigin="0.5,0.5">
+                                <Path.RenderTransform>
+                                    <RotateTransform x:Name="PickerArrowRotate"
+                                                     Angle="{Binding IsChecked, RelativeSource={RelativeSource TemplatedParent}, Converter={x:Static gui:ControlsMotion.DropDownAngle}}" />
+                                </Path.RenderTransform>
+                            </Path>
                         </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
@@ -85,7 +90,6 @@
                StaysOpen="False"
                AllowsTransparency="True"
                PopupAnimation="None"
-               MaxHeight="300"
                Opened="OnPopupOpened"
                Closed="OnPopupClosed">
             <Grid x:Name="PickerPopupShell" Margin="0,4,0,0"

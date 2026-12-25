@@ -730,7 +730,8 @@ public partial class CheckView : UserControl
             View.ShowSetup(running);
 
             work = new CancellationTokenSource();
-            Interlocked.Exchange(ref _work, work)?.Cancel();
+            CancelSafely(Interlocked.Exchange(ref _work, work));
+            CancelSafely(Interlocked.Exchange(ref _iconWork, new CancellationTokenSource()));
             _runGen++;
             _running = true;
 
@@ -1203,7 +1204,8 @@ public partial class CheckView : UserControl
         StopButton.IsEnabled = false;
         Say("Прерываю — жду, пока вернутся уже начатые пробы…");
 
-        _work?.Cancel();
+        CancelSafely(_work);
+        CancelSafely(_iconWork);
     }
 
     /// <summary>
@@ -3110,7 +3112,15 @@ public partial class CheckView : UserControl
             return;
 
         var dispatcher = Application.Current?.Dispatcher;
-        var token = _work?.Token ?? CancellationToken.None;
+        CancellationToken token;
+        try
+        {
+            token = _iconWork?.Token ?? CancellationToken.None;
+        }
+        catch (ObjectDisposedException)
+        {
+            token = CancellationToken.None;
+        }
 
         _ = Task.Run(async () =>
         {
@@ -3119,6 +3129,10 @@ public partial class CheckView : UserControl
                 await IconSlots.WaitAsync(token);
             }
             catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (ObjectDisposedException)
             {
                 return;
             }
@@ -3136,12 +3150,18 @@ public partial class CheckView : UserControl
             catch (OperationCanceledException)
             {
             }
+            catch (ObjectDisposedException)
+            {
+            }
             finally
             {
                 IconSlots.Release();
             }
-        }, token);
+        });
     }
+
+    /// <summary>Отдельный токен отмены для фоновой догрузки фавиконок — не освобождается вместе с <c>_work</c>.</summary>
+    private static CancellationTokenSource? _iconWork;
 
     /// <summary>Значки качаются по четыре: прогон добавляет сотню строк за минуту.</summary>
     private static readonly SemaphoreSlim IconSlots = new(4);
@@ -3433,7 +3453,10 @@ public partial class CheckView : UserControl
                 if (!await TunnelProbe.IsUpAsync(healthPort, token))
                 {
                     if (!IsLoaded || token.IsCancellationRequested)
+                    {
+                        row.Paths.Remove(pending);
                         return;
+                    }
 
                     Settle(new DotLine(name,
                         "не проверить: служебный вход туннеля не поднят — движки остановлены или туннеля нет в этом режиме",
@@ -3464,7 +3487,10 @@ public partial class CheckView : UserControl
             }
 
             if (!IsLoaded || token.IsCancellationRequested)
+            {
+                row.Paths.Remove(pending);
                 return;
+            }
 
             var (word, ink) = report.Reach switch
             {
@@ -3492,6 +3518,8 @@ public partial class CheckView : UserControl
         {
             if (IsLoaded)
                 Settle(new DotLine(name, "не удалась: " + ex.GetBaseException().Message, (Brush)FindResource("Warn")));
+            else
+                row.Paths.Remove(pending);
         }
         finally
         {

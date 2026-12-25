@@ -37,12 +37,26 @@ public static class Motion
         set => _overrideForTests.Value = value;
     }
 
+    /// <summary>Вызывается, когда настройка анимаций изменилась в живом окне.</summary>
+    public static event Action? Changed;
+
+    /// <summary>Стандартные длительности общих переходов (мс).</summary>
+    public const int PopupOpenMs = 150;
+    public const int PopupCloseMs = 110;
+    public const int RevealMs = 170;
+
     /// <summary>Анимировать ли сейчас.</summary>
     public static bool Enabled =>
         OverrideForTests ?? ((_setting ??= Read()) && SystemParameters.ClientAreaAnimation);
 
     /// <summary>Перечитать выключатель — после его смены в «Оформлении».</summary>
-    public static void Refresh() => _setting = Read();
+    public static void Refresh()
+    {
+        bool was = Enabled;
+        _setting = Read();
+        if (Enabled != was)
+            Changed?.Invoke();
+    }
 
     private static bool Read()
     {
@@ -366,10 +380,14 @@ public static class Motion
         void Cleanup(object sender, RoutedEventArgs e)
         {
             Detach();
-            // Снимаем 5-секундную страхующую анимацию, чтобы выгруженный раздел
-            // не держался часами WPF до истечения её срока.
+            // Снимаем 5-секундную страхующую анимацию и локальную непрозрачность,
+            // чтобы выгруженный на полпути раздел не держал часы WPF и не залипал
+            // в полупрозрачном состоянии при повторном показе.
             if (GetGeneration(page) == gen)
+            {
                 page.BeginAnimation(UIElement.OpacityProperty, null);
+                page.ClearValue(UIElement.OpacityProperty);
+            }
         }
 
         void Start(object sender, RoutedEventArgs e)
@@ -424,10 +442,12 @@ public static class Motion
         }
 
         double fromOpacity = element.Opacity;
+        // Удерживаем конечные 0 и dy до срабатывания Completed (без FillBehavior.Stop):
+        // Completed сразу снимает часы и прячет элемент, а без Stop исключается
+        // однокадровая вспышка возврата в Opacity=1 между завершением анимации и Collapsed.
         var fade = new DoubleAnimation(fromOpacity, 0, TimeSpan.FromMilliseconds(ms))
         {
             EasingFunction = EaseIn,
-            FillBehavior = FillBehavior.Stop,
         };
 
         TranslateTransform? shift = null;
@@ -444,7 +464,6 @@ public static class Motion
             var slideOut = new DoubleAnimation(shift.Y, dy, TimeSpan.FromMilliseconds(ms))
             {
                 EasingFunction = EaseIn,
-                FillBehavior = FillBehavior.Stop,
             };
             slideOut.Freeze();
             shift.BeginAnimation(TranslateTransform.YProperty, slideOut);

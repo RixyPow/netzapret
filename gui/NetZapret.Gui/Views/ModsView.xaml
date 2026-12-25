@@ -207,7 +207,8 @@
                                                        Margin="0,2,0,0" TextWrapping="Wrap" />
 
                                             <TextBlock Text="{Binding Description}" Margin="0,6,0,0" TextWrapping="Wrap"
-                                                       MaxHeight="42" TextTrimming="CharacterEllipsis"
+                                                       LineHeight="18" LineStackingStrategy="BlockLineHeight" MaxHeight="36"
+                                                       TextTrimming="CharacterEllipsis"
                                                        ToolTip="{Binding Description}"
                                                        Visibility="{Binding DescriptionShown}" />
 
@@ -340,7 +341,8 @@
                                                        Margin="0,2,0,0" TextWrapping="Wrap" />
 
                                             <TextBlock Text="{Binding Description}" Margin="0,6,0,0" TextWrapping="Wrap"
-                                                       MaxHeight="42" TextTrimming="CharacterEllipsis"
+                                                       LineHeight="18" LineStackingStrategy="BlockLineHeight" MaxHeight="36"
+                                                       TextTrimming="CharacterEllipsis"
                                                        ToolTip="{Binding Description}"
                                                        Visibility="{Binding DescriptionShown}" />
 
@@ -356,7 +358,8 @@
                                             <WrapPanel Orientation="Horizontal" Margin="0,12,0,0">
                                                 <Button Style="{StaticResource Primary}" Content="{Binding UpdateLabel}"
                                                         gui:ButtonGlyph.Lead="&#xE896;" Padding="14,8" Margin="0,0,8,4"
-                                                        Tag="{Binding Id}" Click="OnUpdateInstalledMod"
+                                                        Tag="{Binding Id}" IsEnabled="{Binding UpdateEnabled}"
+                                                        Click="OnUpdateInstalledMod"
                                                         Visibility="{Binding UpdateShown}" />
 
                                                 <Button Style="{StaticResource Ghost}" Content="Открыть"
@@ -407,6 +410,8 @@
         <!-- Подсветка зоны перетаскивания архива .nzmod / .zip. -->
         <Grid x:Name="DropOverlay" Visibility="Collapsed" IsHitTestVisible="False">
             <Border Background="{DynamicResource Backdrop}" Opacity="0.72" />
+            <!-- Непрозрачная подложка под Surface, чтобы на стеклянных темах плашка не просвечивала. -->
+            <Border Margin="32,28" CornerRadius="14" Background="{DynamicResource Backdrop}" />
             <Border Margin="32,28" CornerRadius="14" BorderThickness="2"
                     BorderBrush="{DynamicResource Accent}" Background="{DynamicResource Surface}">
                 <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">

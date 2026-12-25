@@ -39,48 +39,51 @@
             </StackPanel>
         </Grid>
 
-        <gui:Card Grid.Row="1" Style="{StaticResource Card}" Margin="0,16,0,0">
-            <Grid>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="*" MinHeight="96" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                </Grid.RowDefinitions>
+        <ScrollViewer Grid.Row="1" Style="{StaticResource PageScroll}" Margin="0,16,-18,0" Padding="0,0,18,0"
+                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <gui:Card Style="{StaticResource Card}">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" MinHeight="96" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
 
-                <TextBlock Grid.Row="0" Text="Опишите проблему" FontWeight="SemiBold" />
+                    <TextBlock Grid.Row="0" Text="Опишите проблему" FontWeight="SemiBold" />
 
-                <TextBox Grid.Row="1" x:Name="DescriptionBox" Margin="0,8,0,0"
-                         AcceptsReturn="True" TextWrapping="Wrap"
-                         VerticalScrollBarVisibility="Auto"
-                         VerticalContentAlignment="Top"
-                         MaxLength="2000"
-                         TextChanged="OnDescriptionChanged"
-                         gui:Hint.Text="Что именно не работает, с какого времени, открывается ли в инкогнито или через другой пресет…" />
+                    <TextBox Grid.Row="1" x:Name="DescriptionBox" Margin="0,8,0,0"
+                             AcceptsReturn="True" TextWrapping="Wrap"
+                             VerticalScrollBarVisibility="Auto"
+                             VerticalContentAlignment="Top"
+                             MaxLength="2000"
+                             TextChanged="OnDescriptionChanged"
+                             gui:Hint.Text="Что именно не работает, с какого времени, открывается ли в инкогнито или через другой пресет…" />
 
-                <StackPanel Grid.Row="2" Margin="0,14,0,0">
-                    <TextBlock Text="Контакт для ответа (необязательно)" FontWeight="SemiBold" />
-                    <TextBox x:Name="ContactBox" Margin="0,6,0,0" MaxLength="120"
-                             gui:Hint.Text="@ник в Telegram или GitHub — если нужен ответ" />
-                </StackPanel>
+                    <StackPanel Grid.Row="2" Margin="0,14,0,0">
+                        <TextBlock Text="Контакт для ответа (необязательно)" FontWeight="SemiBold" />
+                        <TextBox x:Name="ContactBox" Margin="0,6,0,0" MaxLength="120"
+                                 gui:Hint.Text="@ник в Telegram или GitHub — если нужен ответ" />
+                    </StackPanel>
 
-                <Border Grid.Row="3" Height="1" Background="{DynamicResource Border}" Margin="0,14,0,12" />
+                    <Border Grid.Row="3" Height="1" Background="{DynamicResource Border}" Margin="0,14,0,12" />
 
-                <Grid Grid.Row="4">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
+                    <Grid Grid.Row="4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
 
-                    <TextBlock Grid.Column="0" x:Name="PrivacyNote" Style="{StaticResource Caption}"
-                               TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0" />
+                        <TextBlock Grid.Column="0" x:Name="PrivacyNote" Style="{StaticResource Caption}"
+                                   TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0" />
 
-                    <Button Grid.Column="1" x:Name="OpenArchiveButton" Style="{StaticResource Ghost}"
-                            Content="Показать архив" Click="OnOpenArchive" VerticalAlignment="Center" />
+                        <Button Grid.Column="1" x:Name="OpenArchiveButton" Style="{StaticResource Ghost}"
+                                Content="Показать архив" Click="OnOpenArchive" VerticalAlignment="Center" />
+                    </Grid>
                 </Grid>
-            </Grid>
-        </gui:Card>
+            </gui:Card>
+        </ScrollViewer>
 
         <TextBlock Grid.Row="2" x:Name="StatusText" Style="{StaticResource Caption}"
                    Margin="4,12,4,0" TextWrapping="Wrap" Visibility="Collapsed" />

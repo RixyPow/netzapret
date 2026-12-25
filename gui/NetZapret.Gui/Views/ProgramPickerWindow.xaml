@@ -40,7 +40,8 @@
                       ScrollViewer.CanContentScroll="True">
             <ItemsControl.Template>
                 <ControlTemplate TargetType="ItemsControl">
-                    <ScrollViewer Style="{StaticResource PageScroll}" CanContentScroll="True" Focusable="False">
+                    <ScrollViewer Style="{StaticResource PageScroll}" Margin="0,0,-18,0" Padding="0,0,18,0"
+                                  CanContentScroll="True" Focusable="False">
                         <ItemsPresenter />
                     </ScrollViewer>
                 </ControlTemplate>

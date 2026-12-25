@@ -17,22 +17,19 @@
         <Setter Property="TextOptions.TextRenderingMode" Value="ClearType" />
     </Style>
 
-    <Style x:Key="Title" TargetType="TextBlock">
+    <Style x:Key="Title" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
         <Setter Property="FontFamily" Value="{DynamicResource DisplayFont}" />
-        <Setter Property="Foreground" Value="{DynamicResource Text}" />
         <Setter Property="FontSize" Value="22" />
         <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
 
-    <Style x:Key="Caption" TargetType="TextBlock">
-        <Setter Property="FontFamily" Value="{DynamicResource UiFont}" />
+    <Style x:Key="Caption" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
         <Setter Property="Foreground" Value="{DynamicResource Muted}" />
         <Setter Property="FontSize" Value="12" />
     </Style>
 
-    <Style x:Key="Mono" TargetType="TextBlock">
+    <Style x:Key="Mono" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
         <Setter Property="FontFamily" Value="{DynamicResource MonoFont}" />
-        <Setter Property="Foreground" Value="{DynamicResource Text}" />
         <Setter Property="FontSize" Value="12" />
     </Style>
 
@@ -361,8 +358,8 @@
                             <ToggleButton.Template>
                                 <ControlTemplate TargetType="ToggleButton">
                                     <Border x:Name="Shape"
-                                            Background="{DynamicResource Raised}"
-                                            BorderBrush="{DynamicResource Border}"
+                                            Background="{Binding Background, RelativeSource={RelativeSource AncestorType=ComboBox}}"
+                                            BorderBrush="{Binding BorderBrush, RelativeSource={RelativeSource AncestorType=ComboBox}}"
                                             BorderThickness="1.5" CornerRadius="10">
                                         <Grid>
                                             <Grid.ColumnDefinitions>
@@ -396,6 +393,9 @@
                                         <Trigger Property="IsMouseOver" Value="True">
                                             <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Muted}" />
                                         </Trigger>
+                                        <DataTrigger Binding="{Binding IsDropDownOpen, RelativeSource={RelativeSource AncestorType=ComboBox}}" Value="True">
+                                            <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                                        </DataTrigger>
                                     </ControlTemplate.Triggers>
                                 </ControlTemplate>
                             </ToggleButton.Template>
@@ -433,6 +433,7 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.45" />
+                            <Setter Property="Cursor" Value="Arrow" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -452,12 +453,19 @@
                         <ContentPresenter />
                     </Border>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Raised}" />
+                        </Trigger>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Raised}" />
                         </Trigger>
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Raised}" />
                             <Setter Property="FontWeight" Value="SemiBold" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45" />
+                            <Setter Property="Cursor" Value="Arrow" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -659,6 +667,7 @@
                     <Grid Background="{TemplateBinding Background}">
                         <TextBlock x:Name="HintText" IsHitTestVisible="False" Padding="2,0"
                                    VerticalAlignment="Center" Foreground="{DynamicResource Muted}"
+                                   FontFamily="{TemplateBinding FontFamily}"
                                    FontSize="{TemplateBinding FontSize}" TextTrimming="CharacterEllipsis"
                                    Text="{TemplateBinding local:Hint.Text}" Visibility="Collapsed" />
                         <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" />
@@ -700,6 +709,7 @@
                                        Margin="{TemplateBinding Padding}" Padding="2,0"
                                        VerticalAlignment="Top"
                                        Foreground="{DynamicResource Muted}"
+                                       FontFamily="{TemplateBinding FontFamily}"
                                        FontSize="{TemplateBinding FontSize}"
                                        TextTrimming="CharacterEllipsis"
                                        Text="{TemplateBinding local:Hint.Text}"
@@ -1069,13 +1079,15 @@
 
     <!--
         Полоса прогресса в цветах темы (VpnView, мастера автонастройки): скруглённая
-        дорожка, акцентное заполнение и бегущая полоска в режиме IsIndeterminate.
+        дорожка, акцентное заполнение и бегущая полоска на GPU (TranslateTransform)
+        без PART_GlowRect, чтобы не гонять LayoutUpdated 100+ раз/с по всему окну.
     -->
     <Style TargetType="ProgressBar">
         <Setter Property="Height" Value="6" />
         <Setter Property="Background" Value="{DynamicResource Border}" />
         <Setter Property="Foreground" Value="{DynamicResource Accent}" />
         <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="local:ControlsMotion.SmoothProgressBar" Value="True" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ProgressBar">
@@ -1084,15 +1096,22 @@
                         <Grid>
                             <Border x:Name="PART_Indicator" HorizontalAlignment="Left"
                                     Background="{TemplateBinding Foreground}" CornerRadius="3" />
-                            <Border x:Name="PART_GlowRect" Width="110" HorizontalAlignment="Left"
+                            <Border x:Name="IndeterminateBar" Width="110" HorizontalAlignment="Left"
                                     Background="{TemplateBinding Foreground}" CornerRadius="3"
-                                    Visibility="Collapsed" />
+                                    Visibility="Collapsed">
+                                <Border.RenderTransform>
+                                    <TranslateTransform x:Name="IndeterminateSlide" X="-110" />
+                                </Border.RenderTransform>
+                            </Border>
                         </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsIndeterminate" Value="True">
                             <Setter TargetName="PART_Indicator" Property="Background" Value="Transparent" />
-                            <Setter TargetName="PART_GlowRect" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="IndeterminateBar" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -1115,8 +1134,10 @@
                                 <RepeatButton Command="Slider.DecreaseLarge" Focusable="False" OverridesDefaultStyle="True">
                                     <RepeatButton.Template>
                                         <ControlTemplate TargetType="RepeatButton">
-                                            <Border Height="4" CornerRadius="2,0,0,2" Background="{DynamicResource Accent}"
-                                                    VerticalAlignment="Center" Margin="6,0,0,0" />
+                                            <Border Background="Transparent" Height="16">
+                                                <Border Height="4" CornerRadius="2,0,0,2" Background="{DynamicResource Accent}"
+                                                        VerticalAlignment="Center" Margin="6,0,0,0" />
+                                            </Border>
                                         </ControlTemplate>
                                     </RepeatButton.Template>
                                 </RepeatButton>
@@ -1215,6 +1236,10 @@
                             <Setter TargetName="Row" Property="Background" Value="{DynamicResource Raised}" />
                             <Setter TargetName="Mark" Property="Visibility" Value="Visible" />
                         </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45" />
+                            <Setter Property="Cursor" Value="Arrow" />
+                        </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
@@ -1299,28 +1324,33 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ToolTip">
-                    <Border LayoutTransform="{DynamicResource UiScaleTransform}"
-                            Background="{TemplateBinding Background}"
-                            BorderBrush="{TemplateBinding BorderBrush}"
-                            BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="10" Padding="{TemplateBinding Padding}">
-                        <!--
-                            Перенос — здесь, для строки в ToolTip="…": её
-                            ContentPresenter рисует своим TextBlock без
-                            переноса, и всё длиннее MaxWidth срезалось
-                            («…Нужно, есл» у «Перечитать» — №18, и снимки
-                            владельца 10.10). Значки «i» переносили сами —
-                            у них TextBlock свой. BasedOn — чтобы шрифт
-                            и цвет остались общими.
-                        -->
-                        <ContentPresenter>
-                            <ContentPresenter.Resources>
-                                <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
-                                    <Setter Property="TextWrapping" Value="Wrap" />
-                                </Style>
-                            </ContentPresenter.Resources>
-                        </ContentPresenter>
-                    </Border>
+                    <Grid LayoutTransform="{DynamicResource UiScaleTransform}">
+                        <!-- Непрозрачная подложка под Raised: пользовательская тема с прозрачным Raised не сделает подсказку просвечивающей. -->
+                        <Border CornerRadius="10" Background="{DynamicResource Backdrop}" />
+                        <Border Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="10" Padding="{TemplateBinding Padding}">
+                            <!--
+                                Перенос — здесь, для строки в ToolTip="…": её
+                                ContentPresenter рисует своим TextBlock без
+                                переноса, и всё длиннее MaxWidth срезалось
+                                («…Нужно, есл» у «Перечитать» — №18, и снимки
+                                владельца 10.10). Значки «i» переносили сами —
+                                у них TextBlock свой. BasedOn — чтобы шрифт
+                                и цвет остались общими; FontSize=12 сохраняем явно,
+                                иначе неявный TextBlock перебивает 12 на 13.
+                            -->
+                            <ContentPresenter>
+                                <ContentPresenter.Resources>
+                                    <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                        <Setter Property="FontSize" Value="12" />
+                                        <Setter Property="TextWrapping" Value="Wrap" />
+                                    </Style>
+                                </ContentPresenter.Resources>
+                            </ContentPresenter>
+                        </Border>
+                    </Grid>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
@@ -1480,6 +1510,7 @@
 
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.45" />
+                            <Setter Property="Cursor" Value="Arrow" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -1491,19 +1522,16 @@
         Заголовок группы: тихий, мелкий, над карточкой. Оттуда же —
         он отделяет группы, не занимая карточки собой.
     -->
-    <Style x:Key="GroupHead" TargetType="TextBlock">
-        <Setter Property="FontFamily" Value="{DynamicResource UiFont}" />
+    <Style x:Key="GroupHead" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
         <Setter Property="FontSize" Value="12" />
         <Setter Property="Foreground" Value="{DynamicResource Muted}" />
         <Setter Property="Margin" Value="4,0,0,7" />
     </Style>
 
     <!-- Единый заголовок секции в разделах настроек («Оформление», «Ещё», диалоги, моды). -->
-    <Style x:Key="SectionHeading" TargetType="TextBlock">
-        <Setter Property="FontFamily" Value="{DynamicResource UiFont}" />
+    <Style x:Key="SectionHeading" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
         <Setter Property="FontSize" Value="15" />
         <Setter Property="FontWeight" Value="SemiBold" />
-        <Setter Property="Foreground" Value="{DynamicResource Text}" />
         <Setter Property="Margin" Value="4,22,0,10" />
     </Style>
 
@@ -1522,7 +1550,7 @@
         Плотнее прежнего (20 + строка + 4) — так, как в свёрнутом, владельцу
         и понравилось.
     -->
-    <Style x:Key="RailGroup" TargetType="TextBlock">
+    <Style x:Key="RailGroup" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
         <Setter Property="Foreground" Value="{DynamicResource Faint}" />
         <Setter Property="FontSize" Value="12" />
         <Setter Property="Height" Value="16" />
@@ -1771,11 +1799,17 @@
                             <Setter TargetName="CheckMark" Property="Visibility" Value="Visible" />
                             <Setter TargetName="IconHost" Property="Visibility" Value="Collapsed" />
                         </Trigger>
-                        <Trigger Property="IsHighlighted" Value="True">
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsHighlighted" Value="True" />
+                                <Condition Property="IsEnabled" Value="True" />
+                            </MultiTrigger.Conditions>
                             <Setter TargetName="Row" Property="Background" Value="{DynamicResource Raised}" />
-                        </Trigger>
+                        </MultiTrigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Foreground" Value="{DynamicResource Faint}" />
+                            <Setter Property="Cursor" Value="Arrow" />
+                            <Setter TargetName="IconHost" Property="Opacity" Value="0.45" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -1852,6 +1886,14 @@
                                    ViewportSize="{TemplateBinding ViewportHeight}"
                                    Value="{Binding VerticalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}"
                                    Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}" />
+                        <ScrollBar x:Name="PART_HorizontalScrollBar"
+                                   Orientation="Horizontal"
+                                   VerticalAlignment="Bottom"
+                                   Margin="4,0,18,4"
+                                   Maximum="{TemplateBinding ScrollableWidth}"
+                                   ViewportSize="{TemplateBinding ViewportWidth}"
+                                   Value="{Binding HorizontalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                   Visibility="{TemplateBinding ComputedHorizontalScrollBarVisibility}" />
                     </Grid>
                 </ControlTemplate>
             </Setter.Value>

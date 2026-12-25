@@ -917,18 +917,19 @@ public partial class DesyncView : UserControl, IConfigRefreshable
         // Выбор — окном (FakePickerWindow), а не выпадающим списком: на прозрачном
         // фоне темы список сливался со строками под ним (владелец 03.11).
         var side = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        side.Children.Add(new TextBlock
+        var fakeLabel = new TextBlock
         {
             Text = chosen is null
                 ? (preset == FakeChoice.GameFilterKey ? $"как есть — {Path.GetFileNameWithoutExtension(slot.BlobFile ?? slot.Blob)}" : $"как в пресете — {slot.Blob}")
                 : $"{Path.GetFileNameWithoutExtension(chosen)} вместо {Path.GetFileNameWithoutExtension(slot.BlobFile ?? slot.Blob)}",
             Style = (Style)FindResource("Caption"),
-            Foreground = chosen is null ? (Brush)FindResource("Muted") : (Brush)FindResource("Accent"),
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 12, 0),
-        });
+        };
+        fakeLabel.SetResourceReference(TextBlock.ForegroundProperty, chosen is null ? "Muted" : "Accent");
+        side.Children.Add(fakeLabel);
 
-        var change = new Button { Content = "Сменить…", Style = (Style)FindResource("Ghost"), Padding = new Thickness(14, 7, 14, 7) };
+        var change = new Button { Content = "Сменить…", Style = (Style)FindResource("Ghost"), Padding = new Thickness(14, 8, 14, 8) };
         change.Click += (_, _) =>
         {
             var picker = new FakePickerWindow(slot, offer, chosen, ZapretPaths.Discover()?.Root) { Owner = Window.GetWindow(this) };

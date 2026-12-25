@@ -61,8 +61,10 @@ public sealed class MasonryPanel : Panel
 
     private readonly List<Rect> _places = [];
 
-    /// <summary>Ширина, на которой считались места.</summary>
+    /// <summary>Ширина, число колонок и ширина колонки, на которых считались места.</summary>
     private double _measuredWidth = double.NaN;
+    private int _measuredColumns;
+    private double _measuredColWidth = double.NaN;
 
     private int Columns(double width) =>
         double.IsInfinity(width)
@@ -80,6 +82,8 @@ public sealed class MasonryPanel : Panel
 
         _places.Clear();
         _measuredWidth = available.Width;
+        _measuredColumns = columns;
+        _measuredColWidth = width;
 
         foreach (UIElement child in InternalChildren)
         {
@@ -110,9 +114,38 @@ public sealed class MasonryPanel : Panel
 
     protected override Size ArrangeOverride(Size final)
     {
-        // Ширина при раскладке бывает другой, чем при замере, — считаем места заново.
-        if (_places.Count != InternalChildren.Count || Math.Abs(final.Width - _measuredWidth) > 0.5)
-            MeasureOverride(final);
+        int columns = Columns(final.Width);
+        double colWidth = ColumnSize(final.Width, columns);
+
+        // Если ширина колонки заметно изменилась — замеряем детей заново;
+        // если колонка та же, а изменился только состав или доступная ширина в пределах
+        // доли точки — перекладываем места по уже известному DesiredSize без повторного Measure.
+        if (_places.Count != InternalChildren.Count
+            || columns != _measuredColumns
+            || Math.Abs(colWidth - _measuredColWidth) > 0.5)
+        {
+            if (columns != _measuredColumns || Math.Abs(colWidth - _measuredColWidth) > 0.5 || _places.Count != InternalChildren.Count)
+                MeasureOverride(final);
+        }
+        else if (Math.Abs(final.Width - _measuredWidth) > 0.5)
+        {
+            Span<double> heights = columns <= 8 ? stackalloc double[columns] : new double[columns];
+            _places.Clear();
+            _measuredWidth = final.Width;
+
+            foreach (UIElement child in InternalChildren)
+            {
+                if (child.DesiredSize.Height <= 0)
+                {
+                    _places.Add(Rect.Empty);
+                    continue;
+                }
+
+                int column = Shortest(heights);
+                _places.Add(new Rect(column * (colWidth + Gap), heights[column], colWidth, child.DesiredSize.Height));
+                heights[column] += child.DesiredSize.Height + Gap;
+            }
+        }
 
         for (int i = 0; i < InternalChildren.Count; i++)
         {

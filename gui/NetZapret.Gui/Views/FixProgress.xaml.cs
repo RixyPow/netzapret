@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using NetZapret.Proxy;
 using NetZapret.Supervisor;
 
@@ -32,11 +33,85 @@ public partial class FixProgress : UserControl
     /// <summary>Обработчик починки одного из сторонних ресурсов (задаётся заменой, без накопления подписок).</summary>
     public Action<SiteFixResult>? OnResourceFixed { get; set; }
 
+    private static readonly DoubleAnimation NowSpinAnim = CreateNowSpinAnim();
+
+    private static DoubleAnimation CreateNowSpinAnim()
+    {
+        var anim = new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(1100))
+        {
+            RepeatBehavior = RepeatBehavior.Forever,
+        };
+        anim.Freeze();
+        return anim;
+    }
+
+    private bool _seen;
+    private bool _wantSpin;
+    private bool _spinning;
+
     public FixProgress()
     {
         InitializeComponent();
         Steps.ItemsSource = _rows;
         ResourcesPanel.Fixed += result => OnResourceFixed?.Invoke(result);
+
+        OnScreen.Watch(this, seen =>
+        {
+            _seen = seen;
+            SyncSpin();
+        });
+
+        Loaded += (_, _) =>
+        {
+            Themes.Changed -= OnThemeChanged;
+            Themes.Changed += OnThemeChanged;
+            Motion.Changed -= OnMotionChanged;
+            Motion.Changed += OnMotionChanged;
+            SyncSpin();
+        };
+
+        Unloaded += (_, _) =>
+        {
+            Themes.Changed -= OnThemeChanged;
+            Motion.Changed -= OnMotionChanged;
+            _seen = false;
+            SyncSpin();
+        };
+    }
+
+    private void OnThemeChanged()
+    {
+        if (!Dispatcher.CheckAccess() || !IsLoaded)
+            return;
+
+        foreach (var row in _rows)
+            row.Tone = Brush(row.ToneKey);
+    }
+
+    private void OnMotionChanged()
+    {
+        if (!Dispatcher.CheckAccess() || !IsLoaded)
+            return;
+
+        SyncSpin();
+    }
+
+    private void SyncSpin()
+    {
+        bool want = _wantSpin && _seen && Motion.Enabled;
+        if (want == _spinning)
+            return;
+
+        _spinning = want;
+        if (want)
+        {
+            NowSpin.BeginAnimation(RotateTransform.AngleProperty, NowSpinAnim);
+        }
+        else
+        {
+            NowSpin.BeginAnimation(RotateTransform.AngleProperty, null);
+            NowSpin.Angle = 0;
+        }
     }
 
     /// <summary>Чистит прошлый подбор и показывает ход нового.</summary>
@@ -56,9 +131,12 @@ public partial class FixProgress : UserControl
         ResourcesPanel.Clear();
 
         Visibility = Visibility.Visible;
+        Motion.Cancel(Plate);
         Plate.Visibility = Visibility.Collapsed;
         NowLine.Visibility = Visibility.Visible;
         NowText.Text = "Проверяю…";
+        _wantSpin = true;
+        SyncSpin();
     }
 
     /// <summary>Показывает результаты проверки сторонних ресурсов страницы.</summary>
@@ -86,6 +164,7 @@ public partial class FixProgress : UserControl
                     _recipesRow = new FixStepRow
                     {
                         Glyph = Glyphs.Recipes,
+                        ToneKey = "Muted",
                         Tone = Brush("Muted"),
                         Title = "Рецепты десинка",
                         Weight = FontWeights.SemiBold,
@@ -94,10 +173,12 @@ public partial class FixProgress : UserControl
                     _rows.Add(_recipesRow);
                 }
 
+                string recipeTone = step.Works ? "Accent" : "Danger";
                 _rows.Add(new FixStepRow
                 {
                     Glyph = step.Works ? Glyphs.Ok : Glyphs.No,
-                    Tone = Brush(step.Works ? "Accent" : "Danger"),
+                    ToneKey = recipeTone,
+                    Tone = Brush(recipeTone),
                     Title = step.Recipe,
                     Detail = step.Detail,
                     Indent = new Thickness(24, 0, 0, 0),
@@ -106,17 +187,21 @@ public partial class FixProgress : UserControl
                 int tried = _rows.Count(r => r.Indent.Left > 0);
                 int worked = _rows.Count(r => r.Indent.Left > 0 && r.Glyph == Glyphs.Ok);
 
+                string headerTone = worked > 0 ? "Accent" : "Muted";
                 _recipesRow.Detail = worked > 0 ? $"открыл {tried}-й по счёту" : $"опробовано {tried}, ни один не открыл";
                 _recipesRow.Glyph = worked > 0 ? Glyphs.Ok : Glyphs.Recipes;
-                _recipesRow.Tone = Brush(worked > 0 ? "Accent" : "Muted");
+                _recipesRow.ToneKey = headerTone;
+                _recipesRow.Tone = Brush(headerTone);
                 return;
             }
         }
 
+        string stepTone = skipped ? "Warn" : step.Works ? "Accent" : "Danger";
         _rows.Add(new FixStepRow
         {
             Glyph = skipped ? Glyphs.Warning : step.Works ? Glyphs.Ok : Glyphs.No,
-            Tone = Brush(skipped ? "Warn" : step.Works ? "Accent" : "Danger"),
+            ToneKey = stepTone,
+            Tone = Brush(stepTone),
             Title = StepTitle(step),
             Detail = step.Detail,
             Weight = FontWeights.SemiBold,
@@ -126,6 +211,8 @@ public partial class FixProgress : UserControl
     /// <summary>Подбор кончился: шаги, не пришедшие по ходу, дорисовываются, строка «сейчас» прячется.</summary>
     public void Finish(IReadOnlyList<SiteFixStep> steps)
     {
+        _wantSpin = false;
+        SyncSpin();
         NowLine.Visibility = Visibility.Collapsed;
 
         if (_rows.Count == 0)
@@ -144,8 +231,11 @@ public partial class FixProgress : UserControl
 
     private void ShowChain(TargetReport report)
     {
+        bool wasHidden = ChainBox.Visibility != Visibility.Visible;
         Chain.Report = report;
         ChainBox.Visibility = Visibility.Visible;
+        if (wasHidden && IsLoaded)
+            Motion.Reveal(ChainBox, dy: -4, ms: 150);
 
         if (string.IsNullOrWhiteSpace(report.Host))
         {
@@ -214,12 +304,14 @@ public partial class FixProgress : UserControl
     /// <param name="action">Надпись кнопки на плашке; <c>null</c> — без кнопки.</param>
     public void Outcome(string glyph, string tone, string head, string? note, string? action = null)
     {
-        var brush = Brush(tone);
+        bool wasHidden = Plate.Visibility != Visibility.Visible;
+        _wantSpin = false;
+        SyncSpin();
 
         NowLine.Visibility = Visibility.Collapsed;
         PlateGlyph.Text = glyph;
-        PlateGlyph.Foreground = brush;
-        Plate.BorderBrush = brush;
+        PlateGlyph.SetResourceReference(TextBlock.ForegroundProperty, tone);
+        Plate.SetResourceReference(Border.BorderBrushProperty, tone);
         PlateHead.Text = head;
         PlateNote.Text = note ?? string.Empty;
         PlateNote.Visibility = string.IsNullOrWhiteSpace(note) ? Visibility.Collapsed : Visibility.Visible;
@@ -227,6 +319,9 @@ public partial class FixProgress : UserControl
         PlateAction.Visibility = action is null ? Visibility.Collapsed : Visibility.Visible;
         Plate.Visibility = Visibility.Visible;
         Visibility = Visibility.Visible;
+
+        if (wasHidden && IsLoaded)
+            Motion.Reveal(Plate, dy: -6, ms: Motion.RevealMs);
     }
 
     /// <summary>Что пробовали — словами для строки.</summary>
@@ -279,6 +374,8 @@ public sealed class FixStepRow : System.ComponentModel.INotifyPropertyChanged
         get => _glyph;
         set => Set(ref _glyph, value);
     }
+
+    public string ToneKey { get; set; } = "Muted";
 
     public Brush Tone
     {

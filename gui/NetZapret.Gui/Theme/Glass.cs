@@ -18,9 +18,9 @@ namespace NetZapret.Gui;
 /// сдвигается и кисть.
 /// </para>
 /// <para>
-/// Фон стеклянных элементов задаётся стилем, а не прямо в разметке:
-/// ссылку на ресурс, записанную прямо в элемент, сброс свойства потерял бы,
-/// а стиль после сброса возвращается сам.
+/// Все активные стеклянные карточки главного окна обслуживаются одной общей
+/// подпиской на <c>Root.LayoutUpdated</c> (вместо сотни отдельных обработчиков)
+/// и полностью пропускают обход, когда окно скрыто или свёрнуто.
 /// </para>
 /// </remarks>
 public static class Glass
@@ -41,17 +41,109 @@ public static class Glass
     /// <summary>Укладка той копии — та же, что у фона.</summary>
     public static Stretch Stretch { get; private set; } = Stretch.UniformToFill;
 
+    /// <summary>Режим замощения для тем с укладкой «плиткой».</summary>
+    public static TileMode TileMode { get; private set; } = TileMode.None;
+
+    private static FrameworkElement? _root;
+    private static Window? _rootWindow;
+    private static bool _rootSubscribed;
+    private static readonly List<GlassState> ActiveStates = [];
+
     /// <summary>Слой, на котором лежит фон: от него считается место карточки.</summary>
-    public static FrameworkElement? Root { get; set; }
+    public static FrameworkElement? Root
+    {
+        get => _root;
+        set
+        {
+            if (ReferenceEquals(_root, value))
+                return;
+
+            SetRootTracking(false);
+            _root = value;
+            _rootWindow = value is not null && value.CheckAccess() ? Window.GetWindow(value) : null;
+            SyncRootTracking();
+        }
+    }
 
     private static event Action? Changed;
 
     /// <summary>Новая тема — новое стекло или его отсутствие.</summary>
-    public static void Set(ImageSource? image, Stretch stretch)
+    public static void Set(ImageSource? image, Stretch stretch, TileMode tileMode = TileMode.None)
     {
         Image = image;
         Stretch = stretch;
+        TileMode = tileMode;
         Changed?.Invoke();
+        SyncRootTracking();
+    }
+
+    private static void RegisterActive(GlassState state)
+    {
+        if (!ActiveStates.Contains(state))
+            ActiveStates.Add(state);
+
+        SyncRootTracking();
+    }
+
+    private static void UnregisterActive(GlassState state)
+    {
+        ActiveStates.Remove(state);
+        SyncRootTracking();
+    }
+
+    private static void SyncRootTracking()
+    {
+        bool need = _root is not null && Image is not null && ActiveStates.Count > 0;
+        SetRootTracking(need);
+    }
+
+    private static void SetRootTracking(bool on)
+    {
+        if (on == _rootSubscribed)
+            return;
+
+        if (_root is null)
+        {
+            _rootSubscribed = false;
+            return;
+        }
+
+        if (!_root.CheckAccess())
+        {
+            if (!on)
+                _rootSubscribed = false;
+            return;
+        }
+
+        if (on)
+        {
+            _root.LayoutUpdated += OnRootLayout;
+            _rootSubscribed = true;
+        }
+        else
+        {
+            _root.LayoutUpdated -= OnRootLayout;
+            _rootSubscribed = false;
+        }
+    }
+
+    private static void OnRootLayout(object? sender, EventArgs e)
+    {
+        var root = _root;
+        if (root is null || Image is null || ActiveStates.Count == 0 || !root.IsVisible)
+            return;
+
+        _rootWindow ??= Window.GetWindow(root);
+        if (_rootWindow is { WindowState: WindowState.Minimized })
+            return;
+
+        double rootW = root.ActualWidth;
+        double rootH = root.ActualHeight;
+        if (rootW <= 0 || rootH <= 0)
+            return;
+
+        for (int i = ActiveStates.Count - 1; i >= 0; i--)
+            ActiveStates[i].UpdateViewport(root, rootW, rootH);
     }
 
     private static void OnIsOnChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -81,10 +173,9 @@ public static class Glass
     private sealed class GlassState(Border border)
     {
         private ImageBrush? _brush;
-        private object? _own;
+        private object? _own = DependencyProperty.UnsetValue;
         private bool _attached;
         private Rect _last = Rect.Empty;
-
         private bool _tracking;
 
         public void Attach(object sender, RoutedEventArgs e)
@@ -115,23 +206,15 @@ public static class Glass
             if (!_attached)
                 return;
 
-            bool active = border.IsVisible && Image is not null && Root is not null
-                && Root.Dispatcher == border.Dispatcher && Root.IsAncestorOf(border);
+            var root = _root;
+            bool active = border.IsVisible && Image is not null && root is not null
+                && root.Dispatcher == border.Dispatcher && root.IsAncestorOf(border);
             Track(active);
 
-            if (active && _brush is not null)
-                OnLayout(null, EventArgs.Empty);
+            if (active && _brush is not null && root is not null && root.ActualWidth > 0 && root.ActualHeight > 0)
+                UpdateViewport(root, root.ActualWidth, root.ActualHeight);
         }
 
-        /// <summary>
-        /// Следить за перекладкой окна — только пока стекло есть и карточка видна.
-        /// </summary>
-        /// <remarks>
-        /// LayoutUpdated зовётся на любую перекладку всего окна. Прежде
-        /// каждая карточка подписывалась на него всегда, и в любой теме,
-        /// даже без картинки, сотня карточек «Маршрутов» отвечала на каждое
-        /// движение окна (владелец, 24.09: подвисания интерфейса).
-        /// </remarks>
         private void Track(bool on)
         {
             if (on == _tracking)
@@ -140,9 +223,9 @@ public static class Glass
             _tracking = on;
 
             if (on)
-                border.LayoutUpdated += OnLayout;
+                RegisterActive(this);
             else
-                border.LayoutUpdated -= OnLayout;
+                UnregisterActive(this);
         }
 
         private void Refresh()
@@ -159,17 +242,16 @@ public static class Glass
             if (!border.CheckAccess())
                 return;
 
+            var root = _root;
             // Вторичные окна (редактор тем, настройки, подбор пинов и т. п.) не лежат
             // внутри Root главного окна: без проверки IsAncestorOf кисть стекла
             // оставалась с дефолтным 1×1 Viewport и портила фон их карточек.
-            if (Image is null || Root is null || Root.Dispatcher != border.Dispatcher || !Root.IsAncestorOf(border))
+            if (Image is null || root is null || root.Dispatcher != border.Dispatcher || !root.IsAncestorOf(border))
             {
                 Track(false);
                 Restore();
                 return;
             }
-
-            Track(border.IsVisible);
 
             if (_brush is null)
                 _own = border.ReadLocalValue(Border.BackgroundProperty);
@@ -177,6 +259,7 @@ public static class Glass
             _brush = new ImageBrush(Image)
             {
                 Stretch = Stretch,
+                TileMode = TileMode,
                 ViewportUnits = BrushMappingMode.Absolute,
                 AlignmentX = AlignmentX.Center,
                 AlignmentY = AlignmentY.Center,
@@ -184,15 +267,16 @@ public static class Glass
 
             _last = Rect.Empty;
             border.Background = _brush;
+            Track(border.IsVisible);
 
-            if (border.IsVisible)
-                OnLayout(null, EventArgs.Empty);
+            if (border.IsVisible && root.ActualWidth > 0 && root.ActualHeight > 0)
+                UpdateViewport(root, root.ActualWidth, root.ActualHeight);
         }
 
         /// <summary>Сдвигает кисть так, чтобы кусок стекла совпал с фоном под карточкой.</summary>
-        private void OnLayout(object? sender, EventArgs e)
+        public void UpdateViewport(FrameworkElement root, double rootW, double rootH)
         {
-            if (_brush is null || Root is null || !border.IsVisible || Root.Dispatcher != border.Dispatcher)
+            if (_brush is null || !border.IsVisible || root.Dispatcher != border.Dispatcher)
                 return;
 
             Point at;
@@ -201,7 +285,7 @@ public static class Glass
             {
                 // TransformToAncestor сам проверяет предка за один проход по дереву
                 // (отдельный Root.IsAncestorOf вдвое увеличивал обход на каждом LayoutUpdated).
-                at = border.TransformToAncestor(Root).Transform(new Point(0, 0));
+                at = border.TransformToAncestor(root).Transform(new Point(0, 0));
             }
             catch (InvalidOperationException)
             {
@@ -212,11 +296,13 @@ public static class Glass
             // ImageBrush.Viewport (и MIL-перерисовку) на каждом кадре прокрутки.
             // Запас в 48 точек гарантирует, что карточка обновит кисть ещё до входа в кадр.
             const double margin = 48;
-            if (at.Y + border.ActualHeight < -margin || at.Y > Root.ActualHeight + margin
-                || at.X + border.ActualWidth < -margin || at.X > Root.ActualWidth + margin)
+            if (at.Y + border.ActualHeight < -margin || at.Y > rootH + margin
+                || at.X + border.ActualWidth < -margin || at.X > rootW + margin)
                 return;
 
-            var rect = new Rect(-at.X, -at.Y, Root.ActualWidth, Root.ActualHeight);
+            var rect = TileMode == TileMode.Tile && Image is not null && Image.Width > 0 && Image.Height > 0
+                ? new Rect(-at.X, -at.Y, Image.Width, Image.Height)
+                : new Rect(-at.X, -at.Y, rootW, rootH);
 
             // LayoutUpdated зовётся на любую перекладку окна; кисть
             // трогаем, только когда карточка и правда сдвинулась.
@@ -233,13 +319,17 @@ public static class Glass
                 return;
 
             _brush = null;
+            var own = _own;
+            _own = DependencyProperty.UnsetValue;
 
             // Фон карточек и меню задан стилем, и сброс возвращает к нему;
-            // собственную кисть элемента, если была, ставим обратно.
-            if (_own is Brush own)
-                border.Background = own;
-            else
+            // собственную кисть или локальную ссылку DynamicResource элемента возвращаем на место.
+            if (own == DependencyProperty.UnsetValue)
                 border.ClearValue(Border.BackgroundProperty);
+            else if (own is Brush brush)
+                border.Background = brush;
+            else
+                border.SetValue(Border.BackgroundProperty, own);
         }
     }
 }

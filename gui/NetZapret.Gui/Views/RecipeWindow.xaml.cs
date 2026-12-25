@@ -1224,6 +1224,10 @@ public partial class RecipeWindow : Window
                 if (address is not null)
                     return address;
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception)
             {
                 // Не разрешилось — спросим про предка.

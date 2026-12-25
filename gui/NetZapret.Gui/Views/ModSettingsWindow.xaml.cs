@@ -25,7 +25,8 @@ public partial class ModSettingsWindow : Window
             HeaderPanel.Visibility = Visibility.Collapsed;
             OuterCard.Visibility = Visibility.Collapsed;
             scroll.Background = Brushes.Transparent;
-            scroll.Padding = new Thickness(4, 0, 20, 4);
+            // Запас под тени светлой темы (Lift) и полосу прокрутки PageScroll справа (10 + 8 = 18).
+            scroll.Padding = new Thickness(12, 8, 28, 12);
             FullPageHost.Content = scroll;
             FullPageHost.Visibility = Visibility.Visible;
         }

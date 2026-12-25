@@ -49,8 +49,8 @@ namespace NetZapret.Gui;
 /// </remarks>
 public sealed class TunnelWave : FrameworkElement
 {
-    /// <summary>Кадр волны — не чаще: на 60 Гц каждый кадр, на 144 Гц каждый третий (~48 кадров/с, ровный dt).</summary>
-    private static readonly TimeSpan MinFrame = TimeSpan.FromMilliseconds(15.5);
+    /// <summary>Кадр волны — не чаще: на 60 Гц ровно 30 кадров/с без джиттера пропусков, на 144 Гц ~36 кадров/с с ровным dt.</summary>
+    private static readonly TimeSpan MinFrame = TimeSpan.FromMilliseconds(24);
 
     /// <summary>Шаг ломаной по горизонтали: на 1000 точек ширины — 167 вершин на линию.</summary>
     private const double Step = 6;
@@ -70,6 +70,7 @@ public sealed class TunnelWave : FrameworkElement
     private readonly List<TunnelShape.Packet> _packets = [];
     private readonly List<Point> _points = new(200);
     private readonly Random _random = new(5);
+    private readonly DrawingVisual _visual = new();
 
     // Буферы точек и предвычисленного затухания переиспользуются между кадрами,
     // чтобы анимация не создавала массивы, List<Point> и тысячи вызовов Fade в секунду.
@@ -102,6 +103,7 @@ public sealed class TunnelWave : FrameworkElement
 
     private Color _colour = Colors.Gray;
     private Color _wallColour = Colors.Gray;
+    private (Color Colour, Color Wall, double Pass, bool Idle, bool Flicker, bool Broken, bool Motion)? _staticDrawn;
     private Pen[] _layers = [];
     private Pen? _glow;
     private Pen? _echo;
@@ -112,6 +114,7 @@ public sealed class TunnelWave : FrameworkElement
     {
         IsHitTestVisible = false;
         SnapsToDevicePixels = false;
+        AddVisualChild(_visual);
 
         // Окно спрятано в трей или свёрнуто — кадры отрисовки ему ни к чему.
         // До 09.11 смотрели только IsVisible, а у свёрнутого окна он true:
@@ -119,8 +122,36 @@ public sealed class TunnelWave : FrameworkElement
         OnScreen.Watch(this, seen =>
         {
             _seen = seen;
-            Move(_want && seen, keepWish: true);
+            Move(_want && seen && Motion.Enabled, keepWish: true);
         });
+
+        Loaded += (_, _) => Motion.Changed += OnMotionChanged;
+        Unloaded += (_, _) => Motion.Changed -= OnMotionChanged;
+    }
+
+    protected override int VisualChildrenCount => 1;
+
+    protected override Visual GetVisualChild(int index) =>
+        index == 0 ? _visual : throw new ArgumentOutOfRangeException(nameof(index));
+
+    private void OnMotionChanged()
+    {
+        if (!Dispatcher.CheckAccess() || !IsLoaded)
+            return;
+
+        bool move = !_idle && Motion.Enabled;
+        _want = move;
+        Move(move && _seen);
+
+        if (!_moving)
+        {
+            _pass = _passTarget;
+            _wallShown = _idle ? 0 : 1;
+            _staticDrawn = null;
+            if (_packets.Count == 0)
+                Seed();
+            DrawFrame();
+        }
     }
 
     /// <summary>Элемент на экране: в окне, окно показано и не свёрнуто (<see cref="OnScreen"/>).</summary>
@@ -179,8 +210,17 @@ public sealed class TunnelWave : FrameworkElement
 
         if (!_moving)
         {
-            Seed();
-            InvalidateVisual();
+            var state = (colour, wall, pass, idle, flicker, broken, Motion.Enabled);
+            if (_staticDrawn != state || (!idle && _packets.Count == 0))
+            {
+                _staticDrawn = state;
+                Seed();
+                DrawFrame();
+            }
+        }
+        else
+        {
+            _staticDrawn = null;
         }
     }
 
@@ -236,6 +276,8 @@ public sealed class TunnelWave : FrameworkElement
 
         if (!_moving || _packets.Count == 0)
             Seed();
+
+        DrawFrame();
     }
 
     /// <summary>Высота горба: от трафика, верхушка — чуть ниже надписи над волной.</summary>
@@ -292,7 +334,7 @@ public sealed class TunnelWave : FrameworkElement
         _time += dt;
 
         Advance(dt);
-        InvalidateVisual();
+        DrawFrame();
     }
 
     private void Advance(double dt)
@@ -332,7 +374,18 @@ public sealed class TunnelWave : FrameworkElement
 
     // --- Рисование ----------------------------------------------------------------
 
-    protected override void OnRender(DrawingContext dc)
+    /// <summary>
+    /// Рисует кадр прямо в дочерний <see cref="DrawingVisual"/> вместо <c>InvalidateVisual()</c>:
+    /// канал отрисовки MIL обновляется без захода в <c>ContextLayoutManager</c>, поэтому волна
+    /// не поднимает глобальный <c>LayoutUpdated</c> (и не будит карточки <see cref="Glass"/>) 36 раз/с.
+    /// </summary>
+    private void DrawFrame()
+    {
+        using var dc = _visual.RenderOpen();
+        RenderFrame(dc);
+    }
+
+    internal void RenderFrame(DrawingContext dc)
     {
         double w = ActualWidth, h = ActualHeight;
 
@@ -400,10 +453,20 @@ public sealed class TunnelWave : FrameworkElement
             }
         }
 
+        // В покое волн нет — одна прямая линия без выделения StreamGeometry.
+        if (_idle)
+        {
+            dc.DrawLine(_layers[0], new Point(0, baseline), new Point(w, baseline));
+            return;
+        }
+
         // Форма горба одна на все копии — копия отличается только ростом.
         Array.Clear(_hump, 0, n);
+        double maxHump = 0;
+        int firstActive = n;
+        int lastActive = -1;
 
-        if (!_idle && _packets.Count > 0)
+        if (_packets.Count > 0)
         {
             for (int p = 0; p < _packets.Count; p++)
             {
@@ -422,24 +485,47 @@ public sealed class TunnelWave : FrameworkElement
             }
 
             for (int i = 0; i < n; i++)
-                _hump[i] *= fade[i];
+            {
+                double v = _hump[i] * fade[i];
+                _hump[i] = v;
+                if (v > 0.02)
+                {
+                    if (v > maxHump)
+                        maxHump = v;
+                    if (i < firstActive)
+                        firstActive = i;
+                    lastActive = i;
+                }
+            }
         }
 
-        // Верхняя копия — со свечением под собой; остальные — ниже ростом, сходятся к линии.
-        for (int i = 1; i <= Layers; i++)
+        if (maxHump < 0.05 || lastActive < firstActive)
         {
-            double scale = (double)i / Layers;
-            bool topLayer = i == Layers;
-            var line = Line(xs, baseline, _hump, scale, smooth: topLayer);
+            var start = new Point(xs[0], baseline);
+            var end = new Point(xs[n - 1], baseline);
+            dc.DrawLine(_glow, start, end);
+            dc.DrawLine(_layers[Layers - 1], start, end);
+        }
+        else
+        {
+            // Нижние 8 тонких слоёв рисуем только на участке самого горба и с шагом вдвое реже:
+            // плоскую базу целиком покрывает верхняя линия (1.7 пт, alpha 0.95), а 1 пт веер
+            // с шагом 12 пт визуально неотличим при вдвое меньшем числе вершин и байт в wpfgfx.
+            int fanFrom = Math.Max(0, firstActive - 1);
+            int fanTo = Math.Min(n - 1, lastActive + 1);
 
-            if (topLayer)
-                dc.DrawGeometry(null, _glow, line);
+            for (int i = 1; i < Layers; i++)
+            {
+                double scale = (double)i / Layers;
+                if (maxHump * scale < 0.35)
+                    continue;
 
-            dc.DrawGeometry(null, _layers[i - 1], line);
+                dc.DrawGeometry(null, _layers[i - 1], LineSlice(xs, baseline, _hump, scale, fanFrom, fanTo, stride: 2, smooth: false));
+            }
 
-            // В покое волн нет — одна ровная линия, а не девять друг на друге.
-            if (_idle)
-                break;
+            var topLine = Line(xs, baseline, _hump, 1.0, smooth: true);
+            dc.DrawGeometry(null, _glow, topLine);
+            dc.DrawGeometry(null, _layers[Layers - 1], topLine);
         }
 
         if (_wallShown <= 0)
@@ -520,6 +606,33 @@ public sealed class TunnelWave : FrameworkElement
         using (var context = geometry.Open())
         {
             context.BeginFigure(new Point(xs[0], baseline - rise[0] * scale), false, false);
+            context.PolyLineTo(points, isStroked: true, isSmoothJoin: smooth);
+        }
+
+        geometry.Freeze();
+        return geometry;
+    }
+
+    /// <summary>Ломаная только по активному участку горба (для нижних 1 пт слоёв веера).</summary>
+    private StreamGeometry LineSlice(
+        double[] xs, double baseline, double[] rise, double scale, int from, int to, int stride, bool smooth)
+    {
+        const double Flat = 0.02;
+        var geometry = new StreamGeometry();
+        var points = _points;
+        points.Clear();
+
+        for (int i = from + stride; i < to; i += stride)
+        {
+            if (Math.Abs(rise[i] * scale) >= Flat || Math.Abs(rise[Math.Max(from, i - stride)] * scale) >= Flat)
+                points.Add(new Point(xs[i], baseline - rise[i] * scale));
+        }
+
+        points.Add(new Point(xs[to], baseline - rise[to] * scale));
+
+        using (var context = geometry.Open())
+        {
+            context.BeginFigure(new Point(xs[from], baseline - rise[from] * scale), false, false);
             context.PolyLineTo(points, isStroked: true, isSmoothJoin: smooth);
         }
 

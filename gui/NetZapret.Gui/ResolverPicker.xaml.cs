@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 
 namespace NetZapret.Gui;
@@ -16,12 +17,41 @@ public sealed record ResolverPickerItem(string Tag, string Label, string SearchT
 /// </summary>
 public partial class ResolverPicker : UserControl
 {
+    private static readonly DoubleAnimation ArrowOpenAnim = FreezeAnim(new DoubleAnimation(0, 180, TimeSpan.FromMilliseconds(160))
+    {
+        EasingFunction = Motion.EaseOut,
+        FillBehavior = FillBehavior.Stop,
+    });
+
+    private static readonly DoubleAnimation ArrowCloseAnim = FreezeAnim(new DoubleAnimation(180, 0, TimeSpan.FromMilliseconds(160))
+    {
+        EasingFunction = Motion.EaseOut,
+        FillBehavior = FillBehavior.Stop,
+    });
+
+    private static DoubleAnimation FreezeAnim(DoubleAnimation anim)
+    {
+        anim.Freeze();
+        return anim;
+    }
+
+    private readonly DispatcherTimer _searchDebounce = new() { Interval = TimeSpan.FromMilliseconds(60) };
     private IReadOnlyList<ResolverPickerItem> _items = [];
     private string _selectedTag = string.Empty;
 
     public ResolverPicker()
     {
         InitializeComponent();
+        _searchDebounce.Tick += (_, _) =>
+        {
+            _searchDebounce.Stop();
+            if (!PickerPopup.IsOpen)
+                return;
+
+            PopulateList(PickerSearch.Text);
+            PickerScroll.ScrollToTop();
+        };
+        Unloaded += (_, _) => _searchDebounce.Stop();
     }
 
     /// <summary>Количество доступных пунктов в списке.</summary>
@@ -46,15 +76,11 @@ public partial class ResolverPicker : UserControl
         }
     }
 
-    /// <summary>Максимальная высота выпадающего списка (по умолчанию 300).</summary>
+    /// <summary>Максимальная высота выпадающего списка (в логических точках до масштабирования; по умолчанию 300).</summary>
     public double PopupMaxHeight
     {
-        get => PickerPopup.MaxHeight;
-        set
-        {
-            PickerPopup.MaxHeight = value;
-            PickerPopupShell.MaxHeight = value;
-        }
+        get => PickerPopupShell.MaxHeight;
+        set => PickerPopupShell.MaxHeight = value;
     }
 
     /// <summary>Поднимается, когда пользователь выбрал другой пункт из списка.</summary>
@@ -104,13 +130,15 @@ public partial class ResolverPicker : UserControl
 
     private void OnPopupOpened(object? sender, EventArgs e)
     {
+        _searchDebounce.Stop();
         PopulateList(PickerSearch.Text);
         PickerScroll.ScrollToTop();
+        AnimateArrow(open: true);
         Motion.PopupOpen(
             PickerPopupShell,
             PickerSlide,
             fromY: PickerPopup.Placement == PlacementMode.Top ? 6 : -6,
-            ms: 150);
+            ms: Motion.PopupOpenMs);
         _ = Dispatcher.BeginInvoke(() =>
         {
             PickerSearch.Focus();
@@ -120,12 +148,28 @@ public partial class ResolverPicker : UserControl
 
     private void OnPopupClosed(object? sender, EventArgs e)
     {
+        _searchDebounce.Stop();
         Motion.Cancel(PickerPopupShell);
         PickerSlide.BeginAnimation(TranslateTransform.YProperty, null);
         PickerSlide.Y = 0;
         PickerButton.IsChecked = false;
+        AnimateArrow(open: false);
         if (!string.IsNullOrEmpty(PickerSearch.Text))
             PickerSearch.Text = string.Empty;
+    }
+
+    private void AnimateArrow(bool open)
+    {
+        if (PickerButton.Template?.FindName("PickerArrowRotate", PickerButton) is not RotateTransform rotate)
+            return;
+
+        if (!IsLoaded || !Motion.Enabled)
+        {
+            rotate.BeginAnimation(RotateTransform.AngleProperty, null);
+            return;
+        }
+
+        rotate.BeginAnimation(RotateTransform.AngleProperty, open ? ArrowOpenAnim : ArrowCloseAnim);
     }
 
     private void OnSearchChanged(object sender, TextChangedEventArgs e)
@@ -133,8 +177,16 @@ public partial class ResolverPicker : UserControl
         if (!PickerPopup.IsOpen)
             return;
 
-        PopulateList(PickerSearch.Text);
-        PickerScroll.ScrollToTop();
+        if (string.IsNullOrEmpty(PickerSearch.Text))
+        {
+            _searchDebounce.Stop();
+            PopulateList(string.Empty);
+            PickerScroll.ScrollToTop();
+            return;
+        }
+
+        _searchDebounce.Stop();
+        _searchDebounce.Start();
     }
 
     private void OnSearchKeyDown(object sender, KeyEventArgs e)
@@ -146,12 +198,19 @@ public partial class ResolverPicker : UserControl
             return;
         }
 
-        if (e.Key == Key.Enter
-            && PickerList.Items.Count > 0
-            && PickerList.Items[0] is Button { Tag: string firstTag })
+        if (e.Key == Key.Enter)
         {
-            Pick(firstTag);
-            e.Handled = true;
+            if (_searchDebounce.IsEnabled)
+            {
+                _searchDebounce.Stop();
+                PopulateList(PickerSearch.Text);
+            }
+
+            if (PickerList.Items.Count > 0 && PickerList.Items[0] is Button { Tag: string firstTag })
+            {
+                Pick(firstTag);
+                e.Handled = true;
+            }
         }
     }
 

@@ -495,27 +495,41 @@ public partial class TrayMenu : Window
                 DeleteObject(handle);
             }
 
+            // Размытие в RenderTargetBitmap идёт программно на CPU: уменьшение вдвое
+            // (с пропорциональным радиусом, как в Themes.RenderLayer) ускоряет открытие
+            // меню трея в несколько раз при неотличимом матовом стекле.
+            const double blurScale = 0.5;
+            int scaledW = Math.Max(1, (int)Math.Round(shot.Width * blurScale));
+            int scaledH = Math.Max(1, (int)Math.Round(shot.Height * blurScale));
+
             var image = new Image
             {
                 Source = source,
-                Width = shot.Width,
-                Height = shot.Height,
+                Width = scaledW,
+                Height = scaledH,
+                Stretch = Stretch.Fill,
                 Effect = new BlurEffect
                 {
-                    Radius = BlurRadius,
+                    Radius = BlurRadius * blurScale,
                     KernelType = KernelType.Gaussian,
-                    RenderingBias = RenderingBias.Quality,
+                    RenderingBias = RenderingBias.Performance,
                 },
             };
+            RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.LowQuality);
 
-            var whole = new Size(shot.Width, shot.Height);
+            var whole = new Size(scaledW, scaledH);
             image.Measure(whole);
             image.Arrange(new Rect(whole));
 
-            var rendered = new RenderTargetBitmap(shot.Width, shot.Height, 96, 96, PixelFormats.Pbgra32);
+            var rendered = new RenderTargetBitmap(scaledW, scaledH, 96, 96, PixelFormats.Pbgra32);
             rendered.Render(image);
 
-            var cropped = new CroppedBitmap(rendered, new Int32Rect(x - left, y - top, width, height));
+            int cropX = Math.Clamp((int)Math.Round((x - left) * blurScale), 0, Math.Max(0, scaledW - 1));
+            int cropY = Math.Clamp((int)Math.Round((y - top) * blurScale), 0, Math.Max(0, scaledH - 1));
+            int cropW = Math.Clamp((int)Math.Round(width * blurScale), 1, scaledW - cropX);
+            int cropH = Math.Clamp((int)Math.Round(height * blurScale), 1, scaledH - cropY);
+
+            var cropped = new CroppedBitmap(rendered, new Int32Rect(cropX, cropY, cropW, cropH));
             cropped.Freeze();
 
             var brush = new ImageBrush(cropped) { Stretch = Stretch.Fill };

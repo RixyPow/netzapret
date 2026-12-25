@@ -62,7 +62,7 @@ public partial class SpeedView : UserControl
     private static Shot? _tunnelShot;
     private static Shot? _directShot;
 
-    private readonly Path _value = new();
+    private readonly DialArc _value = new();
     private readonly RotateTransform _needle = new(SpeedGauge.StartAngle, Centre.X, Centre.Y);
 
     /// <summary>
@@ -165,6 +165,7 @@ public partial class SpeedView : UserControl
         Loaded += async (_, _) =>
         {
             _open = this;
+            Motion.Changed += OnMotionChanged;
 
             try
             {
@@ -203,6 +204,7 @@ public partial class SpeedView : UserControl
         // Уход с вкладки замер не останавливает — только отвязывает раздел.
         Unloaded += (_, _) =>
         {
+            Motion.Changed -= OnMotionChanged;
             _watch.Stop();
             _copyReset?.Stop();
             StopFrames();
@@ -210,6 +212,15 @@ public partial class SpeedView : UserControl
             if (_open == this)
                 _open = null;
         };
+    }
+
+    private void OnMotionChanged()
+    {
+        if (!Dispatcher.CheckAccess() || !IsLoaded)
+            return;
+
+        if (!Motion.Enabled && _moving)
+            Move(_target);
     }
 
     private bool _seen;
@@ -511,7 +522,7 @@ public partial class SpeedView : UserControl
         if (_lastStrokeKey != _strokeNow)
         {
             _lastStrokeKey = _strokeNow;
-            _value.SetResourceReference(Shape.StrokeProperty, _strokeNow);
+            _value.SetResourceReference(DialArc.StrokeProperty, _strokeNow);
         }
         Move(_needleNow);
     }
@@ -881,10 +892,7 @@ public partial class SpeedView : UserControl
         track.Opacity = 0.28;
         Dial.Children.Add(track);
 
-        _value.StrokeThickness = Thickness;
-        _value.StrokeStartLineCap = PenLineCap.Round;
-        _value.StrokeEndLineCap = PenLineCap.Round;
-        _value.SetResourceReference(Shape.StrokeProperty, "Accent");
+        _value.SetResourceReference(DialArc.StrokeProperty, "Accent");
         Dial.Children.Add(_value);
 
         for (int i = 0; i < SpeedGauge.Marks.Count; i++)
@@ -972,7 +980,7 @@ public partial class SpeedView : UserControl
             _shown = target;
             double angle = SpeedGauge.Angle(_shown);
             _needle.Angle = angle;
-            _value.Data = Arc(SpeedGauge.StartAngle, angle);
+            _value.Angle = angle;
             return;
         }
 
@@ -1020,19 +1028,98 @@ public partial class SpeedView : UserControl
         }
 
         double next = Motion.Enabled ? _shown + (_target - _shown) * factor : _target;
+        double targetAngle = SpeedGauge.Angle(_target);
+        double nextAngle = SpeedGauge.Angle(next);
 
-        if (Math.Abs(next - _target) < 0.05)
+        if (Math.Abs(next - _target) < 0.05 || Math.Abs(nextAngle - targetAngle) < 0.15)
+        {
             next = _target;
+            nextAngle = targetAngle;
+        }
 
         _shown = next;
-
-        double angle = SpeedGauge.Angle(_shown);
-
-        _needle.Angle = angle;
-        _value.Data = Arc(SpeedGauge.StartAngle, angle);
+        _needle.Angle = nextAngle;
+        _value.Angle = nextAngle;
 
         // Дошла — кадры больше не нужны.
         if (_shown == _target)
             StopFrames();
+    }
+
+    /// <summary>
+    /// Дуга шкалы на дочернем <see cref="DrawingVisual"/> без <see cref="Path.DataProperty"/>
+    /// и без <see cref="UIElement.InvalidateVisual"/>: не поднимает <c>Measure</c>, <c>Arrange</c>
+    /// и глобальный <c>LayoutUpdated</c> на каждом кадре замера скорости.
+    /// </summary>
+    private sealed class DialArc : FrameworkElement
+    {
+        public static readonly DependencyProperty StrokeProperty = DependencyProperty.Register(
+            nameof(Stroke), typeof(Brush), typeof(DialArc),
+            new FrameworkPropertyMetadata(null, OnStrokeChanged));
+
+        private readonly DrawingVisual _visual = new();
+        private double _angle = SpeedGauge.StartAngle;
+        private Pen? _pen;
+
+        public DialArc()
+        {
+            IsHitTestVisible = false;
+            AddVisualChild(_visual);
+        }
+
+        protected override int VisualChildrenCount => 1;
+
+        protected override Visual GetVisualChild(int index) =>
+            index == 0 ? _visual : throw new ArgumentOutOfRangeException(nameof(index));
+
+        public Brush? Stroke
+        {
+            get => (Brush?)GetValue(StrokeProperty);
+            set => SetValue(StrokeProperty, value);
+        }
+
+        public double Angle
+        {
+            get => _angle;
+            set
+            {
+                if (Math.Abs(_angle - value) < 0.05)
+                    return;
+
+                _angle = value;
+                Draw();
+            }
+        }
+
+        private static void OnStrokeChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+        {
+            var arc = (DialArc)d;
+            if (e.NewValue is Brush brush)
+            {
+                var pen = new Pen(brush, Thickness)
+                {
+                    StartLineCap = PenLineCap.Round,
+                    EndLineCap = PenLineCap.Round,
+                };
+                if (pen.CanFreeze)
+                    pen.Freeze();
+                arc._pen = pen;
+            }
+            else
+            {
+                arc._pen = null;
+            }
+
+            arc.Draw();
+        }
+
+        private void Draw()
+        {
+            using var dc = _visual.RenderOpen();
+            if (_pen is null || _angle - SpeedGauge.StartAngle < 0.5)
+                return;
+
+            dc.DrawGeometry(null, _pen, Arc(SpeedGauge.StartAngle, _angle));
+        }
     }
 }

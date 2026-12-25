@@ -363,18 +363,19 @@ public partial class HostsView : UserControl
         if (sender is not FrameworkElement { DataContext: HostsLine line })
             return;
 
-        Toggle([line], enabled: !line.Row.Enabled);
+        if (!Toggle([line], enabled: !line.Row.Enabled) && sender is System.Windows.Controls.Primitives.ToggleButton toggle)
+            toggle.IsChecked = line.Row.Enabled;
     }
 
     /// <summary>Включает или выключает записи — без вопроса: всё возвращается тем же выключателем.</summary>
-    private void Toggle(IReadOnlyList<HostsLine> lines, bool enabled)
+    private bool Toggle(IReadOnlyList<HostsLine> lines, bool enabled)
     {
         var targets = lines.Where(l => l.Row.Enabled != enabled).Select(Key).ToList();
 
         if (targets.Count == 0)
-            return;
+            return true;
 
-        Edit(
+        return Edit(
             () =>
             {
                 var (_, changed) = HostsEditor.SetEnabled(targets, enabled);
@@ -446,7 +447,7 @@ public partial class HostsView : UserControl
     /// Сброс — в фоне: <c>ipconfig /flushdns</c> ждётся до 10 с, и в потоке
     /// окна он однажды и дал секундную запись сторожа подвисаний (см. «Маршруты»).
     /// </remarks>
-    private async void Edit(Func<string> edit, string failure)
+    private bool Edit(Func<string> edit, string failure)
     {
         string said;
 
@@ -457,12 +458,17 @@ public partial class HostsView : UserControl
         catch (Exception ex)
         {
             Say(failure + ": " + ex.GetBaseException().Message);
-            return;
+            return false;
         }
 
         Reload();
         Say(said);
+        _ = FlushDnsSafeAsync();
+        return true;
+    }
 
+    private static async Task FlushDnsSafeAsync()
+    {
         try
         {
             await Task.Run(HostsEditor.FlushDns);

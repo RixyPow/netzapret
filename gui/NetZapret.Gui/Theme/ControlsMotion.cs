@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
@@ -44,12 +45,52 @@ public static class ControlsMotion
             Binding.DoNothing;
     }
 
-    private static readonly Duration SwitchDuration = new(TimeSpan.FromMilliseconds(160));
-    private static readonly Duration ExpanderDuration = new(TimeSpan.FromMilliseconds(170));
+    private const int SwitchDurationMs = 160;
+    private const int ExpanderDurationMs = 170;
+    private const int ComboArrowDurationMs = 160;
+
+    private static readonly Duration SwitchDuration = new(TimeSpan.FromMilliseconds(SwitchDurationMs));
+    private static readonly Duration ExpanderDuration = new(TimeSpan.FromMilliseconds(ExpanderDurationMs));
     private static readonly Duration RailMarkDuration = new(TimeSpan.FromMilliseconds(175));
     private static readonly Duration CheckPopDuration = new(TimeSpan.FromMilliseconds(140));
-    private static readonly Duration ComboArrowDuration = new(TimeSpan.FromMilliseconds(160));
+    private static readonly Duration ComboArrowDuration = new(TimeSpan.FromMilliseconds(ComboArrowDurationMs));
     private static readonly Duration SegmentFadeDuration = new(TimeSpan.FromMilliseconds(150));
+
+    private static readonly DoubleAnimation SwitchToOnAnim = Freeze(new DoubleAnimation(0.0, SwitchKnobTravel, SwitchDuration)
+    {
+        EasingFunction = Motion.EaseOut,
+        FillBehavior = FillBehavior.Stop,
+    });
+
+    private static readonly DoubleAnimation SwitchToOffAnim = Freeze(new DoubleAnimation(SwitchKnobTravel, 0.0, SwitchDuration)
+    {
+        EasingFunction = Motion.EaseOut,
+        FillBehavior = FillBehavior.Stop,
+    });
+
+    private static readonly DoubleAnimation ExpanderOpenAnim = Freeze(new DoubleAnimation(Chevrons.Shut, Chevrons.Open, ExpanderDuration)
+    {
+        EasingFunction = Motion.EaseOut,
+        FillBehavior = FillBehavior.Stop,
+    });
+
+    private static readonly DoubleAnimation ExpanderCloseAnim = Freeze(new DoubleAnimation(Chevrons.Open, Chevrons.Shut, ExpanderDuration)
+    {
+        EasingFunction = Motion.EaseOut,
+        FillBehavior = FillBehavior.Stop,
+    });
+
+    private static readonly DoubleAnimation ComboOpenAnim = Freeze(new DoubleAnimation(0.0, 180.0, ComboArrowDuration)
+    {
+        EasingFunction = Motion.EaseOut,
+        FillBehavior = FillBehavior.Stop,
+    });
+
+    private static readonly DoubleAnimation ComboCloseAnim = Freeze(new DoubleAnimation(180.0, 0.0, ComboArrowDuration)
+    {
+        EasingFunction = Motion.EaseOut,
+        FillBehavior = FillBehavior.Stop,
+    });
 
     private static readonly DoubleAnimation RailMarkAnim = Freeze(new DoubleAnimation(0.3, 1.0, RailMarkDuration)
     {
@@ -113,11 +154,11 @@ public static class ControlsMotion
     {
         private bool _ready;
         private bool _lastChecked;
-        private bool _animating;
-        private int _animGen;
+        private long _animEndTick;
         private object? _lastDataContext;
         private bool _contextSettling;
         private int _contextGen;
+        private TranslateTransform? _slide;
 
         public void Attach()
         {
@@ -142,9 +183,14 @@ public static class ControlsMotion
             _contextSettling = false;
             _contextGen++;
             StopAnimation();
+            _slide = null;
         }
 
-        private void OnLoaded(object sender, RoutedEventArgs e) => SyncImmediate();
+        private void OnLoaded(object sender, RoutedEventArgs e)
+        {
+            _slide = null;
+            SyncImmediate();
+        }
 
         private void OnUnloaded(object sender, RoutedEventArgs e)
         {
@@ -153,6 +199,7 @@ public static class ControlsMotion
             _contextSettling = false;
             _contextGen++;
             StopAnimation();
+            _slide = null;
         }
 
         private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
@@ -194,6 +241,9 @@ public static class ControlsMotion
             StopAnimation();
         }
 
+        private TranslateTransform? FindSlide() =>
+            _slide ??= toggle.Template?.FindName("KnobSlide", toggle) as TranslateTransform;
+
         private void OnToggled(object sender, RoutedEventArgs e)
         {
             bool now = toggle.IsChecked == true;
@@ -218,14 +268,12 @@ public static class ControlsMotion
                 return;
             }
 
-            if (toggle.Template?.FindName("KnobSlide", toggle) is not TranslateTransform slide)
+            if (FindSlide() is not { } slide)
                 return;
 
             double target = now ? SwitchKnobTravel : 0.0;
-            // Триггер шаблона уже переставил базовое значение на target, поэтому при
-            // первом запуске стартуем от прежней стороны, а при перебивании на лету —
-            // от текущей анимированной координаты.
-            double from = _animating ? slide.X : (was ? SwitchKnobTravel : 0.0);
+            bool inFlight = Environment.TickCount64 < _animEndTick && slide.HasAnimatedProperties;
+            double from = inFlight ? slide.X : (was ? SwitchKnobTravel : 0.0);
 
             if (Math.Abs(from - target) < 0.1)
             {
@@ -233,29 +281,30 @@ public static class ControlsMotion
                 return;
             }
 
-            int gen = ++_animGen;
-            _animating = true;
+            _animEndTick = Environment.TickCount64 + SwitchDurationMs;
 
-            var anim = new DoubleAnimation(from, target, SwitchDuration)
+            DoubleAnimation anim;
+            if (!inFlight)
             {
-                EasingFunction = Motion.EaseOut,
-                FillBehavior = FillBehavior.Stop,
-            };
-            anim.Completed += (_, _) =>
+                anim = now ? SwitchToOnAnim : SwitchToOffAnim;
+            }
+            else
             {
-                if (_animGen == gen)
-                    _animating = false;
-            };
+                anim = Freeze(new DoubleAnimation(from, target, SwitchDuration)
+                {
+                    EasingFunction = Motion.EaseOut,
+                    FillBehavior = FillBehavior.Stop,
+                });
+            }
 
             slide.BeginAnimation(TranslateTransform.XProperty, anim);
         }
 
         private void StopAnimation()
         {
-            _animGen++;
-            _animating = false;
+            _animEndTick = 0;
 
-            if (toggle.Template?.FindName("KnobSlide", toggle) is TranslateTransform slide)
+            if (FindSlide() is { } slide)
                 slide.BeginAnimation(TranslateTransform.XProperty, null);
         }
     }
@@ -295,11 +344,12 @@ public static class ControlsMotion
     {
         private bool _ready;
         private bool _lastExpanded;
-        private bool _animating;
-        private int _animGen;
+        private long _animEndTick;
         private object? _lastDataContext;
         private bool _contextSettling;
         private int _contextGen;
+        private RotateTransform? _chevronRotate;
+        private FrameworkElement? _expandSite;
 
         public void Attach()
         {
@@ -324,9 +374,16 @@ public static class ControlsMotion
             _contextSettling = false;
             _contextGen++;
             StopAnimation();
+            _chevronRotate = null;
+            _expandSite = null;
         }
 
-        private void OnLoaded(object sender, RoutedEventArgs e) => SyncImmediate();
+        private void OnLoaded(object sender, RoutedEventArgs e)
+        {
+            _chevronRotate = null;
+            _expandSite = null;
+            SyncImmediate();
+        }
 
         private void OnUnloaded(object sender, RoutedEventArgs e)
         {
@@ -335,6 +392,8 @@ public static class ControlsMotion
             _contextSettling = false;
             _contextGen++;
             StopAnimation();
+            _chevronRotate = null;
+            _expandSite = null;
         }
 
         private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
@@ -402,28 +461,24 @@ public static class ControlsMotion
             if (FindChevronRotate() is { } rotate)
             {
                 double target = now ? Chevrons.Open : Chevrons.Shut;
-                double from = _animating ? rotate.Angle : (was ? Chevrons.Open : Chevrons.Shut);
+                bool inFlight = Environment.TickCount64 < _animEndTick && rotate.HasAnimatedProperties;
+                double from = inFlight ? rotate.Angle : (was ? Chevrons.Open : Chevrons.Shut);
 
                 if (Math.Abs(from - target) >= 0.1)
                 {
-                    int gen = ++_animGen;
-                    _animating = true;
-
-                    var anim = new DoubleAnimation(from, target, ExpanderDuration)
-                    {
-                        EasingFunction = Motion.EaseOut,
-                        FillBehavior = FillBehavior.Stop,
-                    };
-                    anim.Completed += (_, _) =>
-                    {
-                        if (_animGen == gen)
-                            _animating = false;
-                    };
+                    _animEndTick = Environment.TickCount64 + ExpanderDurationMs;
+                    DoubleAnimation anim = !inFlight
+                        ? (now ? ExpanderOpenAnim : ExpanderCloseAnim)
+                        : Freeze(new DoubleAnimation(from, target, ExpanderDuration)
+                        {
+                            EasingFunction = Motion.EaseOut,
+                            FillBehavior = FillBehavior.Stop,
+                        });
                     rotate.BeginAnimation(RotateTransform.AngleProperty, anim);
                 }
             }
 
-            if (expander.Template?.FindName("ExpandSite", expander) is FrameworkElement site)
+            if (FindExpandSite() is { } site)
             {
                 if (now)
                     Motion.Reveal(site, dy: -6, ms: 170);
@@ -434,21 +489,26 @@ public static class ControlsMotion
 
         private RotateTransform? FindChevronRotate()
         {
-            if (expander.Template?.FindName("HeaderToggle", expander) is ToggleButton header)
-                return header.Template?.FindName("ChevronRotate", header) as RotateTransform;
+            if (_chevronRotate is not null)
+                return _chevronRotate;
 
-            return null;
+            if (expander.Template?.FindName("HeaderToggle", expander) is ToggleButton header)
+                _chevronRotate = header.Template?.FindName("ChevronRotate", header) as RotateTransform;
+
+            return _chevronRotate;
         }
+
+        private FrameworkElement? FindExpandSite() =>
+            _expandSite ??= expander.Template?.FindName("ExpandSite", expander) as FrameworkElement;
 
         private void StopAnimation()
         {
-            _animGen++;
-            _animating = false;
+            _animEndTick = 0;
 
             if (FindChevronRotate() is { } rotate)
                 rotate.BeginAnimation(RotateTransform.AngleProperty, null);
 
-            if (expander.Template?.FindName("ExpandSite", expander) is FrameworkElement site)
+            if (FindExpandSite() is { } site)
                 Motion.Cancel(site);
         }
     }
@@ -672,11 +732,12 @@ public static class ControlsMotion
 
     private sealed class ComboAnimState(ComboBox combo)
     {
-        private bool _animating;
-        private int _animGen;
+        private long _animEndTick;
+        private RotateTransform? _arrowRotate;
 
         public void Attach()
         {
+            combo.Loaded += OnLoaded;
             combo.DropDownOpened += OnOpenChanged;
             combo.DropDownClosed += OnOpenChanged;
             combo.Unloaded += OnUnloaded;
@@ -684,13 +745,21 @@ public static class ControlsMotion
 
         public void Detach()
         {
+            combo.Loaded -= OnLoaded;
             combo.DropDownOpened -= OnOpenChanged;
             combo.DropDownClosed -= OnOpenChanged;
             combo.Unloaded -= OnUnloaded;
             StopAnimation();
+            _arrowRotate = null;
         }
 
-        private void OnUnloaded(object sender, RoutedEventArgs e) => StopAnimation();
+        private void OnLoaded(object sender, RoutedEventArgs e) => _arrowRotate = null;
+
+        private void OnUnloaded(object sender, RoutedEventArgs e)
+        {
+            StopAnimation();
+            _arrowRotate = null;
+        }
 
         private void OnOpenChanged(object? sender, EventArgs e)
         {
@@ -705,7 +774,8 @@ public static class ControlsMotion
 
             bool open = combo.IsDropDownOpen;
             double target = open ? 180.0 : 0.0;
-            double from = _animating ? rotate.Angle : (open ? 0.0 : 180.0);
+            bool inFlight = Environment.TickCount64 < _animEndTick && rotate.HasAnimatedProperties;
+            double from = inFlight ? rotate.Angle : (open ? 0.0 : 180.0);
 
             if (Math.Abs(from - target) < 0.1)
             {
@@ -713,37 +783,232 @@ public static class ControlsMotion
                 return;
             }
 
-            int gen = ++_animGen;
-            _animating = true;
+            _animEndTick = Environment.TickCount64 + ComboArrowDurationMs;
+            DoubleAnimation anim = !inFlight
+                ? (open ? ComboOpenAnim : ComboCloseAnim)
+                : Freeze(new DoubleAnimation(from, target, ComboArrowDuration)
+                {
+                    EasingFunction = Motion.EaseOut,
+                    FillBehavior = FillBehavior.Stop,
+                });
 
-            var anim = new DoubleAnimation(from, target, ComboArrowDuration)
-            {
-                EasingFunction = Motion.EaseOut,
-                FillBehavior = FillBehavior.Stop,
-            };
-            anim.Completed += (_, _) =>
-            {
-                if (_animGen == gen)
-                    _animating = false;
-            };
             rotate.BeginAnimation(RotateTransform.AngleProperty, anim);
         }
 
         private RotateTransform? FindArrowRotate()
         {
-            if (combo.Template?.FindName("Toggle", combo) is ToggleButton toggle)
-                return toggle.Template?.FindName("ArrowRotate", toggle) as RotateTransform;
+            if (_arrowRotate is not null)
+                return _arrowRotate;
 
-            return null;
+            if (combo.Template?.FindName("Toggle", combo) is ToggleButton toggle)
+                _arrowRotate = toggle.Template?.FindName("ArrowRotate", toggle) as RotateTransform;
+
+            return _arrowRotate;
         }
 
         private void StopAnimation()
         {
-            _animGen++;
-            _animating = false;
+            _animEndTick = 0;
 
             if (FindArrowRotate() is { } rotate)
                 rotate.BeginAnimation(RotateTransform.AngleProperty, null);
+        }
+    }
+
+    // --- GPU indeterminate ProgressBar (без перекладок Margin) ----------------
+
+    public static readonly DependencyProperty SmoothProgressBarProperty = DependencyProperty.RegisterAttached(
+        "SmoothProgressBar", typeof(bool), typeof(ControlsMotion), new PropertyMetadata(false, OnSmoothProgressBarChanged));
+
+    private static readonly DependencyProperty ProgressBarStateProperty = DependencyProperty.RegisterAttached(
+        "ProgressBarState", typeof(ProgressBarAnimState), typeof(ControlsMotion));
+
+    private static readonly DependencyPropertyDescriptor? IsIndeterminateDescriptor =
+        DependencyPropertyDescriptor.FromProperty(ProgressBar.IsIndeterminateProperty, typeof(ProgressBar));
+
+    public static bool GetSmoothProgressBar(DependencyObject element) => (bool)element.GetValue(SmoothProgressBarProperty);
+
+    public static void SetSmoothProgressBar(DependencyObject element, bool value) => element.SetValue(SmoothProgressBarProperty, value);
+
+    private static void OnSmoothProgressBarChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is not ProgressBar bar)
+            return;
+
+        if (bar.GetValue(ProgressBarStateProperty) is ProgressBarAnimState oldState)
+        {
+            oldState.Detach();
+            bar.ClearValue(ProgressBarStateProperty);
+        }
+
+        if (e.NewValue is true)
+        {
+            var state = new ProgressBarAnimState(bar);
+            bar.SetValue(ProgressBarStateProperty, state);
+            state.Attach();
+        }
+    }
+
+    /// <summary>
+    /// Бегущая полоса <see cref="ProgressBar"/> на <see cref="TranslateTransform.XProperty"/>:
+    /// в отличие от встроенного <c>PART_GlowRect</c> WPF (который анимирует <c>Margin</c>
+    /// и гонит <c>LayoutUpdated</c> по всему окну 100+ раз/с даже в свёрнутом состоянии),
+    /// работает целиком на GPU, замирает при скрытии/сворачивании и слушает <see cref="Motion.Enabled"/>.
+    /// </summary>
+    private sealed class ProgressBarAnimState(ProgressBar bar)
+    {
+        private bool _attached;
+        private bool _seen;
+        private bool _motionSubscribed;
+        private bool _propSubscribed;
+        private double _runningTrackWidth = -1;
+        private double _runningBarWidth = -1;
+        private TranslateTransform? _slide;
+        private FrameworkElement? _capsule;
+
+        public void Attach()
+        {
+            if (_attached)
+                return;
+
+            _attached = true;
+            bar.Loaded += OnLoaded;
+            bar.Unloaded += OnUnloaded;
+            bar.SizeChanged += OnSizeChanged;
+
+            OnScreen.Watch(bar, seen =>
+            {
+                _seen = seen;
+                Sync();
+            });
+
+            if (bar.IsLoaded)
+                OnLoaded(bar, new RoutedEventArgs());
+        }
+
+        public void Detach()
+        {
+            if (!_attached)
+                return;
+
+            _attached = false;
+            bar.Loaded -= OnLoaded;
+            bar.Unloaded -= OnUnloaded;
+            bar.SizeChanged -= OnSizeChanged;
+            UnsubscribeLive();
+            Stop();
+            _slide = null;
+            _capsule = null;
+        }
+
+        private void OnLoaded(object sender, RoutedEventArgs e)
+        {
+            _slide = null;
+            _capsule = null;
+
+            if (!_propSubscribed && IsIndeterminateDescriptor is not null)
+            {
+                IsIndeterminateDescriptor.AddValueChanged(bar, OnIndeterminateChanged);
+                _propSubscribed = true;
+            }
+
+            if (!_motionSubscribed)
+            {
+                Motion.Changed += OnMotionChanged;
+                _motionSubscribed = true;
+            }
+
+            Sync();
+        }
+
+        private void OnUnloaded(object sender, RoutedEventArgs e)
+        {
+            UnsubscribeLive();
+            Stop();
+            _slide = null;
+            _capsule = null;
+        }
+
+        private void UnsubscribeLive()
+        {
+            if (_propSubscribed && IsIndeterminateDescriptor is not null)
+            {
+                IsIndeterminateDescriptor.RemoveValueChanged(bar, OnIndeterminateChanged);
+                _propSubscribed = false;
+            }
+
+            if (_motionSubscribed)
+            {
+                Motion.Changed -= OnMotionChanged;
+                _motionSubscribed = false;
+            }
+        }
+
+        private void OnIndeterminateChanged(object? sender, EventArgs e) => Sync();
+
+        private void OnSizeChanged(object sender, SizeChangedEventArgs e) => Sync();
+
+        private void OnMotionChanged()
+        {
+            if (!bar.Dispatcher.CheckAccess() || !bar.IsLoaded)
+                return;
+
+            Sync();
+        }
+
+        private bool ResolveParts()
+        {
+            _slide ??= bar.Template?.FindName("IndeterminateSlide", bar) as TranslateTransform;
+            _capsule ??= bar.Template?.FindName("IndeterminateBar", bar) as FrameworkElement;
+            return _slide is not null && _capsule is not null;
+        }
+
+        private void Sync()
+        {
+            if (!_attached || !bar.IsLoaded || !ResolveParts())
+                return;
+
+            double trackWidth = bar.ActualWidth;
+            double barWidth = _capsule!.ActualWidth > 0 ? _capsule.ActualWidth : _capsule.Width;
+            if (double.IsNaN(barWidth) || barWidth <= 0)
+                barWidth = 110;
+
+            if (!bar.IsIndeterminate || !_seen || trackWidth <= 0)
+            {
+                Stop();
+                return;
+            }
+
+            if (!Motion.Enabled)
+            {
+                Stop();
+                _slide!.X = Math.Max(0, (trackWidth - barWidth) * 0.5);
+                return;
+            }
+
+            if (_runningTrackWidth == trackWidth && _runningBarWidth == barWidth && _slide!.HasAnimatedProperties)
+                return;
+
+            _runningTrackWidth = trackWidth;
+            _runningBarWidth = barWidth;
+
+            var anim = Freeze(new DoubleAnimation(-barWidth, trackWidth, TimeSpan.FromMilliseconds(1350))
+            {
+                RepeatBehavior = RepeatBehavior.Forever,
+                EasingFunction = Motion.EaseInOut,
+            });
+            _slide!.BeginAnimation(TranslateTransform.XProperty, anim);
+        }
+
+        private void Stop()
+        {
+            _runningTrackWidth = -1;
+            _runningBarWidth = -1;
+            if (_slide is not null)
+            {
+                _slide.BeginAnimation(TranslateTransform.XProperty, null);
+                _slide.X = -110;
+            }
         }
     }
 

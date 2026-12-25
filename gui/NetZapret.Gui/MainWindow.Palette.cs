@@ -29,8 +29,12 @@ public partial class MainWindow
 
     private bool _railCompact;
     private int _railAnimGen;
+    private bool _railAnimating;
+    private RectangleGeometry? _railClip;
     private bool _paletteClosing;
     private int _paletteAnimGen;
+
+    internal bool IsRailAnimating => _railAnimating;
 
     private void OnPaletteOpen(object sender, RoutedEventArgs e) => OpenPalette();
 
@@ -99,17 +103,17 @@ public partial class MainWindow
         }
 
         _paletteClosing = true;
-        var duration = new Duration(TimeSpan.FromMilliseconds(110));
+        var duration = new Duration(TimeSpan.FromMilliseconds(Motion.PopupCloseMs));
 
+        // Без FillBehavior.Stop: Completed снимает часы и сразу сворачивает PaletteLayer,
+        // исключая однокадровую вспышку возврата к Opacity=1.
         var fade = new System.Windows.Media.Animation.DoubleAnimation(PaletteBox.Opacity, 0, duration)
         {
             EasingFunction = Motion.EaseIn,
-            FillBehavior = System.Windows.Media.Animation.FillBehavior.Stop,
         };
         var lift = new System.Windows.Media.Animation.DoubleAnimation(PaletteSlide.Y, -6, duration)
         {
             EasingFunction = Motion.EaseIn,
-            FillBehavior = System.Windows.Media.Animation.FillBehavior.Stop,
         };
         lift.Freeze();
 
@@ -386,7 +390,9 @@ public partial class MainWindow
         int gen = ++_railAnimGen;
 
         double target = compact ? RailNarrow : RailWide;
-        double current = RailBorder.ActualWidth > 0 ? RailBorder.ActualWidth : RailBorder.Width;
+        double current = _railAnimating && _railClip is not null
+            ? _railClip.Rect.Width
+            : (RailBorder.ActualWidth > 0 ? RailBorder.ActualWidth : RailBorder.Width);
         bool moving = animate && Motion.Enabled && RailBorder.IsLoaded && Math.Abs(current - target) > 1;
 
         RailBorder.ClipToBounds = true;
@@ -396,32 +402,95 @@ public partial class MainWindow
 
         if (!moving)
         {
-            RailBorder.BeginAnimation(WidthProperty, null);
-            RailBorder.Width = target;
+            FinishRailAnimation(target);
             return;
         }
 
-        RailBorder.Width = target;
+        // GPU-переход без покадровой анимации Width: максимум одна перекладка содержимого
+        // вместо 15–30 (особенно заметно в «Маршрутах» с сотней карточек MasonryPanel + Glass).
+        _railAnimating = true;
+        double clipH = Math.Max(4096, Root.ActualHeight + 256);
 
-        var motion = new System.Windows.Media.Animation.DoubleAnimation(current, target, RailMotion)
+        // Держим полосу 236 на время шторки, чтобы подписи не дёргались, пока клип едет.
+        RailBorder.BeginAnimation(WidthProperty, null);
+        RailBorder.Width = RailWide;
+
+        // В обоих направлениях держим RailSpacer = RailNarrow во время движения:
+        // при сворачивании SectionArea расширяется один раз сразу и мягко въезжает влево
+        // с (current - 66) до 0; при развороте уже широкая область едет вправо до +170,
+        // а на Completed RailSpacer одним шагом фиксируется на 236.
+        RailSpacer.Width = RailNarrow;
+
+        _railClip ??= new RectangleGeometry();
+        _railClip.BeginAnimation(RectangleGeometry.RectProperty, null);
+        _railClip.Rect = new Rect(0, 0, current, clipH);
+        RailBorder.Clip = _railClip;
+
+        RailEdge.Visibility = Visibility.Visible;
+        RailEdgeSlide.BeginAnimation(TranslateTransform.XProperty, null);
+        RailEdgeSlide.X = current - 1.5;
+
+        double sectionFrom = current - RailNarrow;
+        double sectionTo = target - RailNarrow;
+        SectionSlide.BeginAnimation(TranslateTransform.XProperty, null);
+        SectionSlide.X = sectionFrom;
+
+        var clipAnim = new System.Windows.Media.Animation.RectAnimation(
+            new Rect(0, 0, current, clipH),
+            new Rect(0, 0, target, clipH),
+            RailMotion)
         {
             EasingFunction = Motion.EaseOut,
-            FillBehavior = System.Windows.Media.Animation.FillBehavior.Stop,
         };
 
-        motion.Completed += (_, _) =>
+        var edgeAnim = new System.Windows.Media.Animation.DoubleAnimation(
+            current - 1.5, target - 1.5, RailMotion)
+        {
+            EasingFunction = Motion.EaseOut,
+        };
+        edgeAnim.Freeze();
+
+        var sectionAnim = new System.Windows.Media.Animation.DoubleAnimation(
+            sectionFrom, sectionTo, RailMotion)
+        {
+            EasingFunction = Motion.EaseOut,
+        };
+        sectionAnim.Freeze();
+
+        clipAnim.Completed += (_, _) =>
         {
             if (_railAnimGen != gen)
                 return;
 
-            RailBorder.BeginAnimation(WidthProperty, null);
-            RailBorder.Width = target;
+            FinishRailAnimation(target);
 
             if (compact)
                 ShowRailParts(true);
         };
 
-        RailBorder.BeginAnimation(WidthProperty, motion);
+        _railClip.BeginAnimation(RectangleGeometry.RectProperty, clipAnim);
+        RailEdgeSlide.BeginAnimation(TranslateTransform.XProperty, edgeAnim);
+        SectionSlide.BeginAnimation(TranslateTransform.XProperty, sectionAnim);
+    }
+
+    private void FinishRailAnimation(double target)
+    {
+        _railAnimating = false;
+
+        if (_railClip is not null)
+            _railClip.BeginAnimation(RectangleGeometry.RectProperty, null);
+
+        RailBorder.Clip = null;
+        RailBorder.BeginAnimation(WidthProperty, null);
+        RailBorder.Width = target;
+        RailSpacer.Width = target;
+
+        RailEdgeSlide.BeginAnimation(TranslateTransform.XProperty, null);
+        RailEdgeSlide.X = 0;
+        RailEdge.Visibility = Visibility.Collapsed;
+
+        SectionSlide.BeginAnimation(TranslateTransform.XProperty, null);
+        SectionSlide.X = 0;
     }
 
     /// <summary>Подписи и то, что в свёрнутом меню не помещается; места значков не трогает.</summary>

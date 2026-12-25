@@ -13,6 +13,16 @@
     <UserControl.Resources>
         <!-- Строка с выключателем внутри группы: нажимается вся, лёгкая подсветка при наведении. -->
         <Style x:Key="PlainRow" TargetType="Button">
+            <Style.Resources>
+                <!-- Строка сама приглушается при IsEnabled=False (0.5): не умножаем повторно на 0.45 у вложенного Switch. -->
+                <Style TargetType="ToggleButton" BasedOn="{StaticResource Switch}">
+                    <Style.Triggers>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="1" />
+                        </Trigger>
+                    </Style.Triggers>
+                </Style>
+            </Style.Resources>
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Focusable" Value="False" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />

@@ -272,7 +272,7 @@
                                      IsChecked="True" Padding="12,0" Checked="OnProgramCategoryChanged">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="Запущенные" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
-                                <TextBlock x:Name="CountRunning" Margin="6,0,0,0" Opacity="0.72"
+                                <TextBlock x:Name="CountRunning" Margin="6,0,0,0" FontSize="12" VerticalAlignment="Center"
                                            Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
                             </StackPanel>
                         </RadioButton>
@@ -280,7 +280,7 @@
                                      Padding="12,0" Checked="OnProgramCategoryChanged">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="Игры" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
-                                <TextBlock x:Name="CountGames" Margin="6,0,0,0" Opacity="0.72"
+                                <TextBlock x:Name="CountGames" Margin="6,0,0,0" FontSize="12" VerticalAlignment="Center"
                                            Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
                             </StackPanel>
                         </RadioButton>
@@ -288,7 +288,7 @@
                                      Padding="12,0" Checked="OnProgramCategoryChanged">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="Установленные" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
-                                <TextBlock x:Name="CountInstalled" Margin="6,0,0,0" Opacity="0.72"
+                                <TextBlock x:Name="CountInstalled" Margin="6,0,0,0" FontSize="12" VerticalAlignment="Center"
                                            Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
                             </StackPanel>
                         </RadioButton>
@@ -311,7 +311,8 @@
                           ScrollViewer.CanContentScroll="True">
                 <ItemsControl.Template>
                     <ControlTemplate TargetType="ItemsControl">
-                        <ScrollViewer Style="{StaticResource PageScroll}" CanContentScroll="True" Focusable="False">
+                        <ScrollViewer Style="{StaticResource PageScroll}" Margin="0,0,-18,0" Padding="0,0,18,0"
+                                      CanContentScroll="True" Focusable="False">
                             <ItemsPresenter />
                         </ScrollViewer>
                     </ControlTemplate>
@@ -325,7 +326,7 @@
 
                 <ItemsControl.ItemTemplate>
                     <DataTemplate>
-                        <Button Style="{StaticResource Choice}" Margin="0,0,0,6" Padding="12,9"
+                        <Button Style="{StaticResource Choice}" Margin="0,0,0,6" Padding="12,8"
                                 Click="OnToggleProgramRow" ToolTip="{Binding Path, Mode=OneTime}"
                                 BorderBrush="{Binding RowBorder}"
                                 Opacity="{Binding RowOpacity}">
@@ -460,7 +461,7 @@
                         </Border>
                     </Grid>
 
-                    <ScrollViewer Grid.Row="1" Margin="0,10,0,0" Style="{StaticResource PageScroll}">
+                    <ScrollViewer Grid.Row="1" Margin="0,10,-18,0" Padding="0,0,18,0" Style="{StaticResource PageScroll}">
                         <TextBlock x:Name="FileSummary" Style="{StaticResource Caption}" TextWrapping="Wrap" />
                     </ScrollViewer>
                 </Grid>
@@ -470,7 +471,7 @@
         <!-- Кнопки внизу окна. -->
         <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
             <Button Style="{StaticResource Ghost}" Content="Отмена" IsCancel="True" Margin="0,0,8,0" Click="OnCancel" />
-            <Button x:Name="Confirm" Style="{StaticResource Primary}" Content="Добавить" Click="OnConfirm" />
+            <Button x:Name="Confirm" Style="{StaticResource Primary}" Content="Добавить" IsDefault="True" Click="OnConfirm" />
         </StackPanel>
     </Grid>
 </Window>

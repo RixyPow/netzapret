@@ -120,27 +120,37 @@ public partial class DiscordTuneWindow : Window
     /// <summary>На шаге 4 убирает неактивную «Применить» и делает «Готово» главным действием.</summary>
     internal void SetDoneState(bool done)
     {
+        PrimaryAction.IsDefault = !done;
+        CloseButton.IsDefault = done;
+
         if (done)
         {
             PrimaryAction.Visibility = Visibility.Collapsed;
             CloseButton.Style = (Style)Application.Current.Resources["Primary"];
-            CloseButton.Margin = new Thickness(0);
-            CloseButton.Padding = new Thickness(18, 10, 18, 10);
+            CloseButton.Margin = new Thickness(0, 0, 0, 4);
+            CloseButton.Padding = new Thickness(18, 8, 18, 8);
             CloseButton.Content = "Готово";
         }
         else
         {
             PrimaryAction.Visibility = Visibility.Visible;
             CloseButton.Style = (Style)Application.Current.Resources["Ghost"];
-            CloseButton.Margin = new Thickness(0, 0, 8, 0);
-            CloseButton.Padding = new Thickness(14, 10, 14, 10);
+            CloseButton.Margin = new Thickness(0, 0, 8, 4);
+            CloseButton.Padding = new Thickness(14, 8, 14, 8);
             CloseButton.Content = "Закрыть";
         }
     }
 
+    private int _shownStep = -1;
+
     /// <summary>Полоса шагов: до <paramref name="current"/> — пройдены.</summary>
     private void ShowSteps(int current)
     {
+        bool stepChanged = _shownStep >= 0 && _shownStep != current;
+        _shownStep = current;
+        if (stepChanged && IsLoaded)
+            Motion.Reveal(Body, dy: 8, ms: 160);
+
         StepBar.Children.Clear();
 
         for (int i = 0; i < Steps.Length; i++)
