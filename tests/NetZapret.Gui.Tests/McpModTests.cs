@@ -416,6 +416,87 @@ public sealed class McpModTests
             return new(true, $"service updated (dns={dns})", true);
         }
 
+        public (string Service, string? Part, string Mode, string? UdpRecipe)? LastServiceRouteExtended { get; private set; }
+        public (bool Compute, bool Apply, IReadOnlyList<string>? Symptoms)? LastDiscordCheck { get; private set; }
+        public (string Host, int Limit)? LastPageResources { get; private set; }
+        public (string? ServerTag, bool Apply)? LastTunnelServerDesyncPick { get; private set; }
+        public (string Id, string Name, string Server, string Type, bool ViaTunnel)? LastSavedDnsProfile { get; private set; }
+        public string? LastRemovedDnsProfile { get; private set; }
+
+        public IReadOnlyList<ModUdpRecipeInfo> ListUdpRecipes() =>
+            [new("game-filter", "Точечный Game Filter", "Game Filter", "Игровой TCP+UDP", "1024-65535", true, false), new("pass", "Не трогать UDP", "Щит UDP", "Пропуск UDP", "*", false, true)];
+
+        public ModActionResult SetServicePartRouteExtended(string serviceOrList, string? partName, string mode, string? recipe = null, string? udpRecipe = null, string? server = null, string? dns = null)
+        {
+            LastServiceRouteExtended = (serviceOrList, partName, mode, udpRecipe);
+            return new(true, $"service updated (udp={udpRecipe})", true);
+        }
+
+        public IReadOnlyList<ModDnsProfileInfo> ListDnsProfiles() =>
+            [new("yandex-doh", "Яндекс DoH", "77.88.8.8", "https", "common.dot.dns.yandex.net", "/dns-query", null, false)];
+
+        public IReadOnlyList<ModModDnsResolverInfo> ListModDnsResolvers() =>
+            [new("adblock:local", "adblock", "AdBlock Local", "UDP", "127.0.0.1:5353", true, "Тест")];
+
+        public ModActionResult SaveDnsProfile(string id, string name, string server, string type = "https", string? serverName = null, string? path = null, int? port = null, bool viaTunnel = false)
+        {
+            LastSavedDnsProfile = (id, name, server, type, viaTunnel);
+            return new(true, $"profile {id} saved");
+        }
+
+        public ModActionResult RemoveDnsProfile(string id)
+        {
+            LastRemovedDnsProfile = id;
+            return new(true, $"profile {id} removed", NeedsRestart: true);
+        }
+
+        public Task<ModDiscordCheckResult> CheckDiscordAsync(bool computeAutoTune = true, bool applyAutoTune = false, IReadOnlyList<string>? symptoms = null, CancellationToken cancellationToken = default)
+        {
+            LastDiscordCheck = (computeAutoTune, applyAutoTune, symptoms);
+            return Task.FromResult(new ModDiscordCheckResult
+            {
+                Measured = true,
+                Summary = "TCP/TLS 8 из 8, UDP ок (42 мс)",
+                DesyncActive = true,
+                HealthyTargets = 8,
+                MeasuredTargets = 8,
+                UdpResponded = true,
+                Applied = applyAutoTune,
+                NeedsRestart = applyAutoTune,
+            });
+        }
+
+        public Task<ModPageResourcesResult> ProbePageResourcesAsync(string hostOrUrl, int limit = 12, CancellationToken cancellationToken = default)
+        {
+            LastPageResources = (hostOrUrl, limit);
+            return Task.FromResult(new ModPageResourcesResult
+            {
+                Host = hostOrUrl,
+                FinalHost = hostOrUrl,
+                TotalFound = 2,
+                OpenCount = 1,
+                BrokenCount = 1,
+                Items = [new("image.tmdb.org", "медиа", 14, true, "обрыв TLS", "Tls", "Closed", null)],
+            });
+        }
+
+        public Task<ModTunnelServerDesyncPickResult> PickTunnelServerDesyncAsync(string? serverTag = null, bool apply = false, CancellationToken cancellationToken = default)
+        {
+            LastTunnelServerDesyncPick = (serverTag, apply);
+            return Task.FromResult(new ModTunnelServerDesyncPickResult
+            {
+                Found = true,
+                RecipeId = "multidisorder",
+                RecipeTitle = "Разрез приветствия (multidisorder)",
+                ServerTag = serverTag ?? "DE #1",
+                LatencyMs = 112.0,
+                Applied = apply,
+                NeedsRestart = apply,
+                Summary = "Подошёл multidisorder (112 мс)",
+                Steps = [new("multidisorder", true, "112 мс")],
+            });
+        }
+
         public ModActionResult SaveOwnListWithDns(string name, IReadOnlyList<string> entries, bool replace = false, string? mode = null, string? recipe = null, string? server = null, string? dns = null)
         {
             LastOwnListWithDns = (name, mode, dns);
@@ -485,12 +566,25 @@ public sealed class McpModTests
         Assert.DoesNotContain("confirm_change", instructions);
 
         var toolsJson = await handler.HandleJsonAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""", CancellationToken.None);
-        var tools = JsonNode.Parse(toolsJson!)!["result"]!["tools"]!.AsArray()
+        var toolNodes = JsonNode.Parse(toolsJson!)!["result"]!["tools"]!.AsArray();
+        var tools = toolNodes
             .Select(t => t!["name"]!.GetValue<string>())
             .ToHashSet();
 
-        Assert.Equal(62, tools.Count);
+        Assert.Equal(65, tools.Count);
+        Assert.All(toolNodes, node =>
+        {
+            var ann = node!["annotations"] as JsonObject;
+            Assert.NotNull(ann);
+            Assert.True(ann!.ContainsKey("readOnlyHint"));
+            Assert.True(ann.ContainsKey("destructiveHint"));
+            Assert.True(ann.ContainsKey("idempotentHint"));
+            Assert.True(ann.ContainsKey("openWorldHint"));
+        });
         Assert.Contains("get_status", tools);
+        Assert.Contains("check_discord", tools);
+        Assert.Contains("probe_page_resources", tools);
+        Assert.Contains("pick_tunnel_server_desync", tools);
         Assert.Contains("check_route_conflicts", tools);
         Assert.Contains("fix_route_order", tools);
         Assert.Contains("add_program_route", tools);
@@ -1222,7 +1316,7 @@ public sealed class McpModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.3.4.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.4.0.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -1230,7 +1324,7 @@ public sealed class McpModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var mcp = Assert.Single(mods, m => m.Id == "mcp");
 
-        Assert.Equal("1.3.4", mcp.Version);
+        Assert.Equal("1.4.0", mcp.Version);
         Assert.Equal(mcp.Version, McpProtocolHandler.ModVersion);
         Assert.Equal(ModTrust.Official, mcp.Trust);
         Assert.Equal(1, mcp.ApiVersion);
@@ -1257,6 +1351,13 @@ public sealed class McpModTests
         Assert.Equal(McpScope.Control, McpProtocolHandler.GetToolScope("manage_route_bundles", new JsonObject { ["action"] = " import_apply " }));
         Assert.Equal(McpScope.Read, McpProtocolHandler.GetToolScope("check_route_conflicts"));
         Assert.Equal(McpScope.Control, McpProtocolHandler.GetToolScope("fix_route_order"));
+        Assert.Equal(McpScope.NetworkTest, McpProtocolHandler.GetToolScope("probe_page_resources"));
+        Assert.Equal(McpScope.NetworkTest, McpProtocolHandler.GetToolScope("check_discord", new JsonObject { ["applyAutoTune"] = false }));
+        Assert.Equal(McpScope.Control, McpProtocolHandler.GetToolScope("check_discord", new JsonObject { ["applyAutoTune"] = true }));
+        Assert.Equal(McpScope.NetworkTest, McpProtocolHandler.GetToolScope("pick_tunnel_server_desync", new JsonObject { ["apply"] = false }));
+        Assert.Equal(McpScope.Control, McpProtocolHandler.GetToolScope("pick_tunnel_server_desync", new JsonObject { ["apply"] = true }));
+        Assert.Equal(McpScope.Read, McpProtocolHandler.GetToolScope("manage_custom_dns", new JsonObject { ["action"] = "list_profiles" }));
+        Assert.Equal(McpScope.Control, McpProtocolHandler.GetToolScope("manage_custom_dns", new JsonObject { ["action"] = "save_profile" }));
 
         // IPv6 loopback с портом должен приниматься Host/Origin проверками, а битый хвост/порт — отклоняться.
         Assert.True(McpHttpServer.IsAllowedHost("[::1]:21095"));
@@ -1726,6 +1827,102 @@ public sealed class McpModTests
         Assert.DoesNotContain("juicity://", scrubbed);
         Assert.DoesNotContain("topsecret", scrubbed);
         Assert.DoesNotContain("mykey123", scrubbed);
+    }
+
+    [Fact]
+    public async Task Protocol_Mcp140_NewTools_Resources_Prompts_And_Settings114_WorkEndToEnd()
+    {
+        var api = new FakeAutomation();
+        var settings = new McpSettings { AllowReadAndDiagnostics = true, AllowNetworkTestsAndAba = true, AllowControlAndEdits = true };
+        var handler = new McpProtocolHandler(api, () => settings, "1.14.0");
+
+        // 1. Новые инструменты: check_discord, probe_page_resources, pick_tunnel_server_desync.
+        var dcJson = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"check_discord","arguments":{"computeAutoTune":true,"applyAutoTune":true,"symptoms":["voice","media"]}}}""",
+            CancellationToken.None);
+        Assert.Equal((true, true), (api.LastDiscordCheck!.Value.Compute, api.LastDiscordCheck.Value.Apply));
+        Assert.Contains("snapshotId", dcJson!);
+
+        var prJson = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"probe_page_resources","arguments":{"host":"seriesgraph.com","limit":10}}}""",
+            CancellationToken.None);
+        Assert.Equal(("seriesgraph.com", 10), api.LastPageResources);
+        Assert.Contains("image.tmdb.org", prJson!);
+
+        var tsdJson = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"pick_tunnel_server_desync","arguments":{"serverTag":"DE #1","apply":true}}}""",
+            CancellationToken.None);
+        Assert.Equal(("DE #1", true), api.LastTunnelServerDesyncPick);
+        Assert.Contains("multidisorder", tsdJson!);
+
+        // 2. UDP-рецепты в list_presets_and_recipes и set_service_route(udpRecipe).
+        var presetsJson = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_presets_and_recipes","arguments":{"includeFakes":false}}}""",
+            CancellationToken.None);
+        Assert.Contains("udpRecipes", presetsJson!);
+        Assert.Contains("game-filter", presetsJson!);
+
+        await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"set_service_route","arguments":{"serviceOrList":"config/lists/discord-voice-net.txt","mode":"desync","udpRecipe":"pass"}}}""",
+            CancellationToken.None);
+        Assert.Equal(("config/lists/discord-voice-net.txt", null, "desync", "pass"), api.LastServiceRouteExtended);
+
+        // 3. Профили DNS и ModDns в list_servers_and_dns и manage_custom_dns.
+        var dnsListJson = await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"list_servers_and_dns","arguments":{}}}""",
+            CancellationToken.None);
+        Assert.Contains("yandex-doh", dnsListJson!);
+        Assert.Contains("adblock:local", dnsListJson!);
+
+        await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"manage_custom_dns","arguments":{"action":"save_profile","profileId":"cf-tun","name":"CF Tunnel","address":"1.1.1.1","type":"https","viaTunnel":true}}}""",
+            CancellationToken.None);
+        Assert.Equal(("cf-tun", "CF Tunnel", "1.1.1.1", "https", true), api.LastSavedDnsProfile);
+
+        await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"manage_custom_dns","arguments":{"action":"remove_profile","profileId":"cf-tun"}}}""",
+            CancellationToken.None);
+        Assert.Equal("cf-tun", api.LastRemovedDnsProfile);
+
+        // 4. Новые поля 1.14+ в update_settings и ApplySettingsPatch.
+        await handler.HandleJsonAsync(
+            """{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"update_settings","arguments":{"optimizeWinws":false,"tunnelServerDesync":true,"tunnelServerDesyncRecipe":"multidisorder","tunStack":"System","tunnelIpv6":"Off","fakeIpInFullTunnel":false,"telegramProxyCfTls":"HttpFallback","telegramProxyCfTimeout":8,"pingUrl":"microsoft"}}}""",
+            CancellationToken.None);
+        Assert.NotNull(api.LastPatch);
+        Assert.Equal(false, api.LastPatch!.OptimizeWinws);
+        Assert.Equal(true, api.LastPatch.TunnelServerDesync);
+        Assert.Equal("multidisorder", api.LastPatch.TunnelServerDesyncRecipe);
+        Assert.Equal("System", api.LastPatch.TunStack);
+        Assert.Equal("Off", api.LastPatch.TunnelIpv6);
+        Assert.Equal(false, api.LastPatch.FakeIpInFullTunnel);
+        Assert.Equal("HttpFallback", api.LastPatch.TelegramProxyCfTls);
+        Assert.Equal(8, api.LastPatch.TelegramProxyCfTimeout);
+
+        var (appliedSettings, changed, _, _, patchErr) = ModAutomationHost.ApplySettingsPatch(AppSettings.Fresh, api.LastPatch);
+        Assert.Null(patchErr);
+        Assert.NotNull(appliedSettings);
+        Assert.False(appliedSettings!.OptimizeWinws);
+        Assert.True(appliedSettings.TunnelServerDesync);
+        Assert.Equal("multidisorder", appliedSettings.TunnelServerDesyncRecipe);
+        Assert.Equal(TunStack.System, appliedSettings.TunStack);
+        Assert.Equal(TunnelIpv6Mode.Off, appliedSettings.TunnelIpv6);
+        Assert.False(appliedSettings.FakeIpInFullTunnel);
+        Assert.Equal(TgCfTlsMode.HttpFallback, appliedSettings.TelegramProxyCfTls);
+        Assert.Equal(8, appliedSettings.TelegramProxyCfTimeout);
+        Assert.Equal(Ping.Microsoft, appliedSettings.PingUrl);
+        Assert.Contains("TunnelServerDesync=True", changed);
+
+        // 5. Новые ресурсы и промпты + исправленное описание fakeIpMemory.
+        var resList = await handler.HandleJsonAsync("""{"jsonrpc":"2.0","id":10,"method":"resources/list"}""", CancellationToken.None);
+        Assert.Contains("netzapret://routes/conflicts", resList!);
+        Assert.Contains("netzapret://mods", resList!);
+
+        var promptList = await handler.HandleJsonAsync("""{"jsonrpc":"2.0","id":11,"method":"prompts/list"}""", CancellationToken.None);
+        Assert.Contains("fix_discord", promptList!);
+        Assert.Contains("diagnose_vpn", promptList!);
+
+        var toolsList = await handler.HandleJsonAsync("""{"jsonrpc":"2.0","id":12,"method":"tools/list"}""", CancellationToken.None);
+        Assert.DoesNotContain("без записи на диск", toolsList!);
     }
 
     private static string FindRepoRoot()

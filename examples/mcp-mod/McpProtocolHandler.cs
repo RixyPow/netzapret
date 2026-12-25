@@ -47,33 +47,34 @@ public sealed class McpProtocolHandler
     private static string ResolveModVersion()
     {
         var v = typeof(McpProtocolHandler).Assembly.GetName().Version;
-        return v is not null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "1.3.4";
+        return v is not null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "1.4.0";
     }
 
     private static readonly string AgentInstructions = $"""
         Ты подключён к NetZapret на Windows через официальный MCP-мод (v{ModVersion}).
         Правила безопасной и точной диагностики и починки:
-        1. Сперва собери факты: вызови get_status, where (для домена/IP/программы), run_doctor, list_services, list_user_rules, get_hosts_and_pins, list_mod_actions и probe_site / probe_batch. Для массовой проверки сервисов используй run_blockcheck.
-        2. Если сайт не разрешается по DNS или блокируется до соединения — проверь активные моды (например, list_mod_actions → invoke_mod_action для adblock:check_domain и, при ложном срабатывании, adblock:allow_domain без перезапуска VPN).
-        3. Не выдумывай и не добавляй домены «по памяти». Чтобы увидеть реальные поддомены, CDN и голые IP сервиса, приложения или игры — смотри состав в list_services, журнал get_watch или запусти живой захват ETW через capture_watch / control_watch.
+        1. Сперва собери факты: вызови get_status, where (для домена/IP/программы), run_doctor, list_services, list_user_rules, get_hosts_and_pins, list_mod_actions и probe_site / probe_batch. Для массовой проверки сервисов используй run_blockcheck (сравнение с прошлым отчётом встроено), для «сайт открылся, но картинки/кнопки не грузятся» — probe_page_resources, для Discord (обновления, картинки 36 КБ, QUIC, голос и UDP IP Discovery) — check_discord, для YouTube — check_youtube.
+        2. Если сайт не разрешается по DNS или блокируется до соединения — проверь активные моды (например, list_mod_actions → invoke_mod_action для adblock:check_domain и, при ложном срабатывании, adblock:allow_domain без перезапуска VPN; при установленном коллекторе бесплатных VPN — collector:status / collector:run).
+        3. Не выдумывай и не добавляй домены «по памяти». Чтобы увидеть реальные поддомены, CDN и голые IP сервиса, приложения или игры — используй probe_page_resources (для веб-страницы), смотри состав в list_services, журнал get_watch или запусти живой захват ETW через capture_watch / control_watch.
         4. Лестница починки — от простого к туннелю (VPN всегда последним!):
            - Сначала проверь, не выключен ли сервис (off), не блокирует ли домен AdBlock и не мешает ли битый пин в hosts (get_hosts_and_pins, check_and_refresh_pins(action="check"), restore_hosts_backup).
-           - Проверь, какая секция пресета ловит домен (inspect_preset(matchHost=...)) и валиден ли пресет (inspect_preset(action="dry_run")).
-           - Затем пробуй десинк и перебор рецептов (list_presets_and_recipes, fix_site(apply=false), aba_test с serviceChangesB — включая seqovl-4pda, multidisorder, hostfakesplit и др.).
-           - Если главный домен открывается, а падает поддомен/CDN или конкретный IP из DNS-пула, прогоняй fix_site и рецепты десинка с pinnedIp именно по проблемному адресу: обрыв на штатном рецепте нередко пробивается другим рецептом десинка без VPN.
+           - Проверь, какая секция пресета ловит домен (inspect_preset(matchHost=...)), не ломает ли десинк сам сайт (probe_site(mode="check_without_desync") / mode="flaky") и валиден ли пресет (inspect_preset(action="dry_run")).
+           - Затем пробуй десинк и перебор рецептов (list_presets_and_recipes с TCP- и UDP-рецептами, fix_site(apply=false), check_discord, aba_test с serviceChangesB — включая seqovl-4pda, multidisorder, hostfakesplit и др.).
+           - Если главный домен открывается, а падает поддомен/CDN или конкретный IP из DNS-пула, прогоняй probe_page_resources, fix_site и рецепты десинка с pinnedIp именно по проблемному адресу: обрыв на штатном рецепте нередко пробивается другим рецептом десинка без VPN.
            - Если десинк не помог — проверь пины (check_and_refresh_pins(action="pick", apply=false) / manage_hosts_pins / set_service_route с special="service-pin"|"relay-pin").
            - Переводи сервис в VPN (tunnel) только после замера, показавшего, что десинк и пины не помогают (либо мешает геоблок самого сервиса).
-        5. Правила по программе и играм (единая модель MatchKind.Process):
+           - Если заблокирован сам TCP-сервер VPN (REALITY/TLS/Trojan) — пробуй pick_tunnel_server_desync или настройку tunnelServerDesync/tunnelServerDesyncRecipe, tlsFragment, realityMlkemAuto; если в режиме «Туннель» игра не дружит с FakeIP 198.18.x.x — проверь fakeIpInFullTunnel=false и tunStack (Gvisor/Mixed/System).
+        5. Правила по программе, играм и спискам адресов (MatchKind.Process и MatchKind.IpSet):
            - Программа задаётся единым правилом через set_user_rule(match="process", value="game.exe", mode="direct"|"desync"|"proxy"|"off") либо через add_program_route / update_program_route.
            - direct — выводит программу и из VPN (sing-box process_path_regex), и из десинка (winws2 --applist, весь TCP/UDP/ICMP) без списков и ETW.
-           - desync — выводит из VPN; можно задать TCP-рецепт (recipe) и/или UDP-/игровой рецепт (udpRecipe: game-filter для точечного Game Filter TCP+UDP 1024-65535 только для этой игры, game-udp-fake, game-udp-stun, udp-udplen, udp-quic, pass для щита «Не трогать UDP»).
+           - desync — выводит из VPN; для match="process" и адресных списков match="ipset" (а также адресных частей сервисов через set_service_route) можно задать TCP-рецепт (recipe) и/или UDP-/игровой рецепт (udpRecipe: game-filter, game-udp-fake, game-udp-stun, udp-udplen, udp-quic, pass для щита «Не трогать UDP»; полный список — в list_presets_and_recipes).
            - proxy — в «Туннеле» работает нативно по процессу; в «Гибриде» без полного перехвата TUN использует списки доменов/адресов программы и автопополнение ETW (домены/IP правятся через update_program_route).
-        6. Не угадывай пресеты, Game Filter, фейки или рецепты вслепую — проверяй гипотезы через aba_test (атомарный A1 → B → откат к A → A2 с фиксацией IP и гарантированным откатом). Для мгновенной проверки другого VPN-сервера без перезапуска движков используй get_live_tunnel и select_live_server.
+        6. Не угадывай пресеты, Game Filter, OptimizeWinws, фейки или рецепты вслепую — проверяй гипотезы через aba_test (атомарный A1 → B → откат к A → A2 с фиксацией IP и гарантированным откатом). Для мгновенной проверки другого VPN-сервера без перезапуска движков используй get_live_tunnel и select_live_server.
         7. Изменения делай по одному; после изменения настроек/правил вызови control_engines(action="restart"), перепроверь проблемные хосты через probe_site / probe_batch и обязательно подтверди правку через manage_snapshots(action="confirm") — иначе при включённом AutoRollbackGuard NetZapret сам откатит конфиг по таймеру.
-        8. Не дёргай check_server пачками по десятку серверов подряд, не меняй рабочие маршруты, не относящиеся к задаче, и пользуйся штатными инструментами для «Настроек туннеля» (manage_tunnel_settings), TG Proxy (get_tg_proxy_status / control_tg_proxy), своих DNS (manage_custom_dns), пакетов маршрутов (manage_route_bundles), обновлений (check_updates), локального архива (create_support_report) и модов (list_mods / set_mod_enabled / list_mod_actions / invoke_mod_action).
+        8. Не дёргай check_server пачками по десятку серверов подряд, не меняй рабочие маршруты, не относящиеся к задаче, и пользуйся штатными инструментами для «Настроек туннеля» (manage_tunnel_settings, pick_tunnel_server_desync), TG Proxy (get_tg_proxy_status / control_tg_proxy), своих DNS и профилей DNS (manage_custom_dns), пакетов маршрутов (manage_route_bundles), обновлений (check_updates), локального архива (create_support_report) и модов (list_mods / set_mod_enabled / list_mod_actions / invoke_mod_action).
         9. Отправка отчёта разработчику (send_support_report): сначала собери факты (get_status, run_doctor, пробы проблемных хостов, get_logs при ошибках), затем самостоятельно составь структурированное техническое описание проблемы на русском языке в поле description (до 2000 символов: симптомы, режим/пресет, коды ошибок NZ-*, результаты замеров и что уже пробовали — строго без ссылок подписок, ключей VPN, паролей и токенов). Если пользователь уже прямо попросил отправить отчёт — отправляй сразу; иначе сначала покажи составленное описание и спроси подтверждение (и контакт, только если человек сам хочет получить ответ). Обязательно сообщи пользователю выданный ticketId.
-        10. Split-DNS и точечный DNS по правилам: используй inspect_dns для разбора скомпилированной секции dns в singbox.json, авто-десинка прямого DoH (desync-doh.txt / winws2-args.txt) и статуса WFP Leak Guard; используй check_dns с testHosts, testActiveUpstreams и testLeakGuard для проверки реального разрешения доменов, FakeIP, живых DoH/DoT-апстримов и блокировки открытого UDP:53.
-            - Приоритет точечного DNS: если проблема касается отдельного сайта, сервиса, своего списка или программы — всегда сначала назначай точечный dns: (direct, tunnel, router, direct:<ip>, tunnel:<ip>, ИД профиля или "" / "default" / "none" для сброса) через set_user_rule, set_service_route, save_own_list, add_program_route или update_program_route. Глобальный DNS (update_settings: dnsMode, dnsServer, directDnsServer, tunnelDnsServer и др.) меняй только по прямому запросу пользователя или когда сломан сам глобальный DoH-резолвер.
+        10. Split-DNS, профили DNS и точечный DNS по правилам: используй inspect_dns для разбора скомпилированной секции dns в singbox.json, авто-десинка прямого DoH (desync-doh.txt / winws2-args.txt) и статуса WFP Leak Guard; используй check_dns с testHosts, testActiveUpstreams и testLeakGuard для проверки реального разрешения доменов, FakeIP, живых DoH/DoT-апстримов и блокировки открытого UDP:53. Профили DNS (AppSettings.DnsProfiles) и резолверы модов (modDns) видны в list_servers_and_dns и управляются через manage_custom_dns / update_settings.
+            - Приоритет точечного DNS: если проблема касается отдельного сайта, сервиса, своего списка или программы — всегда сначала назначай точечный dns: (direct, tunnel, router, direct:<ip>, tunnel:<ip>, ИД профиля или "" / "default" / "none" для сброса) через set_user_rule, set_service_route, save_own_list, add_program_route или update_program_route. Глобальный DNS (update_settings: dnsMode, dnsServer, directDnsServer, tunnelDnsServer, modDns и др.) меняй только по прямому запросу пользователя или когда сломан сам глобальный DoH-резолвер.
             - Если включён глобальный флаг ignoreRouteDns = true («DNS» → «Дополнительно» → «Игнорировать DNS в маршрутах»), НИКОГДА не выключай его самовольно через update_settings(ignoreRouteDns=false) без явного согласия пользователя — сообщи о флаге и спроси разрешение.
         11. Порядок вычисления маршрутов и перекрытия приоритета: новые правила (set_user_rule, save_own_list, add_program_route) по умолчанию встают в начало списка (position="top"; при необходимости можно передать position="bottom"). После настройки поддоменов и собственных списков вызывай check_route_conflicts, чтобы убедиться, что более общее правило не перекрывает поддомен с другим режимом или DNS; для автоматического поднятия узких правил выше общих используй fix_route_order.
         """;
@@ -258,10 +259,10 @@ public sealed class McpProtocolHandler
             ToolDef("check_route_conflicts", "Проверяет порядок вычисления маршрутов: перекрытия поддоменов более общими правилами (с другим режимом или DNS), взаимные циклы между hostlist-списками и противоречия правил с пинами в hosts.", EmptySchema()),
             ToolDef("list_program_routes", "Список маршрутов по программам: единые правила MatchKind.Process (включая recipe и udpRecipe) и оставшиеся смешанные папки.", EmptySchema()),
             ToolDef("list_own_lists", "Список собственных пользовательских списков из config/lists/own/.", EmptySchema()),
-            ToolDef("list_presets_and_recipes", "Список всех пресетов winws2, каталога рецептов десинка и слотов/образцов фейков.", Schema(
+            ToolDef("list_presets_and_recipes", "Список всех пресетов winws2, каталогов TCP- и UDP-/игровых рецептов десинка и слотов/образцов фейков.", Schema(
                 ("presetName", "string", "Необязательное имя пресета для чтения слотов фейков (по умолчанию текущий)", false),
                 ("includeFakes", "boolean", "Включить ли список слотов и образцов подделок (по умолчанию true)", false))),
-            ToolDef("list_servers_and_dns", "Список серверов VPN (без ключей), пулов Selective Routing, DNS-провайдеров, пользовательских DNS, режимов DnsCrypt и сводки состояния Split-DNS (dnsState).", EmptySchema()),
+            ToolDef("list_servers_and_dns", "Список серверов VPN (без ключей), пулов Selective Routing, DNS-провайдеров, пользовательских DNS, именованных профилей DNS, DNS-резолверов модов, режимов DnsCrypt и сводки состояния Split-DNS (dnsState).", EmptySchema()),
             ToolDef("get_logs", "Читает хвост журнала (очищенный от секретов).", Schema(
                 ("source", "string", "Источник: supervisor, sing-box, winws2, tg-proxy, watch", true),
                 ("maxLines", "integer", "Сколько строк вернуть (1..500, по умолчанию 120)", false),
@@ -287,12 +288,15 @@ public sealed class McpProtocolHandler
             ToolDef("create_support_report", "Собирает диагностический архив поддержки в reports\\netzapret-report-*.zip (логи, Doctor, сеть, hosts, правила — строго без ссылок подписок и ключей).", EmptySchema()),
 
             // Тестирование сети и A/B/A
-            ToolDef("probe_site", "Сетевая проба сайта: TCP, TLS, HTTP/Data, QUIC, ECH, DNS-подмена, IP пробы и почерки поломок (Signatures).", Schema(
+            ToolDef("probe_site", "Сетевая проба сайта: TCP, TLS, HTTP/Data, QUIC, ECH, DNS-подмена, IP пробы, почерки поломок (Signatures), проверка плавающего обрыва (flaky) и проба мимо десинка (check_without_desync).", Schema(
                 ("host", "string", "Домен или URL сайта", true),
-                ("mode", "string", "Путь пробы: auto (по правилам), direct (мимо всего), desync (через десинк), tunnel (через VPN health-in)", false),
+                ("mode", "string", "Путь пробы: auto (по правилам), direct (мимо всего), desync (через десинк), tunnel (через VPN health-in), flaky (3 повтора на нестабильность + проверка мимо десинка), check_without_desync (проверить, не ломает ли десинк рабочий сайт)", false),
                 ("pinnedIp", "string", "Необязательный фиксированный IPv4/IPv6 для пробы строго к этому узлу", false))),
             ToolDef("probe_batch", "Пакетная проверка до 20 сайтов с поиском общих почерков поломок.", SchemaArray("hosts", "Список доменов для проверки (1..20)", true, ("mode", "string", "auto, direct, desync или tunnel", false))),
-            ToolDef("run_blockcheck", "Полный блокчек по каталогу сервисов NetZapret (как раздел «Проверка блокировок» в окне): сводка по сервисам, список проблемных сайтов и общие почерки поломок Signatures.", BuildBlockCheckSchema()),
+            ToolDef("probe_page_resources", "Загружает HTML 1-го уровня страницы, отсеивает трекеры и проверяет сторонние домены (скрипты, стили, встройки, картинки/медиа) через PageResources — находит сломанный CDN, когда главная страница отвечает 200.", Schema(
+                ("host", "string", "Домен или URL страницы", true),
+                ("limit", "integer", "Сколько сторонних доменов проверить (1..20, по умолчанию 12)", false))),
+            ToolDef("run_blockcheck", "Полный блокчек по каталогу сервисов NetZapret (как раздел «Проверка блокировок» в окне): сводка по сервисам, список проблемных сайтов, общие почерки Signatures и сравнение с прошлым отчётом.", BuildBlockCheckSchema()),
             ToolDef("capture_watch", "Запускает живое ETW-наблюдение за сетевыми соединениями на N секунд (3..60 с), собирает домены и IP программ (опционально с автопополнением маршрутов программ) и возвращает сводку. При отдельном запуске (когда фоновое «Наблюдение» не идёт) также делает разовый снимок уже открытых TCP-соединений ОС, чтобы видеть долгоживущие потоки вроде YouTube SABR.", Schema(
                 ("durationSeconds", "integer", "Длительность захвата в секундах (3..60, по умолчанию 10)", false),
                 ("processFilter", "string", "Необязательный фильтр по имени программы", false),
@@ -303,8 +307,15 @@ public sealed class McpProtocolHandler
             ToolDef("check_youtube", "Замер зарубежных узлов видео YouTube (TCP и QUIC) и расчёт/применение автонастройки YouTube.", Schema(
                 ("computeAutoTune", "boolean", "Посчитать рекомендации YoutubeTuner (по умолчанию true)", false),
                 ("applyAutoTune", "boolean", "Сразу сохранить рекомендованную настройку YouTube в settings (требует права управления)", false))),
+            ToolDef("check_discord", "Живая проба всех частей Discord (обновления, сайт, шлюз, картинки 36 КБ, QUIC, голос 443/2083 и 74-байтный UDP IP Discovery) и (опционально) подбор/применение автонастройки DiscordTuner.", Schema(
+                ("computeAutoTune", "boolean", "Посчитать рекомендации и перебрать рецепты через DiscordTuner (по умолчанию true)", false),
+                ("applyAutoTune", "boolean", "Сразу сохранить рекомендованную настройку Discord и пины (требует права управления)", false),
+                ("symptoms", "array", "Необязательные симптомы: updates, chat, media, voice, voice_unstable или all", false))),
             ToolDef("check_server", "Одиночная проверка одного сервера VPN через health-in (возвращает задержку, страну и выходной IP; защита от залпов).", Schema(
                 ("serverTag", "string", "Точный тег сервера из list_servers_and_dns", true))),
+            ToolDef("pick_tunnel_server_desync", "Подбирает рабочий TCP-рецепт десинка winws2 для заблокированного сервера VPN (TunnelServerDesyncPicker) реальным пробником sing-box и (опционально) включает опцию «Десинк для серверов VPN».", Schema(
+                ("serverTag", "string", "Необязательный точный тег TCP-сервера VPN из list_servers_and_dns (по умолчанию закреплённый или первый проблемный)", false),
+                ("apply", "boolean", "Сразу включить TunnelServerDesync с найденным рецептом (требует права управления)", false))),
             ToolDef("speed_test", "Замер скорости интернета (Cloudflare, 4 потока): пинг, джиттер, скачивание, отдача.", Schema(
                 ("throughTunnel", "boolean", "Мерить через туннель VPN (расходует трафик подписки!)", false),
                 ("seconds", "integer", "Длительность фаз скачивания/отдачи (3..10 с, по умолчанию 5)", false))),
@@ -323,8 +334,8 @@ public sealed class McpProtocolHandler
                 ("match", "string", "Тип: domain, process, ip, hostlist, ipset", true),
                 ("value", "string", "Значение: домен (example.com или *.example.com), имя exe, IP/CIDR или путь к списку", true),
                 ("mode", "string", "Режим: proxy (vpn), desync, direct, off", true),
-                ("recipe", "string", "Идентификатор рецепта десинка из каталога (только для desync)", false),
-                ("udpRecipe", "string", "UDP-/игровой рецепт для match=process при mode=desync: game-filter, game-udp-fake, game-udp-stun, udp-udplen, udp-quic, pass", false),
+                ("recipe", "string", "Идентификатор TCP-рецепта десинка из каталога (для desync; кроме match=ip)", false),
+                ("udpRecipe", "string", "UDP-/игровой рецепт для match=process и match=ipset при mode=desync (game-filter, game-udp-fake, game-udp-stun, udp-udplen, udp-quic, pass и др. из list_presets_and_recipes)", false),
                 ("server", "string", "Тег сервера или пул pool:<id> (только для proxy)", false),
                 ("dns", "string", "Точечный DNS для маршрута: direct, tunnel, router, direct:<ip>, tunnel:<ip> (например direct:77.88.8.8), ИД профиля, или пустая строка / 'default' / 'none' для сброса", false),
                 ("before", "string", "Значение более широкого правила того же типа, перед которым встать", false),
@@ -346,7 +357,8 @@ public sealed class McpProtocolHandler
                 ("serviceOrList", "string", "Название сервиса (например 'Discord') или латинский путь к списку ('config/lists/discord-media.txt', 'config/lists/googlevideo.txt' — надёжнее, если клиент портит кириллицу)", true),
                 ("partName", "string", "Название части сервиса (например 'Голос'), если указано имя сервиса", false),
                 ("mode", "string", "proxy, desync, direct, off или default (сброс; при заданном special можно опустить)", false),
-                ("recipe", "string", "Рецепт десинка (для desync)", false),
+                ("recipe", "string", "TCP-рецепт десинка (для desync)", false),
+                ("udpRecipe", "string", "UDP-/игровой рецепт десинка для адресной части сервиса (ipset, при mode=desync)", false),
                 ("server", "string", "Пул pool:<id> или тег сервера (для proxy)", false),
                 ("dns", "string", "Точечный DNS для части сервиса: direct, tunnel, router, direct:<ip>, tunnel:<ip>, ИД профиля, или пустая строка / 'default' для сброса", false),
                 ("special", "string", "Особый маршрут: service-pin, relay-pin или tg-proxy", false),
@@ -381,13 +393,17 @@ public sealed class McpProtocolHandler
                 ("label", "string", "Подпись снимка (для action=create)", false),
                 ("snapshotId", "string", "ID снимка (для action=rollback; если не задан — последний)", false),
                 ("restartEngines", "boolean", "Перезапустить ли движки после отката (по умолчанию true)", false))),
-            ToolDef("manage_custom_dns", "Управление пользовательскими DNS-резолверами и DoH-посредниками в config/dns.user.json (list, save, remove).", Schema(
-                ("action", "string", "list (по умолчанию), save или remove", true),
-                ("name", "string", "Для action=save: отображаемое имя резолвера/посредника", false),
-                ("address", "string", "IPv4/IPv6 адрес (для save; для посредника с dohName можно опустить — определится по честному DNS; для remove — обязателен)", false),
+            ToolDef("manage_custom_dns", "Управление пользовательскими DNS-резолверами, DoH-посредниками (config/dns.user.json: list, save, remove) и именованными профилями DNS (AppSettings.DnsProfiles: list_profiles, save_profile, remove_profile).", Schema(
+                ("action", "string", "list (по умолчанию), save, remove, list_profiles, save_profile или remove_profile", true),
+                ("profileId", "string", "Для save_profile/remove_profile: ИД профиля DNS (a-z0-9-_, до 32 символов)", false),
+                ("name", "string", "Для save/save_profile: отображаемое имя резолвера, посредника или профиля", false),
+                ("address", "string", "IPv4/IPv6 адрес (для save/save_profile; для посредника с dohName можно опустить; для remove — обязателен)", false),
                 ("secondary", "string", "Для action=save: второй IP-адрес", false),
-                ("dohName", "string", "Для action=save: домен или полная ссылка DoH (например https://dns.example.com/dns-query)", false),
-                ("dohPath", "string", "Для action=save: путь DoH (по умолчанию /dns-query)", false),
+                ("dohName", "string", "Для save/save_profile: домен/TLS SNI или полная ссылка DoH", false),
+                ("dohPath", "string", "Для save/save_profile: путь DoH (по умолчанию /dns-query)", false),
+                ("type", "string", "Для save_profile: протокол (https, tls, udp, tcp; по умолчанию https)", false),
+                ("port", "integer", "Для save_profile: нестандартный порт (1..65535)", false),
+                ("viaTunnel", "boolean", "Для save_profile: отправлять запросы профиля через VPN-туннель", false),
                 ("intermediary", "boolean", "Для action=save: зарегистрировать также как DoH-посредник для «Пина посредника»", false))),
             ToolDef("restore_hosts_backup", "Показывает список резервных копий hosts.netzapret-*.bak (action=list) или восстанавливает системный hosts из выбранного бекапа с предварительной копией и сбросом DNS (action=restore).", Schema(
                 ("action", "string", "list (по умолчанию) или restore", true),
@@ -453,6 +469,7 @@ public sealed class McpProtocolHandler
                 {
                     presets = _api.ListPresets(),
                     recipes = _api.ListRecipes(),
+                    udpRecipes = TryListUdpRecipes(),
                     fakes = Bool(args, "includeFakes") != false ? _api.ListFakes(Str(args, "presetName")) : null,
                 },
                 "list_servers_and_dns" => HandleListServersAndDns(),
@@ -486,6 +503,10 @@ public sealed class McpProtocolHandler
                     StrList(args, "hosts"),
                     Str(args, "mode") ?? "auto",
                     cancellationToken).ConfigureAwait(false),
+                "probe_page_resources" => await InvokeProbePageResourcesAsync(
+                    Str(args, "host") ?? string.Empty,
+                    Int(args, "limit") ?? 12,
+                    cancellationToken).ConfigureAwait(false),
                 "run_blockcheck" => await _api.RunBlockCheckAsync(
                     args.ContainsKey("services") ? StrList(args, "services") : null,
                     Str(args, "mode") ?? "auto",
@@ -504,9 +525,11 @@ public sealed class McpProtocolHandler
                     Bool(args, "computeAutoTune") != false,
                     Bool(args, "applyAutoTune") == true,
                     cancellationToken).ConfigureAwait(false),
+                "check_discord" => await HandleCheckDiscordAsync(args, settings, cancellationToken).ConfigureAwait(false),
                 "check_server" => await _api.CheckServerAsync(
                     Str(args, "serverTag") ?? string.Empty,
                     cancellationToken).ConfigureAwait(false),
+                "pick_tunnel_server_desync" => await HandlePickTunnelServerDesyncAsync(args, settings, cancellationToken).ConfigureAwait(false),
                 "speed_test" => await _api.RunSpeedTestAsync(
                     Bool(args, "throughTunnel") == true,
                     Int(args, "seconds") ?? 5,
@@ -878,6 +901,14 @@ public sealed class McpProtocolHandler
 
         var mode = Str(args, "mode") ?? string.Empty;
         var server = Str(args, "server");
+        var udpRecipe = Str(args, "udpRecipe") ?? Str(args, "udp_recipe");
+
+        if (!string.IsNullOrWhiteSpace(udpRecipe))
+        {
+            var dnsOpt = args.ContainsKey("dns") ? (Str(args, "dns") ?? string.Empty) : null;
+            return WrapWithSnapshot("set_service_route", settings, armRollback: false, () =>
+                InvokeSetServicePartRouteExtended(serviceOrList, partName, mode, recipe, udpRecipe, server, dnsOpt));
+        }
 
         if (args.ContainsKey("dns"))
         {
@@ -1009,6 +1040,103 @@ public sealed class McpProtocolHandler
             dnsCryptModes = _api.ListDnsCryptModes(),
             dnsState = TryBuildDnsState(settings),
             customDns = TryListCustomDns(),
+            dnsProfiles = TryListDnsProfiles(),
+            modDnsResolvers = TryListModDnsResolvers(),
+        };
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private object TryListUdpRecipes()
+    {
+        try { return _api.ListUdpRecipes(); }
+        catch (Exception ex) when (ex is MissingMethodException or TypeLoadException or NotSupportedException) { return Array.Empty<object>(); }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private object TryListDnsProfiles()
+    {
+        try { return _api.ListDnsProfiles(); }
+        catch (Exception ex) when (ex is MissingMethodException or TypeLoadException or NotSupportedException) { return Array.Empty<object>(); }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private object TryListModDnsResolvers()
+    {
+        try { return _api.ListModDnsResolvers(); }
+        catch (Exception ex) when (ex is MissingMethodException or TypeLoadException or NotSupportedException) { return Array.Empty<object>(); }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ModActionResult InvokeSetServicePartRouteExtended(
+        string serviceOrList,
+        string? partName,
+        string mode,
+        string? recipe,
+        string? udpRecipe,
+        string? server,
+        string? dns) =>
+        _api.SetServicePartRouteExtended(serviceOrList, partName, mode, recipe, udpRecipe, server, dns);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private Task<ModPageResourcesResult> InvokeProbePageResourcesAsync(string host, int limit, CancellationToken cancellationToken) =>
+        _api.ProbePageResourcesAsync(host, limit, cancellationToken);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private async Task<object> HandleCheckDiscordAsync(JsonObject args, McpSettings settings, CancellationToken cancellationToken)
+    {
+        bool compute = Bool(args, "computeAutoTune") != false;
+        bool apply = Bool(args, "applyAutoTune") == true;
+        var symptoms = args.ContainsKey("symptoms") ? StrList(args, "symptoms") : null;
+
+        ModSnapshotInfo? snap = null;
+        if (apply)
+            snap = _api.CreateSnapshot("MCP: check_discord");
+
+        var res = await _api.CheckDiscordAsync(compute, apply, symptoms, cancellationToken).ConfigureAwait(false);
+        if (!apply || !res.Applied || snap is null)
+            return res;
+
+        ModPendingConfirmInfo? pending = settings.AutoRollbackGuard
+            ? _api.ArmAutoRollback(snap.Id, "MCP: check_discord", settings.AutoRollbackSeconds)
+            : null;
+
+        return new
+        {
+            result = res,
+            snapshotId = snap.Id,
+            pendingAutoRollback = pending,
+            hint = pending is not null
+                ? $"Взведён автооткат через {pending.SecondsRemaining} с. После перезапуска движков и проверки вызовите manage_snapshots(action=\"confirm\")."
+                : null,
+        };
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private async Task<object> HandlePickTunnelServerDesyncAsync(JsonObject args, McpSettings settings, CancellationToken cancellationToken)
+    {
+        var serverTag = Str(args, "serverTag");
+        bool apply = Bool(args, "apply") == true;
+
+        ModSnapshotInfo? snap = null;
+        if (apply)
+            snap = _api.CreateSnapshot("MCP: pick_tunnel_server_desync");
+
+        var res = await _api.PickTunnelServerDesyncAsync(serverTag, apply, cancellationToken).ConfigureAwait(false);
+        if (!apply || !res.Applied || snap is null)
+            return res;
+
+        ModPendingConfirmInfo? pending = settings.AutoRollbackGuard
+            ? _api.ArmAutoRollback(snap.Id, "MCP: pick_tunnel_server_desync", settings.AutoRollbackSeconds)
+            : null;
+
+        return new
+        {
+            result = res,
+            snapshotId = snap.Id,
+            pendingAutoRollback = pending,
+            hint = pending is not null
+                ? $"Взведён автооткат через {pending.SecondsRemaining} с. После перезапуска движков и проверки вызовите manage_snapshots(action=\"confirm\")."
+                : null,
         };
     }
 
@@ -1174,8 +1302,16 @@ public sealed class McpProtocolHandler
         autoDesyncDirectDoh = s.AutoDesyncDirectDoh,
         allowPlaintextTcpFallback = s.AllowPlaintextTcpFallback,
         dnsCrypt = s.DnsCrypt,
+        modDns = TryGetModDns(s),
         adapterDns = s.AdapterDns,
     };
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string? TryGetModDns(ModSettingsSnapshot s)
+    {
+        try { return s.ModDns; }
+        catch (Exception ex) when (ex is MissingMethodException or TypeLoadException) { return null; }
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private IReadOnlyList<ModCustomDnsInfo> TryListCustomDns()
@@ -1243,9 +1379,30 @@ public sealed class McpProtocolHandler
                 Bool(args, "intermediary") == true,
                 cancellationToken).ConfigureAwait(false),
             "remove" or "delete" => _api.RemoveCustomDns(Str(args, "address") ?? string.Empty),
-            _ => new ModActionResult(false, $"Неизвестное действие «{action}». Доступно: list, save, remove."),
+            "list_profiles" => InvokeListDnsProfiles(),
+            "save_profile" => InvokeSaveDnsProfile(args),
+            "remove_profile" => InvokeRemoveDnsProfile(Str(args, "profileId") ?? Str(args, "id") ?? string.Empty),
+            _ => new ModActionResult(false, $"Неизвестное действие «{action}». Доступно: list, save, remove, list_profiles, save_profile, remove_profile."),
         };
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private object InvokeListDnsProfiles() => _api.ListDnsProfiles();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ModActionResult InvokeSaveDnsProfile(JsonObject args) =>
+        _api.SaveDnsProfile(
+            Str(args, "profileId") ?? Str(args, "id") ?? string.Empty,
+            Str(args, "name") ?? string.Empty,
+            Str(args, "address") ?? Str(args, "server") ?? string.Empty,
+            Str(args, "type") ?? "https",
+            Str(args, "dohName") ?? Str(args, "serverName"),
+            Str(args, "dohPath") ?? Str(args, "path"),
+            Int(args, "port"),
+            Bool(args, "viaTunnel") == true);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ModActionResult InvokeRemoveDnsProfile(string id) => _api.RemoveDnsProfile(id);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private async Task<object> HandleRestoreHostsBackupAsync(JsonObject args, CancellationToken cancellationToken)
@@ -1463,6 +1620,8 @@ public sealed class McpProtocolHandler
             ResourceDef("netzapret://dns/config", "Скомпилированная конфигурация DNS", "Серверы и правила секции dns в singbox.json, авто-десинк DoH, Leak Guard и замечание сторожа (без секретов)."),
             ResourceDef("netzapret://mods/actions", "Действия активных модов", "Действия автоматизации, зарегистрированные активными модами (например, AdBlock)."),
             ResourceDef("netzapret://tunnel/settings", "Настройки туннеля", "Полный снимок «Настроек туннеля», включая обход по программам, проверки узлов, память серверов и предупреждения."),
+            ResourceDef("netzapret://routes/conflicts", "Конфликты маршрутов и пинов", "Проверка перекрытий приоритета в rules.user.yaml, взаимных циклов между списками и противоречий с пинами hosts."),
+            ResourceDef("netzapret://mods", "Установленные моды", "Список всех установленных модов NetZapret, их состояние, совместимость версий и ошибки."),
         },
     };
 
@@ -1484,6 +1643,8 @@ public sealed class McpProtocolHandler
             "netzapret://dns/config" => InvokeInspectDnsConfig(),
             "netzapret://mods/actions" => InvokeListModActions(),
             "netzapret://tunnel/settings" => InvokeGetTunnelSettings(),
+            "netzapret://routes/conflicts" => InvokeCheckRouteConflicts(),
+            "netzapret://mods" => _api.ListMods(),
             _ => throw new InvalidOperationException($"Неизвестный ресурс «{uri}»."),
         };
 
@@ -1511,6 +1672,8 @@ public sealed class McpProtocolHandler
             PromptDef("compare_presets_aba", "Честное A/B/A-сравнение двух пресетов winws2 на выбранных сайтах.", ("targets", "Домены через запятую", true), ("preset_b", "Имя пресета B для сравнения", true)),
             PromptDef("send_bug_report", "Сбор диагностики, самостоятельное заполнение описания проблемы и отправка отчёта разработчику NetZapret.", ("symptom", "Что не работает со слов пользователя (необязательно)", false)),
             PromptDef("diagnose_dns", "Пошаговая диагностика Split-DNS, утечек UDP:53, авто-десинка DoH и точечного DNS (dns:) для маршрутов.", ("target", "Проблемный домен для проверки (необязательно)", false)),
+            PromptDef("fix_discord", "Пошаговая диагностика и починка Discord: обновления, чаты, картинки 36 КБ, QUIC, управляющий канал голоса и UDP IP Discovery.", ("symptom", "Что не работает (updates, chat, media, voice, voice_unstable — необязательно)", false)),
+            PromptDef("diagnose_vpn", "Диагностика проблем с VPN-туннелем: живое состояние Clash API, одиночная проверка сервера, десинк для серверов VPN, TLS-фрагментация, ML-KEM, стек TUN и FakeIP.", ("server_tag", "Проблемный тег сервера VPN (необязательно)", false)),
         },
     };
 
@@ -1550,6 +1713,19 @@ public sealed class McpProtocolHandler
                 "2) Вызови where для проблемного домена (если указан) и контрольных доменов (например ya.ru и discord.com), чтобы сравнить ожидаемый путь DNS (direct / fakeip / tunnel / router / правило dns:). " +
                 "3) Запусти check_dns с testActiveUpstreams=true, testLeakGuard=true и testHosts (проблемный + контрольные домены), чтобы проверить живые апстримы DoH/DoT, блокировку открытого UDP:53 и фактическое разрешение имён (включая FakeIP). " +
                 "4) Проверь флаг ignoreRouteDns (в inspect_dns / get_settings): если он включён, НИКОГДА не выключай ignoreRouteDns самовольно без явного согласия пользователя. Если проблема касается отдельного сайта/сервиса/программы — всегда предпочитай точечный dns: (direct, tunnel, router, direct:<ip>, tunnel:<ip> или сброс через '') через set_user_rule / set_service_route / save_own_list / add_program_route / update_program_route вместо правки глобального DNS (глобальный DNS меняй только по прямому запросу пользователя или если сломан сам глобальный DoH), затем перезапусти движки и перепроверь.",
+            "fix_discord" =>
+                $"Проведи диагностику и починку Discord{(string.IsNullOrWhiteSpace(Str(args, "symptom")) ? string.Empty : $" (симптом: «{Str(args, "symptom")}»)")}. " +
+                "1) Вызови get_status, list_services(filter='Discord'), get_hosts_and_pins и check_discord(computeAutoTune=true, applyAutoTune=false" +
+                (string.IsNullOrWhiteSpace(Str(args, "symptom")) ? string.Empty : $", symptoms=['{Str(args, "symptom")}']") +
+                "). " +
+                "2) Оцени каждый узел: обновления, сайт/шлюз, картинки (вкл. заморозку 36 КБ), QUIC, управляющий канал 443/2083, UDP IP Discovery и чужие строки hosts. " +
+                "3) Сначала устрани помехи (чужие hosts / выключенный маршрут / мешающий ручной рецепт) или примени рекомендованную настройку Discord (check_discord(applyAutoTune=true)), перезапусти движки, перепроверь check_discord(computeAutoTune=false) и подтверди через manage_snapshots(action='confirm'). Голос в VPN переводи только если десинк и смена подделки замером не помогли.",
+            "diagnose_vpn" =>
+                $"Проведи диагностику VPN-туннеля NetZapret{(string.IsNullOrWhiteSpace(Str(args, "server_tag")) ? string.Empty : $" для сервера «{Str(args, "server_tag")}»")}. " +
+                "1) Вызови get_status, manage_tunnel_settings(action='get'), get_live_tunnel, list_servers_and_dns и get_logs(source='sing-box', maxLines=60). " +
+                "2) Проверь выбранный сервер одиночной пробой check_server (никогда не бей залпом по десятку серверов подряд!). " +
+                "3) Если TCP-сервер VPN (VLESS/Trojan/VMess) режет провайдер — прогони pick_tunnel_server_desync(apply=false) и проверь настройки tlsFragment, realityMlkemAuto / realityMlkem и tunnelServerDesync. " +
+                "4) Если VPN подключается, но ломаются игры в режиме «Туннель» — проверь fakeIpInFullTunnel, tunStack (Gvisor/Mixed/System) и tunnelIpv6. После любых правок перезапусти движки и подтверди через manage_snapshots(action='confirm').",
             _ => throw new InvalidOperationException($"Неизвестный промпт «{name}»."),
         };
 
@@ -1591,7 +1767,7 @@ public sealed class McpProtocolHandler
 
             "inspect_preset" when action is "" or "inspect" or "dry_run" or "dryrun" => McpScope.Read,
             "manage_tunnel_settings" when action is "" or "get" => McpScope.Read,
-            "manage_custom_dns" when action is "" or "list" => McpScope.Read,
+            "manage_custom_dns" when action is "" or "list" or "list_profiles" => McpScope.Read,
             "restore_hosts_backup" when action is "" or "list" => McpScope.Read,
             // export пишет только в reports\ (как create_support_report), import_preview только читает.
             "manage_route_bundles" when action is "export" or "import_preview" or "preview" => McpScope.Read,
@@ -1599,6 +1775,8 @@ public sealed class McpProtocolHandler
 
             "control_watch" when action is "" or "status" => McpScope.Read,
             "check_youtube" when Bool(args, "applyAutoTune") == true => McpScope.Control,
+            "check_discord" when Bool(args, "applyAutoTune") == true => McpScope.Control,
+            "pick_tunnel_server_desync" when apply => McpScope.Control,
             "fix_site" when apply => McpScope.Control,
             // Безопасный allowlist для check_and_refresh_pins: без прав Control разрешены только check и pick без apply.
             "check_and_refresh_pins" => (action is "" or "check" || (action == "pick" && !apply))
@@ -1609,8 +1787,9 @@ public sealed class McpProtocolHandler
             // поэтому без явного enableProgramLearning=false требует прав Control.
             "capture_watch" => Bool(args, "enableProgramLearning") == false ? McpScope.NetworkTest : McpScope.Control,
 
-            "probe_site" or "probe_batch" or "run_blockcheck"
-                or "check_dns" or "check_youtube" or "check_server" or "speed_test" or "fix_site" or "aba_test" => McpScope.NetworkTest,
+            "probe_site" or "probe_batch" or "probe_page_resources" or "run_blockcheck"
+                or "check_dns" or "check_youtube" or "check_discord" or "check_server"
+                or "pick_tunnel_server_desync" or "speed_test" or "fix_site" or "aba_test" => McpScope.NetworkTest,
 
             "manage_snapshots" when action is "list" or "status" => McpScope.Read,
 
@@ -1671,7 +1850,15 @@ public sealed class McpProtocolHandler
         || args.ContainsKey("realityMlkem")
         || args.ContainsKey("realityMlkemAuto")
         || args.ContainsKey("fakeIpMemory")
-        || args.ContainsKey("killSwitch");
+        || args.ContainsKey("killSwitch")
+        || args.ContainsKey("killSwitchCard")
+        || args.ContainsKey("optimizeWinws")
+        || args.ContainsKey("tunnelServerDesync")
+        || args.ContainsKey("tunnelServerDesyncRecipe")
+        || args.ContainsKey("tunStack")
+        || args.ContainsKey("tunnelIpv6")
+        || args.ContainsKey("fakeIpInFullTunnel")
+        || args.ContainsKey("modDns");
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private object InvokeListCustomDnsResource() => _api.ListCustomDns();
@@ -1797,8 +1984,43 @@ public sealed class McpProtocolHandler
         if (HasSplitDnsSettingsPatch(o))
             patch = ApplySplitDnsSettingsPatch(patch, o);
 
+        if (HasExtendedSettingsPatch114(o))
+            patch = ApplyExtendedSettingsPatch114(patch, o);
+
         return patch;
     }
+
+    private static bool HasExtendedSettingsPatch114(JsonObject o) =>
+        o.ContainsKey("optimizeWinws")
+        || o.ContainsKey("clearDiscordTune")
+        || o.ContainsKey("tunnelServerDesync")
+        || o.ContainsKey("tunnelServerDesyncRecipe")
+        || o.ContainsKey("tunStack")
+        || o.ContainsKey("tunnelIpv6")
+        || o.ContainsKey("fakeIpInFullTunnel")
+        || o.ContainsKey("killSwitchCard")
+        || o.ContainsKey("telegramProxyLan")
+        || o.ContainsKey("telegramProxyCfTimeout")
+        || o.ContainsKey("telegramProxyCfTls")
+        || o.ContainsKey("modDns");
+
+    // Изолируем поля 1.14+, чтобы на старых хостах 1.7.1–1.13.x базовый ParseSettingsPatch не падал.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ModSettingsPatch ApplyExtendedSettingsPatch114(ModSettingsPatch patch, JsonObject o) => patch with
+    {
+        OptimizeWinws = Bool(o, "optimizeWinws"),
+        ClearDiscordTune = Bool(o, "clearDiscordTune"),
+        TunnelServerDesync = Bool(o, "tunnelServerDesync"),
+        TunnelServerDesyncRecipe = o.ContainsKey("tunnelServerDesyncRecipe") ? (Str(o, "tunnelServerDesyncRecipe") ?? string.Empty) : null,
+        TunStack = Str(o, "tunStack"),
+        TunnelIpv6 = Str(o, "tunnelIpv6"),
+        FakeIpInFullTunnel = Bool(o, "fakeIpInFullTunnel"),
+        KillSwitchCard = Bool(o, "killSwitchCard"),
+        TelegramProxyLan = Bool(o, "telegramProxyLan"),
+        TelegramProxyCfTimeout = Int(o, "telegramProxyCfTimeout"),
+        TelegramProxyCfTls = Str(o, "telegramProxyCfTls"),
+        ModDns = o.ContainsKey("modDns") ? (Str(o, "modDns") ?? string.Empty) : null,
+    };
 
     private static bool HasSplitDnsSettingsPatch(JsonObject o) =>
         o.ContainsKey("dnsMode")
@@ -1961,7 +2183,42 @@ public sealed class McpProtocolHandler
         ["name"] = name,
         ["description"] = description,
         ["inputSchema"] = inputSchema,
+        ["annotations"] = BuildToolAnnotations(name),
     };
+
+    private static JsonObject BuildToolAnnotations(string name)
+    {
+        bool readOnly = name is "get_status" or "get_settings" or "run_doctor" or "where"
+            or "list_services" or "list_user_rules" or "check_route_conflicts" or "list_program_routes" or "list_own_lists"
+            or "list_presets_and_recipes" or "list_servers_and_dns" or "get_logs" or "get_watch"
+            or "get_network_snapshot" or "get_adapter_dns" or "get_hosts_and_pins" or "get_tg_proxy_status"
+            or "list_mods" or "list_mod_actions" or "get_live_tunnel" or "inspect_dns"
+            or "probe_site" or "probe_batch" or "probe_page_resources" or "run_blockcheck"
+            or "check_dns" or "check_server" or "speed_test";
+
+        bool openWorld = name is "probe_site" or "probe_batch" or "probe_page_resources" or "run_blockcheck"
+            or "check_and_refresh_pins" or "check_dns" or "check_youtube" or "check_discord"
+            or "check_server" or "pick_tunnel_server_desync" or "speed_test" or "fix_site"
+            or "check_updates" or "aba_test" or "control_tg_proxy" or "send_support_report"
+            or "invoke_mod_action";
+
+        bool destructive = !readOnly && name is "remove_user_rule" or "remove_program_route" or "remove_own_list"
+            or "update_settings" or "set_adapter_dns" or "manage_hosts_pins" or "restore_hosts_backup"
+            or "set_mod_enabled" or "manage_server_pool" or "control_engines" or "manage_snapshots"
+            or "manage_custom_dns" or "manage_tunnel_settings" or "send_support_report"
+            or "invoke_mod_action";
+
+        bool idempotent = readOnly || name is "set_user_rule" or "set_service_route" or "save_own_list"
+            or "update_settings" or "set_adapter_dns" or "select_live_server" or "fix_route_order";
+
+        return new JsonObject
+        {
+            ["readOnlyHint"] = readOnly,
+            ["destructiveHint"] = destructive,
+            ["idempotentHint"] = idempotent,
+            ["openWorldHint"] = openWorld,
+        };
+    }
 
     private static JsonObject ResourceDef(string uri, string name, string description) => new()
     {
@@ -2123,6 +2380,8 @@ public sealed class McpProtocolHandler
             ["ignoreExclusions"] = new JsonObject { ["type"] = "boolean" },
             ["presetName"] = new JsonObject { ["type"] = "string", ["description"] = "Имя пресета winws2" },
             ["gameFilter"] = new JsonObject { ["type"] = "boolean", ["description"] = "Включить/выключить Game Filter" },
+            ["optimizeWinws"] = new JsonObject { ["type"] = "boolean", ["description"] = "Автооптимизация командной строки winws2 (WinwsOptimizer)" },
+            ["clearDiscordTune"] = new JsonObject { ["type"] = "boolean", ["description"] = "Сбросить надстройку автонастройки Discord" },
             ["captureWidth"] = new JsonObject { ["type"] = "string", ["description"] = "Preset, Sites или All" },
             ["setFakeSwap"] = new JsonObject
             {
@@ -2158,6 +2417,7 @@ public sealed class McpProtocolHandler
             ["spareDnsServer"] = new JsonObject { ["type"] = "string" },
             ["dnsAuto"] = new JsonObject { ["type"] = "boolean" },
             ["dnsCrypt"] = new JsonObject { ["type"] = "string", ["description"] = "dnscrypt, anonymized, odoh или пустая строка для выключения" },
+            ["modDns"] = new JsonObject { ["type"] = "string", ["description"] = "DNS-резолвер от активного мода (modId:resolverId из list_servers_and_dns или пустая строка для сброса)" },
             ["useRouterDns"] = new JsonObject { ["type"] = "boolean" },
             ["routerDnsAddress"] = new JsonObject { ["type"] = "string" },
             ["dnsLeakGuard"] = new JsonObject { ["type"] = "boolean" },
@@ -2172,6 +2432,7 @@ public sealed class McpProtocolHandler
             ["warpEnabled"] = new JsonObject { ["type"] = "boolean" },
             ["localProxyCard"] = new JsonObject { ["type"] = "boolean", ["description"] = "Показывать карточку локального прокси (false также выключает локальный прокси)" },
             ["bypassWhenTunnelDead"] = new JsonObject { ["type"] = "boolean" },
+            ["killSwitchCard"] = new JsonObject { ["type"] = "boolean", ["description"] = "Показывать карточку Kill Switch (false также выключает Kill Switch)" },
             ["killSwitch"] = new JsonObject { ["type"] = "boolean" },
             ["foreignExitsOnly"] = new JsonObject { ["type"] = "boolean" },
             ["stableFirst"] = new JsonObject { ["type"] = "boolean" },
@@ -2179,15 +2440,20 @@ public sealed class McpProtocolHandler
             ["replaceSilentServer"] = new JsonObject { ["type"] = "boolean" },
             ["verifyTraffic"] = new JsonObject { ["type"] = "boolean", ["description"] = "Проверять, что через выбранный сервер реально идёт трафик (проба в начале и сторожем)" },
             ["tlsFragment"] = new JsonObject { ["type"] = "string", ["description"] = "Фрагментация TLS до сервера: Off, Records или Packets" },
+            ["tunnelServerDesync"] = new JsonObject { ["type"] = "boolean", ["description"] = "Пропускать TCP-подключения к серверам VPN через десинк winws2" },
+            ["tunnelServerDesyncRecipe"] = new JsonObject { ["type"] = "string", ["description"] = "Рецепт десинка для серверов VPN (или пустая строка для multidisorder)" },
+            ["tunStack"] = new JsonObject { ["type"] = "string", ["description"] = "Стек TUN-адаптера sing-box: Gvisor, Mixed или System" },
+            ["tunnelIpv6"] = new JsonObject { ["type"] = "string", ["description"] = "IPv6 внутри туннеля: Auto, On или Off" },
+            ["fakeIpInFullTunnel"] = new JsonObject { ["type"] = "boolean", ["description"] = "Выдавать FakeIP в режиме «Туннель» (false помогает играм вроде Photon/Unity и Albion Online)" },
             ["realityMlkem"] = new JsonObject { ["type"] = "boolean" },
             ["realityMlkemAuto"] = new JsonObject { ["type"] = "boolean" },
-            ["fakeIpMemory"] = new JsonObject { ["type"] = "boolean" },
+            ["fakeIpMemory"] = new JsonObject { ["type"] = "boolean", ["description"] = "Сохранять таблицу FakeIP в файле кэша между перезапусками sing-box" },
             ["selectiveRouting"] = new JsonObject { ["type"] = "boolean" },
             ["deadPoolToDefault"] = new JsonObject { ["type"] = "boolean" },
             ["exitCheckSeconds"] = new JsonObject { ["type"] = "integer", ["description"] = "Интервал сторожа активного сервера в секундах (0 — выключен, или 5..600)" },
             ["fullCheckMinutes"] = new JsonObject { ["type"] = "integer", ["description"] = "Интервал полной проверки серверов в минутах (1..1440)" },
             ["autoPickPerEntry"] = new JsonObject { ["type"] = "integer", ["description"] = "Сколько серверов с одинаковым входом проверять при автоподборе (0 — без ограничения, или 1..20)" },
-            ["pingUrl"] = new JsonObject { ["type"] = "string", ["description"] = "URL проверки задержки серверов: cloudflare, google, пустая строка (сброс на Cloudflare) или http(s)://..." },
+            ["pingUrl"] = new JsonObject { ["type"] = "string", ["description"] = "URL проверки задержки серверов: cloudflare, google, microsoft, пустая строка (сброс на Cloudflare) или http(s)://..." },
             ["pingTimeoutSeconds"] = new JsonObject { ["type"] = "integer", ["description"] = "Таймаут одной проверки задержки сервера в секундах (1..30)" },
             ["measureOnStart"] = new JsonObject { ["type"] = "boolean", ["description"] = "Мерить серверы сразу при старте туннеля" },
             ["refreshSubscriptionWhenNoLiveExits"] = new JsonObject { ["type"] = "boolean", ["description"] = "Обновлять подписки автоматически, если не осталось живых серверов" },
@@ -2200,10 +2466,13 @@ public sealed class McpProtocolHandler
             ["hybridProxyOnly"] = new JsonObject { ["type"] = "boolean" },
             ["telegramProxy"] = new JsonObject { ["type"] = "boolean" },
             ["telegramProxyPort"] = new JsonObject { ["type"] = "integer" },
+            ["telegramProxyLan"] = new JsonObject { ["type"] = "boolean", ["description"] = "Принимать подключения к TG Proxy из локальной сети (LAN)" },
             ["telegramProxyAlways"] = new JsonObject { ["type"] = "boolean" },
             ["telegramProxyAuto"] = new JsonObject { ["type"] = "boolean" },
             ["telegramProxyDirect"] = new JsonObject { ["type"] = "boolean" },
             ["telegramProxyDirectOther"] = new JsonObject { ["type"] = "boolean" },
+            ["telegramProxyCfTimeout"] = new JsonObject { ["type"] = "integer", ["description"] = "Таймаут подключения TG Proxy к домену Cloudflare (2..30 с)" },
+            ["telegramProxyCfTls"] = new JsonObject { ["type"] = "string", ["description"] = "Режим TLS ступеней Cloudflare в TG Proxy: Tls, HttpFallback или NoTls" },
             ["telegramProxySocks"] = new JsonObject { ["type"] = "boolean" },
             ["telegramProxySocksPort"] = new JsonObject { ["type"] = "integer" },
             ["telegramProxyWorkerDomains"] = new JsonObject { ["type"] = "string" },
@@ -2239,6 +2508,7 @@ public sealed class McpProtocolHandler
             ["localProxyPool"] = new JsonObject { ["type"] = "string", ["description"] = "ID пула серверов для локального прокси (пустая строка — общий выход)" },
             ["hybridProxyOnly"] = new JsonObject { ["type"] = "boolean", ["description"] = "В «Гибриде» не поднимать системный TUN, работать только через локальный прокси" },
             ["bypassWhenTunnelDead"] = new JsonObject { ["type"] = "boolean", ["description"] = "При падении туннеля пускать трафик напрямую вместо блокировки" },
+            ["killSwitchCard"] = new JsonObject { ["type"] = "boolean", ["description"] = "Показывать карточку Kill Switch (false также выключает Kill Switch)" },
             ["killSwitch"] = new JsonObject { ["type"] = "boolean", ["description"] = "Блокировать трафик, если туннель упал (только в полном «Туннеле»)" },
             ["foreignExitsOnly"] = new JsonObject { ["type"] = "boolean", ["description"] = "Использовать только зарубежные выходы VPN" },
             ["stableFirst"] = new JsonObject { ["type"] = "boolean", ["description"] = "При автоподборе предпочитать стабильные узлы с меньшим разбросом задержки" },
@@ -2246,15 +2516,20 @@ public sealed class McpProtocolHandler
             ["replaceSilentServer"] = new JsonObject { ["type"] = "boolean", ["description"] = "Автоматически менять молчащий сервер при потере отдачи" },
             ["verifyTraffic"] = new JsonObject { ["type"] = "boolean", ["description"] = "Проверять, что через активный сервер реально проходит трафик" },
             ["tlsFragment"] = new JsonObject { ["type"] = "string", ["description"] = "Фрагментация TLS до сервера VPN: Off, Records или Packets" },
+            ["tunnelServerDesync"] = new JsonObject { ["type"] = "boolean", ["description"] = "Десинк winws2 для TCP-подключений к заблокированным серверам VPN" },
+            ["tunnelServerDesyncRecipe"] = new JsonObject { ["type"] = "string", ["description"] = "Рецепт десинка для серверов VPN (или пустая строка для multidisorder)" },
+            ["tunStack"] = new JsonObject { ["type"] = "string", ["description"] = "Стек TUN-адаптера sing-box: Gvisor, Mixed или System" },
+            ["tunnelIpv6"] = new JsonObject { ["type"] = "string", ["description"] = "Режим IPv6 внутри туннеля: Auto, On или Off" },
+            ["fakeIpInFullTunnel"] = new JsonObject { ["type"] = "boolean", ["description"] = "Выдавать FakeIP в режиме «Туннель» (false для игр, конфликтующих с 198.18.x.x)" },
             ["realityMlkem"] = new JsonObject { ["type"] = "boolean", ["description"] = "Включить постквантовый обмен ключами ML-KEM для Reality" },
             ["realityMlkemAuto"] = new JsonObject { ["type"] = "boolean", ["description"] = "Автоматически включать ML-KEM для совместимых Reality-узлов" },
-            ["fakeIpMemory"] = new JsonObject { ["type"] = "boolean", ["description"] = "Держать таблицу FakeIP в памяти (быстрее, без записи на диск)" },
+            ["fakeIpMemory"] = new JsonObject { ["type"] = "boolean", ["description"] = "Сохранять таблицу FakeIP в файле кэша между перезапусками sing-box" },
             ["selectiveRouting"] = new JsonObject { ["type"] = "boolean", ["description"] = "Включить пулы серверов (Selective Routing)" },
             ["deadPoolToDefault"] = new JsonObject { ["type"] = "boolean", ["description"] = "Перенаправлять мёртвый пул на основной выход VPN" },
             ["exitCheckSeconds"] = new JsonObject { ["type"] = "integer", ["description"] = "Интервал сторожа активного сервера в секундах (0 — выключен, или 5..600)" },
             ["fullCheckMinutes"] = new JsonObject { ["type"] = "integer", ["description"] = "Интервал полной проверки серверов в минутах (1..1440)" },
             ["autoPickPerEntry"] = new JsonObject { ["type"] = "integer", ["description"] = "Сколько серверов с одинаковым входом проверять при автоподборе (0 — без ограничения, 1..20)" },
-            ["pingUrl"] = new JsonObject { ["type"] = "string", ["description"] = "URL проверки задержки серверов: cloudflare, google, пустая строка (сброс на Cloudflare) или http(s)://..." },
+            ["pingUrl"] = new JsonObject { ["type"] = "string", ["description"] = "URL проверки задержки серверов: cloudflare, google, microsoft, пустая строка (сброс на Cloudflare) или http(s)://..." },
             ["pingTimeoutSeconds"] = new JsonObject { ["type"] = "integer", ["description"] = "Таймаут проверки задержки сервера в секундах (1..30)" },
             ["measureOnStart"] = new JsonObject { ["type"] = "boolean", ["description"] = "Мерить серверы сразу при старте туннеля" },
             ["refreshSubscriptionWhenNoLiveExits"] = new JsonObject { ["type"] = "boolean", ["description"] = "Автоматически обновлять подписки, если не осталось живых серверов" },
@@ -2282,7 +2557,11 @@ public sealed class McpProtocolHandler
             ["pinResolvedIps"] = new JsonObject { ["type"] = "boolean", ["description"] = "Фиксировать IP из A1 на фазы B и A2 (по умолчанию true)" },
             ["measureYoutube"] = new JsonObject { ["type"] = "boolean", ["description"] = "Мерить узлы видео YouTube в каждой фазе" },
             ["waitAfterRestartSeconds"] = new JsonObject { ["type"] = "integer", ["description"] = "Пауза стабилизации после перезапуска (1..15 с, по умолчанию 3)" },
-            ["settingsPatchB"] = BuildSettingsPatchSchema(),
+            ["settingsPatchB"] = new JsonObject
+            {
+                ["type"] = "object",
+                ["description"] = "Любые поля из update_settings для временного применения на фазе B (presetName, gameFilter, optimizeWinws, captureWidth, setFakeSwap, tunnelServerDesync, tunStack, fakeIpInFullTunnel, dnsMode и др.)",
+            },
             ["ruleChangesB"] = new JsonObject
             {
                 ["type"] = "array",

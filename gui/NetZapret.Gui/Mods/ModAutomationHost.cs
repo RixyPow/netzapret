@@ -122,9 +122,37 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             SelectiveRouting = settings.SelectiveRouting == true,
             LocalProxyOn = settings.LocalProxyActive,
             TelegramProxy = settings.TelegramProxy,
+            OptimizeWinws = settings.OptimizeWinws,
+            DiscordTuneActive = settings.Discord?.Active == true,
+            TunnelServerDesync = settings.TunnelServerDesync,
+            TunnelServerDesyncRecipe = settings.TunnelServerDesyncRecipe,
+            TunStack = settings.TunStack.ToString(),
+            TunnelIpv6 = settings.TunnelIpv6.ToString(),
+            FakeIpInFullTunnel = settings.FakeIpInFullTunnel,
+            ModDns = settings.ModDnsActive?.Id ?? settings.ModDns,
             Services = services,
         };
     }
+
+    private static ModDiscordTuneInfo? MapDiscordTune(DiscordTune? d) =>
+        d is null
+            ? null
+            : new ModDiscordTuneInfo
+            {
+                Active = d.Active,
+                MainRecipeId = d.MainRecipeId,
+                UpdatesRecipeId = d.UpdatesRecipeId,
+                UpdatesIncludeDownload = d.UpdatesIncludeDownload,
+                ImagesRecipeId = d.ImagesRecipeId,
+                ImagesIncludeCdn = d.ImagesIncludeCdn,
+                VoiceControlRecipeId = d.VoiceControlRecipeId,
+                QuicMode = d.QuicMode.ToString(),
+                IpFallback = d.IpFallback.ToString(),
+                VoiceIpFallback = d.VoiceIpFallback,
+                VoiceFakeBlob = d.VoiceFakeBlob,
+                Summary = d.Summary,
+                AppliedServicePins = d.AppliedServicePins ?? [],
+            };
 
     public ModSettingsSnapshot GetSettings()
     {
@@ -210,6 +238,21 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             RefreshSubscriptionWhenNoLiveExits = s.RefreshSubscriptionWhenNoLiveExits,
             ServerMemoryDays = s.ServerMemoryDays,
             OfferReportSend = s.OfferReportSend,
+            OptimizeWinws = s.OptimizeWinws,
+            DiscordTune = MapDiscordTune(s.Discord),
+            TunnelServerDesync = s.TunnelServerDesync,
+            TunnelServerDesyncRecipe = s.TunnelServerDesyncRecipe,
+            TunStack = s.TunStack.ToString(),
+            TunnelIpv6 = s.TunnelIpv6.ToString(),
+            FakeIpInFullTunnel = s.FakeIpInFullTunnel,
+            KillSwitchCard = s.KillSwitchCardShown,
+            TelegramProxyLan = s.TelegramProxyLan,
+            TelegramProxyCfTimeout = s.TelegramProxyCfTimeout,
+            TelegramProxyCfTls = s.TelegramProxyCfTls.ToString(),
+            ModDns = s.ModDns,
+            DnsProfiles = s.DnsProfiles
+                .Select(p => new ModDnsProfileInfo(p.Id, p.Name, p.Server, p.Type, p.ServerName, p.Path, p.Port, p.ViaTunnel))
+                .ToList(),
         };
     }
 
@@ -636,6 +679,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                     st.Part.Note)
                 {
                     Dns = userEntry?.Dns,
+                    UdpRecipe = userEntry?.UdpRecipe,
                 });
             }
         }
@@ -907,13 +951,23 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
     }
 
     public ModActionResult SetServicePartRoute(string serviceOrList, string? partName, string mode, string? recipe = null, string? server = null) =>
-        SetServicePartRouteWithDns(serviceOrList, partName, mode, recipe, server, dns: null);
+        SetServicePartRouteExtended(serviceOrList, partName, mode, recipe, udpRecipe: null, server, dns: null);
 
     public ModActionResult SetServicePartRouteWithDns(
         string serviceOrList,
         string? partName,
         string mode,
         string? recipe = null,
+        string? server = null,
+        string? dns = null) =>
+        SetServicePartRouteExtended(serviceOrList, partName, mode, recipe, udpRecipe: null, server, dns);
+
+    public ModActionResult SetServicePartRouteExtended(
+        string serviceOrList,
+        string? partName,
+        string mode,
+        string? recipe = null,
+        string? udpRecipe = null,
         string? server = null,
         string? dns = null)
     {
@@ -970,6 +1024,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             Value = foundPart.List,
             Mode = mode ?? string.Empty,
             Recipe = recipe,
+            UdpRecipe = udpRecipe,
             Server = server,
             Dns = dns,
             Before = foundPart.Within,
@@ -2035,9 +2090,21 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             changed.Add($"BypassWhenTunnelDead={patch.BypassWhenTunnelDead.Value}");
         }
 
+        if (patch.KillSwitchCard.HasValue)
+        {
+            updated = patch.KillSwitchCard.Value
+                ? updated with { KillSwitchCard = true }
+                : updated with { KillSwitchCard = false, KillSwitch = false };
+            changed.Add($"KillSwitchCard={patch.KillSwitchCard.Value}");
+        }
+
         if (patch.KillSwitch.HasValue)
         {
-            updated = updated with { KillSwitch = patch.KillSwitch.Value };
+            updated = updated with
+            {
+                KillSwitch = patch.KillSwitch.Value,
+                KillSwitchCard = patch.KillSwitch.Value ? true : updated.KillSwitchCard,
+            };
             changed.Add($"KillSwitch={patch.KillSwitch.Value}");
         }
 
@@ -2203,6 +2270,12 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
                 updated = updated with { PingUrl = Ping.Google };
                 changed.Add("PingUrl=Google");
             }
+            else if (string.Equals(rawUrl, "microsoft", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rawUrl, "msft", StringComparison.OrdinalIgnoreCase))
+            {
+                updated = updated with { PingUrl = Ping.Microsoft };
+                changed.Add("PingUrl=Microsoft");
+            }
             else if (Ping.IsUrl(rawUrl))
             {
                 updated = updated with { PingUrl = string.Equals(rawUrl, Ping.Cloudflare, StringComparison.OrdinalIgnoreCase) ? null : rawUrl };
@@ -2210,7 +2283,7 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             }
             else
             {
-                return Fail("PingUrl должен быть cloudflare, google, пустой строкой или полным адресом http(s)://… (например http://cp.cloudflare.com/generate_204).");
+                return Fail("PingUrl должен быть cloudflare, google, microsoft, пустой строкой или полным адресом http(s)://… (например http://cp.cloudflare.com/generate_204).");
             }
         }
 
@@ -2396,6 +2469,111 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             changed.Add($"OfferReportSend={patch.OfferReportSend.Value}");
         }
 
+        if (patch.OptimizeWinws.HasValue)
+        {
+            updated = updated with { OptimizeWinws = patch.OptimizeWinws.Value };
+            changed.Add($"OptimizeWinws={patch.OptimizeWinws.Value}");
+        }
+
+        if (patch.ClearDiscordTune == true)
+        {
+            updated = updated with { Discord = null };
+            changed.Add("Discord=null");
+        }
+
+        if (patch.TunnelServerDesync.HasValue)
+        {
+            updated = updated with { TunnelServerDesync = patch.TunnelServerDesync.Value };
+            changed.Add($"TunnelServerDesync={patch.TunnelServerDesync.Value}");
+        }
+
+        if (patch.TunnelServerDesyncRecipe is not null)
+        {
+            var rec = patch.TunnelServerDesyncRecipe.Trim();
+            if (rec.Length == 0)
+            {
+                updated = updated with { TunnelServerDesyncRecipe = null };
+                changed.Add("TunnelServerDesyncRecipe=default");
+            }
+            else
+            {
+                var found = RecipeCatalog.Find(rec);
+                if (found is null || found.Id.Equals(RecipeCatalog.Pass, StringComparison.OrdinalIgnoreCase))
+                    return Fail($"Рецепт «{rec}» не подходит для TunnelServerDesync. Доступны TCP-рецепты каталога, кроме pass.");
+
+                updated = updated with { TunnelServerDesyncRecipe = found.Id };
+                changed.Add($"TunnelServerDesyncRecipe={found.Id}");
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(patch.TunStack))
+        {
+            if (!Enum.TryParse<TunStack>(patch.TunStack.Trim(), ignoreCase: true, out var stack) || !Enum.IsDefined(stack))
+                return Fail($"Неизвестный стек TUN «{patch.TunStack}». Доступно: Gvisor, Mixed, System.");
+
+            updated = updated with { TunStack = stack };
+            changed.Add($"TunStack={stack}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(patch.TunnelIpv6))
+        {
+            if (!Enum.TryParse<TunnelIpv6Mode>(patch.TunnelIpv6.Trim(), ignoreCase: true, out var v6) || !Enum.IsDefined(v6))
+                return Fail($"Неизвестный режим TunnelIpv6 «{patch.TunnelIpv6}». Доступно: Auto, On, Off.");
+
+            updated = updated with { TunnelIpv6 = v6 };
+            changed.Add($"TunnelIpv6={v6}");
+        }
+
+        if (patch.FakeIpInFullTunnel.HasValue)
+        {
+            updated = updated with { FakeIpInFullTunnel = patch.FakeIpInFullTunnel.Value };
+            changed.Add($"FakeIpInFullTunnel={patch.FakeIpInFullTunnel.Value}");
+        }
+
+        if (patch.TelegramProxyLan.HasValue)
+        {
+            updated = updated with { TelegramProxyLan = patch.TelegramProxyLan.Value };
+            changed.Add($"TelegramProxyLan={patch.TelegramProxyLan.Value}");
+        }
+
+        if (patch.TelegramProxyCfTimeout.HasValue)
+        {
+            int t = patch.TelegramProxyCfTimeout.Value;
+            if (t < 2 || t > 30)
+                return Fail("TelegramProxyCfTimeout должен быть в диапазоне 2..30 секунд.");
+
+            updated = updated with { TelegramProxyCfTimeout = t };
+            changed.Add($"TelegramProxyCfTimeout={t}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(patch.TelegramProxyCfTls))
+        {
+            if (!Enum.TryParse<TgCfTlsMode>(patch.TelegramProxyCfTls.Trim(), ignoreCase: true, out var cfTls) || !Enum.IsDefined(cfTls))
+                return Fail($"Неизвестный режим TelegramProxyCfTls «{patch.TelegramProxyCfTls}». Доступно: Tls, HttpFallback, NoTls.");
+
+            updated = updated with { TelegramProxyCfTls = cfTls };
+            changed.Add($"TelegramProxyCfTls={cfTls}");
+        }
+
+        if (patch.ModDns is not null)
+        {
+            var modDnsKey = patch.ModDns.Trim();
+            if (modDnsKey.Length == 0)
+            {
+                updated = updated with { ModDns = null };
+                changed.Add("ModDns=off");
+            }
+            else
+            {
+                var resolver = CustomDnsResolvers.Find(modDnsKey);
+                if (resolver is null)
+                    return Fail($"DNS-резолвер от мода «{modDnsKey}» не найден среди активных модов (проверьте list_servers_and_dns).");
+
+                updated = updated with { ModDns = resolver.Id };
+                changed.Add($"ModDns={resolver.Id}");
+            }
+        }
+
         return (updated, changed, applyAdapterDns, clearServerMemory, null);
     }
 
@@ -2575,6 +2753,34 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
         {
             int port = EnginePorts.CurrentHealthPort();
             report = await BlockCheck.ProbeThroughTunnelAsync(cleanHost, null, port, cancellationToken).ConfigureAwait(false);
+        }
+        else if (modeKey is "flaky")
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            var (engine, _) = RuleSetExpander.LoadFor(settings);
+            var decision = engine.Evaluate(Core.Connections.ConnectionEvent.Describe(cleanHost));
+            bool expectsTunnel = settings.Engines.Effective(decision.Mode, settings.TunnelCarriesRoutes) == RoutingMode.Proxy;
+            report = await BlockCheck.CheckFlakyAsync(
+                cleanHost,
+                null,
+                cancellationToken,
+                throughTunnel: expectsTunnel,
+                tries: 3,
+                checkWithoutDesync: true).ConfigureAwait(false);
+        }
+        else if (modeKey is "check_without_desync" or "direct_check" or "no_desync_check")
+        {
+            modeKey = "check_without_desync";
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            var (engine, _) = RuleSetExpander.LoadFor(settings);
+            var decision = engine.Evaluate(Core.Connections.ConnectionEvent.Describe(cleanHost));
+            bool expectsTunnel = settings.Engines.Effective(decision.Mode, settings.TunnelCarriesRoutes) == RoutingMode.Proxy;
+            report = await BlockCheck.CheckAsync(
+                cleanHost,
+                null,
+                cancellationToken,
+                throughTunnel: expectsTunnel,
+                checkWithoutDesync: true).ConfigureAwait(false);
         }
         else
         {
@@ -3321,6 +3527,10 @@ internal sealed partial class ModAutomationHost : IModAutomation, IDisposable
             Signatures = findings.Select(MapSignature).ToList(),
             DnsKind = dnsInfo?.Kind.ToString(),
             DnsResolver = dnsInfo?.ResolverLabel,
+            WorksWithoutDesync = r.WorksWithoutDesync ? true : null,
+            WithoutDesyncDetail = r.WithoutDesyncDetail,
+            FlakyPassed = r.FlakyTries > 0 ? r.FlakyPassed : null,
+            FlakyTries = r.FlakyTries > 0 ? r.FlakyTries : null,
         };
     }
 

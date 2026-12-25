@@ -131,9 +131,97 @@ public sealed record ModStatusSnapshot
     /// <summary>Включён ли прокси Telegram.</summary>
     public bool TelegramProxy { get; init; }
 
+    /// <summary>Включена ли оптимизация командной строки <c>winws2</c>.</summary>
+    public bool OptimizeWinws { get; init; } = true;
+
+    /// <summary>Активна ли надстройка автонастройки Discord поверх пресета.</summary>
+    public bool DiscordTuneActive { get; init; }
+
+    /// <summary>Включён ли десинк для TCP-серверов VPN.</summary>
+    public bool TunnelServerDesync { get; init; }
+
+    /// <summary>Рецепт десинка для серверов VPN (или <c>null</c> для рецепта по умолчанию).</summary>
+    public string? TunnelServerDesyncRecipe { get; init; }
+
+    /// <summary>Стек TUN-адаптера <c>sing-box</c> (<c>Gvisor</c>, <c>Mixed</c>, <c>System</c>).</summary>
+    public string TunStack { get; init; } = "Gvisor";
+
+    /// <summary>Режим IPv6 внутри туннеля (<c>Auto</c>, <c>On</c>, <c>Off</c>).</summary>
+    public string TunnelIpv6 { get; init; } = "Auto";
+
+    /// <summary>Выдавать ли FakeIP в режиме полного «Туннеля».</summary>
+    public bool FakeIpInFullTunnel { get; init; } = true;
+
+    /// <summary>Активный резолвер DNS от мода (<c>modId:resolverId</c>), если выбран.</summary>
+    public string? ModDns { get; init; }
+
     /// <summary>Службы супервизора и их текущее состояние.</summary>
     public IReadOnlyList<ModServiceStateInfo> Services { get; init; } = [];
 }
+
+/// <summary>Настройка автонастройки Discord поверх пресета (<c>DiscordTune</c>).</summary>
+public sealed record ModDiscordTuneInfo
+{
+    /// <summary>Активна ли надстройка поверх пресета.</summary>
+    public bool Active { get; init; }
+
+    /// <summary>Рецепт каталога для основного Discord (сайт, API, шлюз).</summary>
+    public string? MainRecipeId { get; init; }
+
+    /// <summary>Рецепт каталога для обновлений (<c>updates.discord.com</c>).</summary>
+    public string? UpdatesRecipeId { get; init; }
+
+    /// <summary>Применяется ли рецепт обновлений также к <c>stable.dl2.discordapp.net</c>.</summary>
+    public bool UpdatesIncludeDownload { get; init; }
+
+    /// <summary>Рецепт каталога для картинок и вложений.</summary>
+    public string? ImagesRecipeId { get; init; }
+
+    /// <summary>Применяется ли рецепт картинок также к <c>cdn.discordapp.com</c>.</summary>
+    public bool ImagesIncludeCdn { get; init; }
+
+    /// <summary>Рецепт каталога для управляющего канала голоса (<c>*.discord.media</c>).</summary>
+    public string? VoiceControlRecipeId { get; init; }
+
+    /// <summary>Обращение с QUIC (UDP 443) к Discord (<c>Keep</c>, <c>EnsureFake</c>, <c>Drop</c>).</summary>
+    public string QuicMode { get; init; } = "Keep";
+
+    /// <summary>Поведение секции <c>discord.com (IP fallback)</c> (<c>Keep</c>, <c>ExcludeDiscordCloudflare</c>).</summary>
+    public string IpFallback { get; init; } = "Keep";
+
+    /// <summary>Включена ли UDP-секция <c>Discord voice (IP fallback)</c> поверх пресета.</summary>
+    public bool VoiceIpFallback { get; init; }
+
+    /// <summary>Подделка (файл или blob) для голосовых UDP-секций.</summary>
+    public string? VoiceFakeBlob { get; init; }
+
+    /// <summary>Итог замера одной строкой.</summary>
+    public string? Summary { get; init; }
+
+    /// <summary>Идентификаторы пинов сервиса, записанных автонастройкой Discord.</summary>
+    public IReadOnlyList<string> AppliedServicePins { get; init; } = [];
+}
+
+/// <summary>Именованный профиль DNS из <c>AppSettings.DnsProfiles</c>.</summary>
+public sealed record ModDnsProfileInfo(
+    string Id,
+    string Name,
+    string Server,
+    string Type,
+    string? ServerName,
+    string? Path,
+    int? Port,
+    bool ViaTunnel);
+
+/// <summary>Пользовательский DNS-резолвер, зарегистрированный активным модом (<c>CustomDnsResolvers</c>).</summary>
+public sealed record ModModDnsResolverInfo(
+    string Id,
+    string ModId,
+    string Name,
+    string Protocol,
+    string Endpoint,
+    bool IsLoopback,
+    string? Note);
 
 /// <summary>Подмена одного фейка в секции пресета.</summary>
 public sealed record ModFakeSwapInfo(string Preset, string Section, int Slot, string Blob);
@@ -389,6 +477,45 @@ public sealed record ModSettingsSnapshot
 
     /// <summary>Предлагать ли отправку собранного отчёта разработчику в окне.</summary>
     public bool OfferReportSend { get; init; } = true;
+
+    /// <summary>Включена ли оптимизация командной строки <c>winws2</c>.</summary>
+    public bool OptimizeWinws { get; init; } = true;
+
+    /// <summary>Надстройка автонастройки Discord (или <c>null</c>).</summary>
+    public ModDiscordTuneInfo? DiscordTune { get; init; }
+
+    /// <summary>Десинк для TCP-серверов VPN (<c>TunnelServerDesync</c>).</summary>
+    public bool TunnelServerDesync { get; init; }
+
+    /// <summary>Идентификатор рецепта десинка для серверов VPN (<c>null</c> — по умолчанию <c>multidisorder</c>).</summary>
+    public string? TunnelServerDesyncRecipe { get; init; }
+
+    /// <summary>Стек TUN-адаптера <c>sing-box</c> (<c>Gvisor</c>, <c>Mixed</c>, <c>System</c>).</summary>
+    public string TunStack { get; init; } = "Gvisor";
+
+    /// <summary>Режим IPv6 внутри туннеля (<c>Auto</c>, <c>On</c>, <c>Off</c>).</summary>
+    public string TunnelIpv6 { get; init; } = "Auto";
+
+    /// <summary>Выдавать ли FakeIP в режиме полного «Туннеля».</summary>
+    public bool FakeIpInFullTunnel { get; init; } = true;
+
+    /// <summary>Показана ли карточка Kill Switch на вкладке VPN.</summary>
+    public bool KillSwitchCard { get; init; }
+
+    /// <summary>Принимает ли прокси Telegram подключения из локальной сети (LAN).</summary>
+    public bool TelegramProxyLan { get; init; }
+
+    /// <summary>Таймаут подключения к домену Cloudflare в прокси Telegram, секунды.</summary>
+    public int TelegramProxyCfTimeout { get; init; } = 10;
+
+    /// <summary>Режим TLS для ступеней Cloudflare в прокси Telegram (<c>Tls</c>, <c>HttpFallback</c>, <c>NoTls</c>).</summary>
+    public string TelegramProxyCfTls { get; init; } = "Tls";
+
+    /// <summary>Выбранный DNS-резолвер от активного мода (<c>modId:resolverId</c>), либо <c>null</c>.</summary>
+    public string? ModDns { get; init; }
+
+    /// <summary>Именованные профили DNS из <c>AppSettings.DnsProfiles</c>.</summary>
+    public IReadOnlyList<ModDnsProfileInfo> DnsProfiles { get; init; } = [];
 }
 
 /// <summary>
@@ -647,6 +774,42 @@ public sealed record ModSettingsPatch
 
     /// <summary>Предлагать ли отправку собранного отчёта разработчику в окне.</summary>
     public bool? OfferReportSend { get; init; }
+
+    /// <summary>Включить/выключить оптимизацию командной строки <c>winws2</c>.</summary>
+    public bool? OptimizeWinws { get; init; }
+
+    /// <summary>Сбросить надстройку автонастройки Discord (<c>AppSettings.Discord = null</c>).</summary>
+    public bool? ClearDiscordTune { get; init; }
+
+    /// <summary>Включить/выключить десинк для TCP-серверов VPN.</summary>
+    public bool? TunnelServerDesync { get; init; }
+
+    /// <summary>Идентификатор рецепта десинка для серверов VPN (или пустая строка для <c>multidisorder</c>).</summary>
+    public string? TunnelServerDesyncRecipe { get; init; }
+
+    /// <summary>Стек TUN-адаптера <c>sing-box</c>: <c>Gvisor</c>, <c>Mixed</c>, <c>System</c>.</summary>
+    public string? TunStack { get; init; }
+
+    /// <summary>Режим IPv6 внутри туннеля: <c>Auto</c>, <c>On</c>, <c>Off</c>.</summary>
+    public string? TunnelIpv6 { get; init; }
+
+    /// <summary>Выдавать ли FakeIP в режиме полного «Туннеля».</summary>
+    public bool? FakeIpInFullTunnel { get; init; }
+
+    /// <summary>Показать/спрятать карточку Kill Switch на вкладке VPN (при <c>false</c> также выключает Kill Switch).</summary>
+    public bool? KillSwitchCard { get; init; }
+
+    /// <summary>Принимать ли прокси Telegram подключения из локальной сети (LAN).</summary>
+    public bool? TelegramProxyLan { get; init; }
+
+    /// <summary>Таймаут подключения к домену Cloudflare в прокси Telegram, секунды (2..30).</summary>
+    public int? TelegramProxyCfTimeout { get; init; }
+
+    /// <summary>Режим TLS для ступеней Cloudflare в прокси Telegram: <c>Tls</c>, <c>HttpFallback</c>, <c>NoTls</c>.</summary>
+    public string? TelegramProxyCfTls { get; init; }
+
+    /// <summary>Выбрать DNS-резолвер от активного мода (<c>modId:resolverId</c> или пустая строка для сброса).</summary>
+    public string? ModDns { get; init; }
 }
 
 /// <summary>Сведения об одном пресете winws2.</summary>
@@ -741,6 +904,9 @@ public sealed record ModServicePartInfo(
 {
     /// <summary>Точечный DNS для части сервиса (<c>direct</c>, <c>tunnel</c>, <c>router</c>, <c>direct:&lt;ip&gt;</c>, <c>tunnel:&lt;ip&gt;</c> или ИД профиля).</summary>
     public string? Dns { get; init; }
+
+    /// <summary>UDP-/игровой рецепт десинка для адресной части сервиса (<c>ipset</c>).</summary>
+    public string? UdpRecipe { get; init; }
 }
 
 /// <summary>Запись из пользовательского файла правил (<c>rules.user.yaml</c>).</summary>
@@ -1048,6 +1214,18 @@ public sealed record ModProbeResult
 
     /// <summary>Читаемое описание резолвера DNS для этого хоста.</summary>
     public string? DnsResolver { get; init; }
+
+    /// <summary>Открылся ли сайт при контрольной пробе мимо десинка (<c>checkWithoutDesync</c>).</summary>
+    public bool? WorksWithoutDesync { get; init; }
+
+    /// <summary>Подробность контрольной пробы мимо десинка.</summary>
+    public string? WithoutDesyncDetail { get; init; }
+
+    /// <summary>Сколько повторов прошли в режиме проверки нестабильности (<c>flaky</c>).</summary>
+    public int? FlakyPassed { get; init; }
+
+    /// <summary>Сколько всего повторов сделано в режиме проверки нестабильности (<c>flaky</c>).</summary>
+    public int? FlakyTries { get; init; }
 }
 
 /// <summary>Результат пакетной проверки нескольких хостов.</summary>
@@ -1191,7 +1369,14 @@ public sealed record ModTgProxyStatus(
     DateTimeOffset? LastTuneAt,
     bool? LastTuneDirectOk,
     int? LastTuneDirectMs,
-    IReadOnlyList<ModTgBridgeInfo> LastTuneBridges);
+    IReadOnlyList<ModTgBridgeInfo> LastTuneBridges)
+{
+    /// <summary>Таймаут подключения к домену Cloudflare, секунды.</summary>
+    public int CfTimeoutSeconds { get; init; } = 10;
+
+    /// <summary>Режим TLS для ступеней Cloudflare (<c>Tls</c>, <c>HttpFallback</c>, <c>NoTls</c>).</summary>
+    public string CfTlsMode { get; init; } = "Tls";
+}
 
 /// <summary>Итог автонастройки прокси Telegram (<c>TgProxyTune</c>).</summary>
 public sealed record ModTgProxyTuneResult(
@@ -1215,7 +1400,14 @@ public sealed record ModInstalledInfo(
     string Trust,
     bool PendingDelete,
     bool PendingInstall,
-    string? RuntimeError);
+    string? RuntimeError)
+{
+    /// <summary>Минимальная требуемая версия NetZapret из <c>mod.json</c> (<c>minAppVersion</c>).</summary>
+    public string? MinAppVersion { get; init; }
+
+    /// <summary>Причина несовместимости API или версии NetZapret, если есть.</summary>
+    public string? CompatibilityProblem { get; init; }
+}
 
 /// <summary>Сводка полного блокчека по одному сервису каталога.</summary>
 public sealed record ModBlockCheckServiceSummary(
@@ -1237,7 +1429,17 @@ public sealed record ModBlockCheckReport(
     IReadOnlyList<ModSignatureInfo> Signatures,
     IReadOnlyList<ModBlockCheckServiceSummary> ByService,
     IReadOnlyList<ModProbeResult> Problems,
-    IReadOnlyList<ModProbeResult>? AllResults);
+    IReadOnlyList<ModProbeResult>? AllResults)
+{
+    /// <summary>Короткая сводка сравнения с последним сохранённым отчётом <c>reports\blockcheck-*.txt</c>.</summary>
+    public string? ComparisonSummary { get; init; }
+
+    /// <summary>Хосты, открывшиеся по сравнению с прошлым отчётом.</summary>
+    public IReadOnlyList<string>? ComparisonOpened { get; init; }
+
+    /// <summary>Хосты, сломавшиеся по сравнению с прошлым отчётом.</summary>
+    public IReadOnlyList<string>? ComparisonBroken { get; init; }
+}
 
 /// <summary>Состояние фоновой ETW-сессии «Наблюдения».</summary>
 public sealed record ModWatchControlStatus(
@@ -1978,6 +2180,82 @@ public interface IModAutomation
         string? domainsDns = null,
         string? position = null) =>
         AddProgramRouteWithDns(programExe, autoFill, domainsMode, addressesMode, domainsRecipe, server, initialDomains, initialAddresses, domainsDns);
+
+    // --- Расширения 1.14+: Discord, PageResources, TunnelServerDesync, UDP-рецепты, профили DNS (MCP 1.4.0) ---
+
+    /// <summary>Возвращает каталог UDP- и игровых рецептов десинка для программ и списков адресов (<c>UdpRecipeCatalog</c>).</summary>
+    IReadOnlyList<ModUdpRecipeInfo> ListUdpRecipes() => [];
+
+    /// <summary>Задаёт маршрут части сервиса с поддержкой TCP-рецепта, UDP-рецепта (для адресных списков), пула и точечного DNS.</summary>
+    ModActionResult SetServicePartRouteExtended(
+        string serviceOrList,
+        string? partName,
+        string mode,
+        string? recipe = null,
+        string? udpRecipe = null,
+        string? server = null,
+        string? dns = null) =>
+        SetServicePartRouteWithDns(serviceOrList, partName, mode, recipe, server, dns);
+
+    /// <summary>Возвращает именованные профили DNS из <c>AppSettings.DnsProfiles</c>.</summary>
+    IReadOnlyList<ModDnsProfileInfo> ListDnsProfiles() => [];
+
+    /// <summary>Возвращает пользовательские DNS-резолверы, зарегистрированные активными модами.</summary>
+    IReadOnlyList<ModModDnsResolverInfo> ListModDnsResolvers() => [];
+
+    /// <summary>Создаёт или обновляет именованный профиль DNS в <c>AppSettings.DnsProfiles</c>.</summary>
+    ModActionResult SaveDnsProfile(
+        string id,
+        string name,
+        string server,
+        string type = "https",
+        string? serverName = null,
+        string? path = null,
+        int? port = null,
+        bool viaTunnel = false) =>
+        new(false, "Не поддерживается этой версией хоста.");
+
+    /// <summary>Удаляет именованный профиль DNS из <c>AppSettings.DnsProfiles</c>.</summary>
+    ModActionResult RemoveDnsProfile(string id) =>
+        new(false, "Не поддерживается этой версией хоста.");
+
+    /// <summary>
+    /// Живая проба частей Discord (обновления, сайт, шлюз, картинки 36 КБ, QUIC, голос 443/2083 и UDP IP Discovery)
+    /// и (опционально) расчёт/применение автонастройки <c>DiscordTuner</c>.
+    /// </summary>
+    Task<ModDiscordCheckResult> CheckDiscordAsync(
+        bool computeAutoTune = true,
+        bool applyAutoTune = false,
+        IReadOnlyList<string>? symptoms = null,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModDiscordCheckResult
+        {
+            Measured = false,
+            Summary = "Не поддерживается этой версией хоста.",
+        });
+
+    /// <summary>Проверяет сторонние ресурсы 1-го уровня HTML (скрипты, стили, встройки, медиа без трекеров) через <c>PageResources</c>.</summary>
+    Task<ModPageResourcesResult> ProbePageResourcesAsync(
+        string hostOrUrl,
+        int limit = 12,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModPageResourcesResult
+        {
+            Host = hostOrUrl,
+            FinalHost = hostOrUrl,
+            PageError = "Не поддерживается этой версией хоста.",
+        });
+
+    /// <summary>Подбирает рабочий TCP-рецепт десинка для заблокированного сервера VPN (<c>TunnelServerDesyncPicker</c>).</summary>
+    Task<ModTunnelServerDesyncPickResult> PickTunnelServerDesyncAsync(
+        string? serverTag = null,
+        bool apply = false,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ModTunnelServerDesyncPickResult
+        {
+            Found = false,
+            Summary = "Не поддерживается этой версией хоста.",
+        });
 }
 
 // =============================================================================
@@ -2115,7 +2393,14 @@ public sealed record ModCatalogEntryInfo(
     bool CompatibleApi,
     long SizeBytes,
     string Description,
-    string? SourceUrl);
+    string? SourceUrl)
+{
+    /// <summary>Минимальная требуемая версия NetZapret из каталога (<c>minAppVersion</c>).</summary>
+    public string? MinAppVersion { get; init; }
+
+    /// <summary>Причина несовместимости API или версии NetZapret, если мод нельзя установить на текущую версию.</summary>
+    public string? CompatibilityProblem { get; init; }
+}
 
 /// <summary>Сводка обновлений NetZapret и онлайн-каталога модов.</summary>
 public sealed record ModUpdatesStatus(
@@ -2255,6 +2540,24 @@ public sealed record ModTunnelSettingsSnapshot
 
     /// <summary>Пояснения о настройках, которые сейчас перекрыты другими флагами (как в окне «Настройки туннеля»).</summary>
     public IReadOnlyList<string> Notes { get; init; } = [];
+
+    /// <summary>Десинк для TCP-серверов VPN (<c>TunnelServerDesync</c>).</summary>
+    public bool TunnelServerDesync { get; init; }
+
+    /// <summary>Идентификатор рецепта десинка для серверов VPN (<c>null</c> — по умолчанию <c>multidisorder</c>).</summary>
+    public string? TunnelServerDesyncRecipe { get; init; }
+
+    /// <summary>Стек TUN-адаптера <c>sing-box</c> (<c>Gvisor</c>, <c>Mixed</c>, <c>System</c>).</summary>
+    public string TunStack { get; init; } = "Gvisor";
+
+    /// <summary>Режим IPv6 внутри туннеля (<c>Auto</c>, <c>On</c>, <c>Off</c>).</summary>
+    public string TunnelIpv6 { get; init; } = "Auto";
+
+    /// <summary>Выдавать ли FakeIP в режиме полного «Туннеля».</summary>
+    public bool FakeIpInFullTunnel { get; init; } = true;
+
+    /// <summary>Показана ли карточка Kill Switch на вкладке VPN.</summary>
+    public bool KillSwitchCard { get; init; }
 }
 
 // =============================================================================
@@ -2381,3 +2684,179 @@ public sealed record ModFixRouteOrderResult(
     IReadOnlyList<ModRouteShadowConflictInfo> MutualCycles,
     string Message,
     bool NeedsRestart = false);
+
+// =============================================================================
+// Модели расширений 1.14+ (MCP 1.4.0)
+// =============================================================================
+
+/// <summary>UDP- или игровой рецепт десинка из каталога <c>UdpRecipeCatalog</c>.</summary>
+public sealed record ModUdpRecipeInfo(
+    string Id,
+    string Title,
+    string ShortTitle,
+    string What,
+    string Ports,
+    bool IsGameFilter,
+    bool IsPass);
+
+/// <summary>Результат проверки одной части Discord в <see cref="ModDiscordCheckResult"/>.</summary>
+public sealed record ModDiscordTargetInfo(
+    string Kind,
+    string Label,
+    string Host,
+    int Port,
+    string? Address,
+    bool Tunnelled,
+    bool Healthy,
+    int TcpOk,
+    int TlsOk,
+    int Tries,
+    int? BestTlsMs,
+    bool HttpStalled,
+    int QuicOk,
+    int QuicTries,
+    bool? AsideTcpOk,
+    string Detail);
+
+/// <summary>Итог проверки и автонастройки Discord (<c>DiscordTuneRun</c>).</summary>
+public sealed record ModDiscordCheckResult
+{
+    /// <summary>Удалось ли выполнить замер частей Discord.</summary>
+    public bool Measured { get; init; }
+
+    /// <summary>Краткая сводка замера и решения.</summary>
+    public required string Summary { get; init; }
+
+    /// <summary>Был ли активен десинк во время замера.</summary>
+    public bool DesyncActive { get; init; }
+
+    /// <summary>Отвечали ли контрольные узлы интернета (или <c>null</c>, если не требовалось проверять).</summary>
+    public bool? InternetReachable { get; init; }
+
+    /// <summary>Сколько проверенных целей Discord исправно отвечают по TCP/TLS.</summary>
+    public int HealthyTargets { get; init; }
+
+    /// <summary>Сколько целей Discord измерено напрямую через десинк.</summary>
+    public int MeasuredTargets { get; init; }
+
+    /// <summary>Сколько целей Discord уже идут через VPN-туннель.</summary>
+    public int TunnelledTargets { get; init; }
+
+    /// <summary>Сколько QUIC-проб прошли успешно.</summary>
+    public int QuicOk { get; init; }
+
+    /// <summary>Всего выполнено QUIC-проб.</summary>
+    public int QuicTries { get; init; }
+
+    /// <summary>Ответил ли голосовой сервер на 74-байтный пакет UDP IP Discovery.</summary>
+    public bool? UdpResponded { get; init; }
+
+    /// <summary>Проверенный голосовой адрес <c>ip:port</c> из журнала Discord.</summary>
+    public string? UdpTarget { get; init; }
+
+    /// <summary>Подробность UDP-пробы голоса.</summary>
+    public string? UdpDetail { get; init; }
+
+    /// <summary>Чужие строки в системном <c>hosts</c>, затрагивающие домены Discord.</summary>
+    public IReadOnlyList<string> ForeignHosts { get; init; } = [];
+
+    /// <summary>Результаты по каждой проверенной цели Discord.</summary>
+    public IReadOnlyList<ModDiscordTargetInfo> Targets { get; init; } = [];
+
+    /// <summary>Причины и пояснения решения автонастройки.</summary>
+    public IReadOnlyList<string> DecisionReasons { get; init; } = [];
+
+    /// <summary>Есть ли части Discord, которые десинк не пробил (нужен VPN).</summary>
+    public bool NothingLeftForDesync { get; init; }
+
+    /// <summary>Требуется ли перевод звука голоса Discord в VPN.</summary>
+    public bool VoiceNeedsVpn { get; init; }
+
+    /// <summary>Рекомендованная надстройка <c>DiscordTune</c>.</summary>
+    public ModDiscordTuneInfo? RecommendedTune { get; init; }
+
+    /// <summary>Была ли рекомендованная настройка сразу сохранена.</summary>
+    public bool Applied { get; init; }
+
+    /// <summary>Нужен ли перезапуск движков после применения.</summary>
+    public bool NeedsRestart { get; init; }
+}
+
+/// <summary>Проверенный сторонний ресурс 1-го уровня HTML страницы (<c>PageResources</c>).</summary>
+public sealed record ModPageResourceItemInfo(
+    string Host,
+    string Kind,
+    int Occurrences,
+    bool Broken,
+    string Verdict,
+    string BlockKind,
+    string Reach,
+    double? ElapsedMs);
+
+/// <summary>Итог проверки сторонних ресурсов страницы (<c>PageResources</c>).</summary>
+public sealed record ModPageResourcesResult
+{
+    /// <summary>Запрошенный хост страницы.</summary>
+    public required string Host { get; init; }
+
+    /// <summary>Итоговый хост после перенаправлений.</summary>
+    public required string FinalHost { get; init; }
+
+    /// <summary>Ошибка чтения HTML главной страницы (если страница не загрузилась).</summary>
+    public string? PageError { get; init; }
+
+    /// <summary>Сколько всего сторонних доменов найдено в HTML.</summary>
+    public int TotalFound { get; init; }
+
+    /// <summary>Сколько рекламных сетей и счётчиков отсеяно.</summary>
+    public int SkippedTrackers { get; init; }
+
+    /// <summary>Сколько проверенных сторонних доменов доступны.</summary>
+    public int OpenCount { get; init; }
+
+    /// <summary>Сколько проверенных сторонних доменов сломаны или заблокированы.</summary>
+    public int BrokenCount { get; init; }
+
+    /// <summary>Детальный список проверенных сторонних ресурсов.</summary>
+    public IReadOnlyList<ModPageResourceItemInfo> Items { get; init; } = [];
+}
+
+/// <summary>Один шаг автоподбора рецепта десинка для сервера VPN.</summary>
+public sealed record ModTunnelServerDesyncPickStep(
+    string Label,
+    bool Works,
+    string Detail);
+
+/// <summary>Итог автоподбора рецепта десинка для TCP-сервера VPN (<c>TunnelServerDesyncPicker</c>).</summary>
+public sealed record ModTunnelServerDesyncPickResult
+{
+    /// <summary>Найден ли рабочий TCP-рецепт десинка.</summary>
+    public bool Found { get; init; }
+
+    /// <summary>Отвечает ли сервер напрямую без десинка.</summary>
+    public bool AlreadyWorksWithoutDesync { get; init; }
+
+    /// <summary>Идентификатор найденного рецепта десинка.</summary>
+    public string? RecipeId { get; init; }
+
+    /// <summary>Читаемое название найденного рецепта.</summary>
+    public string? RecipeTitle { get; init; }
+
+    /// <summary>Тег проверенного TCP-сервера VPN.</summary>
+    public string? ServerTag { get; init; }
+
+    /// <summary>Задержка ответа сервера с найденным рецептом, мс.</summary>
+    public double? LatencyMs { get; init; }
+
+    /// <summary>Была ли опция <c>TunnelServerDesync</c> сразу включена с найденным рецептом.</summary>
+    public bool Applied { get; init; }
+
+    /// <summary>Нужен ли перезапуск движков после применения.</summary>
+    public bool NeedsRestart { get; init; }
+
+    /// <summary>Краткое пояснение итога автоподбора.</summary>
+    public required string Summary { get; init; }
+
+    /// <summary>Шаги перебора рецептов.</summary>
+    public IReadOnlyList<ModTunnelServerDesyncPickStep> Steps { get; init; } = [];
+}

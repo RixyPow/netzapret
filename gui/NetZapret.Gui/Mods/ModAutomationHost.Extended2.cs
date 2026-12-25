@@ -13,6 +13,7 @@ using NetZapret.Core.Services;
 using NetZapret.Core.Updates;
 using NetZapret.ModApi;
 using NetZapret.Proxy;
+using NetZapret.Subscriptions;
 using NetZapret.Supervisor;
 using NetZapret.Zapret;
 
@@ -902,7 +903,11 @@ internal sealed partial class ModAutomationHost
                 m.IsCompatible,
                 m.Size,
                 m.Description,
-                m.SourceUrl);
+                m.SourceUrl)
+            {
+                MinAppVersion = m.MinAppVersion,
+                CompatibilityProblem = m.CompatibilityProblem(),
+            };
         }).ToList();
 
         bool appHasUpdate = latest is not null && UpdateCheck.IsNewer(latest.Version, current);
@@ -1174,6 +1179,9 @@ internal sealed partial class ModAutomationHost
         if (s.HybridProxyOnly && !s.HybridProxyOnlyActive)
             notes.Add("«VPN только через прокси» сейчас не действует (нужен режим «Гибрид» и включённый локальный прокси).");
 
+        if (s.TunnelServerDesync && s.WarpEnabled)
+            notes.Add("«Десинк для серверов VPN» не действует при включённом Cloudflare WARP (его рукопожатие идёт через секцию Cloudflare пресета).");
+
         return new ModTunnelSettingsSnapshot
         {
             Mode = s.Mode.ToString(),
@@ -1195,9 +1203,15 @@ internal sealed partial class ModAutomationHost
             DeadPoolToDefault = s.DeadPoolToDefault,
             BypassWhenTunnelDead = s.BypassWhenTunnelDead,
             KillSwitch = s.KillSwitch,
+            KillSwitchCard = s.KillSwitchCardShown,
             ForeignExitsOnly = s.ForeignExitsOnly,
             StableFirst = s.StableFirst,
             TlsFragment = s.TlsFragment.ToString(),
+            TunnelServerDesync = s.TunnelServerDesync,
+            TunnelServerDesyncRecipe = s.TunnelServerDesyncRecipe,
+            TunStack = s.TunStack.ToString(),
+            TunnelIpv6 = s.TunnelIpv6.ToString(),
+            FakeIpInFullTunnel = s.FakeIpInFullTunnel,
             RealityMlkemAuto = s.RealityMlkemAuto,
             RealityMlkem = s.RealityMlkem,
             FakeIpMemory = s.FakeIpMemory,
@@ -1824,4 +1838,394 @@ internal sealed partial class ModAutomationHost
         name.ToUpperInvariant() is "CON" or "PRN" or "AUX" or "NUL"
             or "COM1" or "COM2" or "COM3" or "COM4" or "COM5" or "COM6" or "COM7" or "COM8" or "COM9"
             or "LPT1" or "LPT2" or "LPT3" or "LPT4" or "LPT5" or "LPT6" or "LPT7" or "LPT8" or "LPT9";
+
+    // -------------------------------------------------------------------------
+    // Расширения 1.14+: UDP-рецепты, профили DNS, Discord, PageResources, TunnelServerDesync
+    // -------------------------------------------------------------------------
+
+    public IReadOnlyList<ModUdpRecipeInfo> ListUdpRecipes() =>
+        UdpRecipeCatalog.All
+            .Select(r => new ModUdpRecipeInfo(r.Id, r.Title, r.ShortTitle, r.What, r.Ports, r.IsGameFilter, r.IsPass))
+            .ToList();
+
+    public IReadOnlyList<ModDnsProfileInfo> ListDnsProfiles() =>
+        AppSettings.Load(AppSettings.DefaultPath).DnsProfiles
+            .Select(p => new ModDnsProfileInfo(p.Id, p.Name, p.Server, p.Type, p.ServerName, p.Path, p.Port, p.ViaTunnel))
+            .ToList();
+
+    public IReadOnlyList<ModModDnsResolverInfo> ListModDnsResolvers() =>
+        CustomDnsResolvers.All
+            .Select(r => new ModModDnsResolverInfo(r.Id, r.ModId, r.Name, r.ProtocolLabel, r.EndpointDisplay, r.IsLoopback, r.Note))
+            .ToList();
+
+    public ModActionResult SaveDnsProfile(
+        string id,
+        string name,
+        string server,
+        string type = "https",
+        string? serverName = null,
+        string? path = null,
+        int? port = null,
+        bool viaTunnel = false)
+    {
+        var input = new DnsProfile
+        {
+            Id = id ?? string.Empty,
+            Name = name ?? string.Empty,
+            Server = server ?? string.Empty,
+            Type = string.IsNullOrWhiteSpace(type) ? "https" : type.Trim().ToLowerInvariant(),
+            ServerName = serverName,
+            Path = path,
+            Port = port,
+            ViaTunnel = viaTunnel,
+        };
+
+        if (!DnsProfiles.TryNormalize(input, out var normalized, out var error) || normalized is null)
+            return new ModActionResult(false, error ?? "Некорректные параметры профиля DNS.");
+
+        lock (_configEditSync)
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            var list = settings.DnsProfiles
+                .Where(p => !string.Equals(p.Id, normalized.Id, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            list.Add(normalized);
+            settings = settings with { DnsProfiles = list };
+            settings.Save(AppSettings.DefaultPath);
+        }
+
+        _log($"сохранён профиль DNS «{normalized.Id}» ({normalized.Type}://{normalized.Server}, viaTunnel={normalized.ViaTunnel})");
+        return new ModActionResult(
+            true,
+            $"Профиль DNS «{normalized.Name}» (id={normalized.Id}, {normalized.Type} {normalized.Server}) сохранён. Теперь его можно назначать в поле dns: правил маршрутов.",
+            NeedsRestart: false);
+    }
+
+    public ModActionResult RemoveDnsProfile(string id)
+    {
+        var normalizedId = DnsProfiles.NormalizeId(id);
+        if (string.IsNullOrWhiteSpace(normalizedId))
+            return new ModActionResult(false, "Не указан идентификатор удаляемого профиля DNS.");
+
+        bool removed;
+        lock (_configEditSync)
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            var next = settings.DnsProfiles
+                .Where(p => !string.Equals(p.Id, normalizedId, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            removed = next.Count < settings.DnsProfiles.Count;
+            if (removed)
+            {
+                settings = settings with { DnsProfiles = next };
+                settings.Save(AppSettings.DefaultPath);
+            }
+        }
+
+        if (!removed)
+            return new ModActionResult(false, $"Профиль DNS «{normalizedId}» не найден.");
+
+        _log($"удалён профиль DNS «{normalizedId}»");
+        return new ModActionResult(true, $"Профиль DNS «{normalizedId}» удалён.", NeedsRestart: true);
+    }
+
+    public async Task<ModDiscordCheckResult> CheckDiscordAsync(
+        bool computeAutoTune = true,
+        bool applyAutoTune = false,
+        IReadOnlyList<string>? symptoms = null,
+        CancellationToken cancellationToken = default)
+    {
+        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        var parsedSymptoms = ParseDiscordSymptoms(symptoms);
+
+        DiscordProbeReport? report;
+        DiscordDecision? decision = null;
+        string? why;
+
+        if (computeAutoTune)
+        {
+            (report, decision, why) = await DiscordTuneRun.TuneAsync(
+                settings,
+                parsedSymptoms,
+                progress: null,
+                cancellationToken,
+                who: "MCP").ConfigureAwait(false);
+        }
+        else
+        {
+            (report, why) = await DiscordTuneRun.MeasureAsync(settings, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (report is null)
+        {
+            return new ModDiscordCheckResult
+            {
+                Measured = false,
+                Summary = why ?? "Замер Discord не выполнен.",
+            };
+        }
+
+        bool applied = false;
+        bool needsRestart = false;
+
+        if (applyAutoTune && decision is not null && decision.Tune is not null)
+        {
+            IReadOnlyList<string>? appliedPinIds = null;
+            if (decision.ServicePins.Count > 0)
+            {
+                var pinRes = DiscordTuneRun.ApplyServicePins(decision.ServicePins, haveIpV6: false);
+                if (pinRes.Applied.Count > 0)
+                    appliedPinIds = pinRes.Applied.Select(p => p.SolutionId).ToList();
+            }
+
+            CaptureWidth? newCapture = decision.SuggestCapturePreset ? CaptureWidth.Preset : null;
+            lock (_configEditSync)
+            {
+                DiscordTuneRun.Save(
+                    decision.Tune,
+                    newCapture: newCapture,
+                    appendVoiceSubnets: decision.NewVoiceSubnets.Count > 0 ? decision.NewVoiceSubnets : null,
+                    who: "MCP",
+                    appliedServicePins: appliedPinIds,
+                    clearFakeSwaps: decision.ClearFakeSwaps.Count > 0 ? decision.ClearFakeSwaps : null);
+            }
+
+            applied = true;
+            needsRestart = true;
+            _log("автонастройка Discord применена через MCP: " + (decision.Tune.Summary ?? report.Totals));
+        }
+
+        var targets = report.Targets.Select(t => new ModDiscordTargetInfo(
+            t.Kind.ToString(),
+            t.Label,
+            t.DnsHost,
+            t.Port,
+            t.Address,
+            t.Tunnelled,
+            t.Healthy,
+            t.TcpOk,
+            t.TlsOk,
+            t.Tries,
+            t.BestTlsMs,
+            t.HttpStalled,
+            t.QuicOk,
+            t.QuicTries,
+            t.AsideTcpOk,
+            t.Detail)).ToList();
+
+        var summary = why is not null
+            ? $"{report.Totals} ({why})"
+            : decision?.Tune?.Summary ?? report.Totals;
+
+        return new ModDiscordCheckResult
+        {
+            Measured = report.MeasuredCount > 0 || report.TunnelledCount > 0 || report.Udp is not null,
+            Summary = summary,
+            DesyncActive = report.Desync,
+            InternetReachable = report.InternetReachable,
+            HealthyTargets = report.HealthyCount,
+            MeasuredTargets = report.MeasuredCount,
+            TunnelledTargets = report.TunnelledCount,
+            QuicOk = report.QuicOk,
+            QuicTries = report.QuicTries,
+            UdpResponded = report.Udp?.Responded,
+            UdpTarget = report.Udp?.Target,
+            UdpDetail = report.Udp?.Detail,
+            ForeignHosts = report.ForeignHosts,
+            Targets = targets,
+            DecisionReasons = decision?.Reasons ?? [],
+            NothingLeftForDesync = decision?.NothingLeft == true,
+            VoiceNeedsVpn = decision?.VoiceNeedsVpn == true,
+            RecommendedTune = MapDiscordTune(decision?.Tune),
+            Applied = applied,
+            NeedsRestart = needsRestart,
+        };
+    }
+
+    private static DiscordSymptoms ParseDiscordSymptoms(IReadOnlyList<string>? names)
+    {
+        if (names is null || names.Count == 0)
+            return DiscordSymptoms.None;
+
+        var flags = DiscordSymptoms.None;
+        foreach (var raw in names)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                continue;
+
+            var key = raw.Trim().ToLowerInvariant();
+            if (Enum.TryParse<DiscordSymptoms>(raw.Trim(), ignoreCase: true, out var parsed))
+            {
+                flags |= parsed;
+                continue;
+            }
+
+            flags |= key switch
+            {
+                "updates" or "startup" or "update" => DiscordSymptoms.StartupOrUpdates,
+                "chat" or "chats" or "gateway" or "main" => DiscordSymptoms.ChatOrGateway,
+                "media" or "images" or "cdn" or "pictures" => DiscordSymptoms.MediaOrImages,
+                "voice" or "voice_connect" or "rtc" or "no_route" => DiscordSymptoms.VoiceConnect,
+                "voice_unstable" or "lag" or "ping" or "lags" => DiscordSymptoms.VoiceUnstable,
+                "all" => DiscordSymptoms.StartupOrUpdates | DiscordSymptoms.ChatOrGateway | DiscordSymptoms.MediaOrImages | DiscordSymptoms.VoiceConnect | DiscordSymptoms.VoiceUnstable,
+                _ => DiscordSymptoms.None,
+            };
+        }
+
+        return flags;
+    }
+
+    public async Task<ModPageResourcesResult> ProbePageResourcesAsync(
+        string hostOrUrl,
+        int limit = 12,
+        CancellationToken cancellationToken = default)
+    {
+        var cleanHost = SiteFixer.HostOf(hostOrUrl) ?? hostOrUrl?.Trim().ToLowerInvariant() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(cleanHost))
+        {
+            return new ModPageResourcesResult
+            {
+                Host = hostOrUrl ?? string.Empty,
+                FinalHost = hostOrUrl ?? string.Empty,
+                PageError = "Некорректный домен или URL.",
+            };
+        }
+
+        int safeLimit = Math.Clamp(limit, 1, 20);
+        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        var (engine, _) = RuleSetExpander.LoadFor(settings);
+
+        bool ThroughTunnelFor(string h)
+        {
+            var d = engine.Evaluate(Core.Connections.ConnectionEvent.Describe(h));
+            return settings.Engines.Effective(d.Mode, settings.TunnelCarriesRoutes) == RoutingMode.Proxy;
+        }
+
+        var report = await PageResources.ScanAsync(
+            cleanHost,
+            ThroughTunnelFor,
+            progress: null,
+            cancellationToken,
+            safeLimit).ConfigureAwait(false);
+
+        var items = report.Items.Select(i =>
+        {
+            double? ms = i.Report.Tls.Elapsed > TimeSpan.Zero
+                ? Math.Round(i.Report.Tls.Elapsed.TotalMilliseconds, 1)
+                : (i.Report.Tcp.Elapsed > TimeSpan.Zero ? Math.Round(i.Report.Tcp.Elapsed.TotalMilliseconds, 1) : null);
+
+            return new ModPageResourceItemInfo(
+                i.Host,
+                i.KindLabel,
+                i.Occurrences,
+                i.Broken,
+                i.Report.Describe(),
+                i.Report.Kind.ToString(),
+                i.Report.Reach.ToString(),
+                ms);
+        }).ToList();
+
+        return new ModPageResourcesResult
+        {
+            Host = report.Host,
+            FinalHost = report.FinalHost,
+            PageError = report.PageError,
+            TotalFound = report.TotalFound,
+            SkippedTrackers = report.SkippedTrackers,
+            OpenCount = report.OpenCount,
+            BrokenCount = report.Broken.Count,
+            Items = items,
+        };
+    }
+
+    public async Task<ModTunnelServerDesyncPickResult> PickTunnelServerDesyncAsync(
+        string? serverTag = null,
+        bool apply = false,
+        CancellationToken cancellationToken = default)
+    {
+        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        var servers = LoadTaggedProxyServersForPicker();
+
+        var pick = await TunnelServerDesyncPicker.PickAsync(
+            settings,
+            servers,
+            progress: null,
+            cancellationToken,
+            explicitServerTag: string.IsNullOrWhiteSpace(serverTag) ? null : serverTag.Trim()).ConfigureAwait(false);
+
+        bool applied = false;
+        bool needsRestart = false;
+
+        if (apply && pick.Found && !string.IsNullOrWhiteSpace(pick.RecipeId))
+        {
+            lock (_configEditSync)
+            {
+                var current = AppSettings.Load(AppSettings.DefaultPath);
+                var next = current with
+                {
+                    TunnelServerDesync = true,
+                    TunnelServerDesyncRecipe = pick.RecipeId,
+                };
+                next.Save(AppSettings.DefaultPath);
+            }
+
+            applied = true;
+            needsRestart = true;
+            _log($"десинк для серверов VPN включён через MCP: рецепт {pick.RecipeId}");
+        }
+
+        return new ModTunnelServerDesyncPickResult
+        {
+            Found = pick.Found,
+            AlreadyWorksWithoutDesync = pick.AlreadyWorksWithoutDesync,
+            RecipeId = pick.RecipeId,
+            RecipeTitle = pick.RecipeTitle,
+            ServerTag = pick.ServerTag,
+            LatencyMs = pick.LatencyMs.HasValue ? Math.Round(pick.LatencyMs.Value, 1) : null,
+            Applied = applied,
+            NeedsRestart = needsRestart,
+            Summary = LogSecrets.Scrub(pick.Summary),
+            Steps = pick.Steps.Select(s => new ModTunnelServerDesyncPickStep(s.Label, s.Works, LogSecrets.Scrub(s.Detail))).ToList(),
+        };
+    }
+
+    private static IReadOnlyList<ProxyServer> LoadTaggedProxyServersForPicker()
+    {
+        var list = new List<ProxyServer>();
+        try
+        {
+            var book = SubscriptionBook.Load();
+            var rawSources = new List<(string Name, IReadOnlyList<ProxyServer> Servers)>();
+
+            foreach (var entry in book.Entries)
+            {
+                if (!entry.Working || string.IsNullOrWhiteSpace(entry.Url))
+                    continue;
+
+                var kept = SubscriptionPool.Kept(entry.Url);
+                if (kept is not null)
+                    rawSources.Add((entry.Name, kept.Value.Info.Servers));
+            }
+
+            if (book.PoolKeys.Count > 0)
+            {
+                var (parsed, _) = KeyRing.Parse(book.PoolKeys);
+                if (parsed.Count > 0)
+                    rawSources.Add((KeyRing.Name, parsed.Select(k => k.Server).ToList()));
+            }
+
+            var tags = SubscriptionPool.Tag(rawSources);
+            for (int i = 0; i < rawSources.Count; i++)
+            {
+                var servers = rawSources[i].Servers;
+                for (int j = 0; j < servers.Count; j++)
+                    list.Add(servers[j] with { Tag = tags[i][j] });
+            }
+        }
+        catch (Exception)
+        {
+        }
+
+        return list;
+    }
 }

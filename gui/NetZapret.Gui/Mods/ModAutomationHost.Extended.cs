@@ -394,7 +394,11 @@ internal sealed partial class ModAutomationHost
             tuning?.At,
             tuning?.Direct,
             tuning?.DirectMs,
-            bridges);
+            bridges)
+        {
+            CfTimeoutSeconds = settings.TelegramProxyCfTimeout,
+            CfTlsMode = settings.TelegramProxyCfTls.ToString(),
+        };
     }
 
     public async Task<ModTgProxyTuneResult> TuneTgProxyAsync(bool save = true, CancellationToken cancellationToken = default)
@@ -478,7 +482,13 @@ internal sealed partial class ModAutomationHost
                 e.Trust.ToString(),
                 e.PendingDelete,
                 e.PendingInstall,
-                e.RuntimeError))
+                e.RuntimeError)
+            {
+                MinAppVersion = e.Installed.Manifest?.MinAppVersion,
+                CompatibilityProblem = e.Installed.Manifest is { } mf
+                    ? ModManifest.CompatibilityProblem(mf.ApiVersion, mf.MinAppVersion)
+                    : null,
+            })
             .ToList();
 
     public ModActionResult SetModEnabled(string modId, bool enabled, bool allowSelfDisable = false)
@@ -695,6 +705,26 @@ internal sealed partial class ModAutomationHost
                 problems.Add(mapped);
         }
 
+        string? comparisonSummary = null;
+        IReadOnlyList<string>? comparisonOpened = null;
+        IReadOnlyList<string>? comparisonBroken = null;
+        try
+        {
+            if (BlockCheckDiff.LoadLatest() is { } prevReport)
+            {
+                var cmp = BlockCheckDiff.Compare(prevReport, reports, currentVideo: null);
+                if (cmp.CommonHosts > 0)
+                {
+                    comparisonSummary = cmp.SummaryLine;
+                    comparisonOpened = cmp.Opened;
+                    comparisonBroken = cmp.Broken;
+                }
+            }
+        }
+        catch (Exception)
+        {
+        }
+
         return new ModBlockCheckReport(
             modeKey,
             reports.Length,
@@ -707,7 +737,12 @@ internal sealed partial class ModAutomationHost
                 .Select(kv => new ModBlockCheckServiceSummary(kv.Key, kv.Value.Total, kv.Value.Open, kv.Value.Limited, kv.Value.Closed, kv.Value.Unknown))
                 .ToList(),
             problems,
-            includeAllResults ? mappedAll : null);
+            includeAllResults ? mappedAll : null)
+        {
+            ComparisonSummary = comparisonSummary,
+            ComparisonOpened = comparisonOpened,
+            ComparisonBroken = comparisonBroken,
+        };
     }
 
     // -------------------------------------------------------------------------
