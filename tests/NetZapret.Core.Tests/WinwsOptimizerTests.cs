@@ -478,6 +478,163 @@ public sealed class WinwsOptimizerTests : IDisposable
         }
     }
 
+    [Fact]
+    public void PruneShadowedDomains_drops_dead_profiles_prunes_partial_and_respects_boundaries()
+    {
+        WriteList("lists/top.txt", "github.com", "facebook.com", "^exact-only.org", "whatsapp.net");
+        WriteList("lists/dead-fb.txt", "facebook.com", "m.facebook.com", "^www.facebook.com");
+        WriteList("lists/partial-gh.txt", "github.com", "api.github.com", "scoop.sh");
+        WriteList("lists/wide-wa.txt", "whatsapp.net");
+        WriteList("lists/exact-test.txt", "^exact-only.org", "exact-only.org");
+        WriteList("lists/l7-tls.txt", "tls-site.example");
+        WriteList("lists/l7-any.txt", "tls-site.example");
+        WriteList("lists/cond-top.txt", "cond.example");
+        WriteList("lists/cond-low.txt", "cond.example");
+        WriteList("lists/wild-top.txt", "*.wild.example");
+        WriteList("lists/wild-low.txt", "sub.wild.example");
+
+        var args = new List<string>
+        {
+            "--wf-tcp-out=80,443,5222",
+            // 1. Верхний безусловный 80,443
+            "--name=Top",
+            "--filter-tcp=80,443",
+            "--hostlist=lists/top.txt",
+            "--lua-desync=fake:blob=fake_default_tls",
+            // 2. Полностью перекрыт (порты 443 ⊂ 80,443; facebook.com + поддомен + точный) -> должен быть удалён
+            "--new",
+            "--name=DeadFb",
+            "--filter-tcp=443",
+            "--hostlist=lists/dead-fb.txt",
+            "--lua-desync=multisplit:pos=1",
+            // 3. Частично перекрыт: github.com и api.github.com уходят, scoop.sh остаётся
+            "--new",
+            "--name=PartialGh",
+            "--filter-tcp=443",
+            "--hostlist=lists/partial-gh.txt",
+            "--lua-desync=multidisorder:pos=1",
+            // 4. Широкие порты 80-65535 НЕ перекрыты верхним 80,443 -> whatsapp.net остаётся
+            "--new",
+            "--name=WideWa",
+            "--filter-tcp=80-65535",
+            "--hostlist=lists/wide-wa.txt",
+            "--lua-desync=multisplit:pos=2",
+            // 5. Верхний ^exact-only.org перекрывает только ^exact-only.org, но НЕ exact-only.org (поддомены)
+            "--new",
+            "--name=ExactTest",
+            "--filter-tcp=443",
+            "--hostlist=lists/exact-test.txt",
+            "--lua-desync=multisplit:pos=3",
+            // 6. Верхний только --filter-l7=tls НЕ перекрывает нижний без --filter-l7=
+            "--new",
+            "--name=L7Tls",
+            "--filter-tcp=443",
+            "--filter-l7=tls",
+            "--hostlist=lists/l7-tls.txt",
+            "--lua-desync=multisplit:pos=4",
+            "--new",
+            "--name=L7Any",
+            "--filter-tcp=443",
+            "--hostlist=lists/l7-any.txt",
+            "--lua-desync=multisplit:pos=5",
+            // 7. Верхний условный (с --ipset-ip) НЕ перекрывает нижний
+            "--new",
+            "--name=CondTop",
+            "--filter-tcp=443",
+            "--ipset-ip=203.0.113.0/24",
+            "--hostlist=lists/cond-top.txt",
+            "--lua-desync=multisplit:pos=6",
+            "--new",
+            "--name=CondLow",
+            "--filter-tcp=443",
+            "--hostlist=lists/cond-low.txt",
+            "--lua-desync=multisplit:pos=7",
+            // 8. Маска '*.wild.example' в winws2 не является wildcard-шаблоном — НЕ перекрывает sub.wild.example
+            "--new",
+            "--name=WildTop",
+            "--filter-tcp=443",
+            "--hostlist=lists/wild-top.txt",
+            "--lua-desync=multisplit:pos=8",
+            "--new",
+            "--name=WildLow",
+            "--filter-tcp=443",
+            "--hostlist=lists/wild-low.txt",
+            "--lua-desync=multisplit:pos=9",
+        };
+
+        var summary = WinwsOptimizer.Apply(args, _root);
+
+        Assert.Equal(1, summary.PrunedShadowedProfiles);
+        Assert.Equal(6, summary.PrunedShadowedDomains); // 3 в DeadFb + 2 в PartialGh + 1 (^exact-only.org) в ExactTest
+        Assert.DoesNotContain(args, a => a.Contains("DeadFb", StringComparison.Ordinal));
+        Assert.Contains(args, a => a == "--hostlist-domains=scoop.sh");
+        Assert.Contains(args, a => a == "--hostlist-domains=whatsapp.net");
+        Assert.Contains(args, a => a == "--hostlist-domains=exact-only.org");
+        Assert.Contains(args, a => a == "--name=L7Any");
+        Assert.Contains(args, a => a == "--name=CondLow");
+        Assert.Contains(args, a => a == "--name=WildLow");
+    }
+
+    [Fact]
+    public void ResponseFileBudget_inlines_all_small_lists_on_Universal_V14_and_formats_report_without_negative_headroom()
+    {
+        var repo = Repository();
+        if (repo is null)
+            return;
+
+        var presetsDir = Path.Combine(repo, "presets");
+        var v14Path = Path.Combine(presetsDir, "Universal V14.txt");
+        var vendorLists = Path.Combine(repo, "vendor", "zapret-gui", "lists");
+        if (!File.Exists(v14Path) || !Directory.Exists(vendorLists))
+            return;
+
+        var stagedRoot = Path.Combine(_root, "staged-v14-atfile");
+        var stagedLists = Path.Combine(stagedRoot, "lists");
+        Directory.CreateDirectory(stagedLists);
+
+        foreach (var src in Directory.GetFiles(vendorLists, "*.txt"))
+            File.Copy(src, Path.Combine(stagedLists, Path.GetFileName(src)), overwrite: true);
+
+        var configLists = Path.Combine(repo, "config", "lists");
+        if (Directory.Exists(configLists))
+        {
+            foreach (var file in Directory.EnumerateFiles(configLists, "*.txt"))
+                File.Copy(file, Path.Combine(stagedLists, "nz-" + Path.GetFileName(file)), overwrite: true);
+        }
+
+        var shield = WriteList("desync-exclude.txt", "vk.com");
+        var keep = WriteList("desync-keep.txt", "rutracker.org");
+        var preset = new PresetReader().Load(v14Path);
+
+        var built = WinwsCommandLine.Build(
+            preset,
+            shield,
+            [],
+            true,
+            [System.Net.IPAddress.Parse("198.51.100.1")],
+            "198.18.0.0/15",
+            [],
+            [System.Net.IPAddress.Parse("172.19.0.1")],
+            NetZapret.Core.CaptureWidth.Preset,
+            keep).ToList();
+
+        var summary = WinwsOptimizer.Apply(
+            built,
+            stagedRoot,
+            [shield, keep],
+            WinwsOptimizer.ResponseFileMaxCommandLineLength);
+
+        Assert.DoesNotContain(summary.RemainingFiles, f => f.Reason == "бюджет строки");
+        Assert.True(summary.PrunedShadowedProfiles > 0, "Ожидалось удаление полностью перекрытых секций в Universal V14.");
+        Assert.True(summary.PrunedShadowedDomains > 0);
+        Assert.True(summary.CommandLineLengthAfter <= WinwsOptimizer.ResponseFileMaxCommandLineLength);
+
+        var report = WinwsOptimizer.FormatReport(preset.Name, enabled: true, summary);
+        Assert.DoesNotContain("запас -", report);
+        Assert.Contains($"потолок {WinwsOptimizer.ResponseFileMaxCommandLineLength}", report);
+        Assert.Contains("Перекрытые домены в нижних профилях:", report);
+    }
+
     private static string? Repository()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);

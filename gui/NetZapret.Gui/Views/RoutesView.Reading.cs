@@ -93,6 +93,18 @@ public partial class RoutesView
         });
 
     /// <summary>
+    /// Запускает фоновый прогрев «Маршрутов», если раздел ещё не создан и прогрев не идёт
+    /// (для первого открытия окна из <c>--tray</c> и после <see cref="Release"/>).
+    /// </summary>
+    public static void PrepareIfNeeded()
+    {
+        if (_shared is not null || Volatile.Read(ref _early) is not null)
+            return;
+
+        Prepare();
+    }
+
+    /// <summary>
     /// Раскодирует значки с диска здесь, в фоне, — сборка строк берёт их из памяти.
     /// </summary>
     /// <remarks>

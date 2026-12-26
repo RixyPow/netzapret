@@ -29,8 +29,8 @@ internal static class UiStallWatch
 
     private static readonly TimeSpan Period = TimeSpan.FromMilliseconds(250);
 
-    /// <summary>Когда все окна скрыты в трей, опрашиваем реже — без лишних пробуждений потока окна.</summary>
-    private static readonly TimeSpan IdlePeriod = TimeSpan.FromSeconds(2);
+    /// <summary>Когда все окна скрыты в трей, опрашиваем редко — а при открытии окна будимся сразу по событию.</summary>
+    private static readonly TimeSpan IdlePeriod = TimeSpan.FromSeconds(15);
 
     /// <summary>Порог опоздания самого сторожа, за которым машина явно уходила в сон.</summary>
     private static readonly TimeSpan SleepJump = TimeSpan.FromSeconds(30);
@@ -42,6 +42,16 @@ internal static class UiStallWatch
 
     private static Thread? _thread;
     private static volatile bool _anyVisible = true;
+    private static readonly ManualResetEventSlim Wake = new(false);
+
+    /// <summary>
+    /// Будит сторож сразу при показе окна или меню трея, не дожидаясь окончания <see cref="IdlePeriod"/>.
+    /// </summary>
+    public static void NotifyWindowVisible()
+    {
+        _anyVisible = true;
+        Wake.Set();
+    }
 
     public static void Start(Dispatcher dispatcher)
     {
@@ -93,7 +103,19 @@ internal static class UiStallWatch
 
         while (!dispatcher.HasShutdownStarted)
         {
-            Thread.Sleep(_anyVisible ? Period : IdlePeriod);
+            if (_anyVisible)
+            {
+                Thread.Sleep(Period);
+            }
+            else
+            {
+                // Сбрасываем событие до повторной проверки _anyVisible: конкурентный
+                // NotifyWindowVisible() либо пройдёт до Reset (тогда _anyVisible == true),
+                // либо поставит Wake после Reset и мгновенно разбудит Wait.
+                Wake.Reset();
+                if (!_anyVisible)
+                    Wake.Wait(IdlePeriod);
+            }
 
             answered.Reset();
             clock.Restart();

@@ -11,6 +11,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <UseWPF>true</UseWPF>
+    <StartupObject>NetZapret.Gui.Program</StartupObject>
 
     <!--
       WinForms подключён ради одного NotifyIcon: своего значка в трее у WPF
@@ -90,6 +91,17 @@
     -->
     <Content Include="Assets\flags\*.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\flags\NOTICE.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!--
+    Собственная точка входа Program.Main позволяет ключам supervisor/stop/quit работать без загрузки WPF.
+    System.GC.ConserveMemory=5 заставляет Workstation GC активнее возвращать системе свободные страницы
+    кучи в простое трея и в супервизоре без жёсткого потолка памяти.
+  -->
+  <ItemGroup>
+    <ApplicationDefinition Remove="App.xaml" />
+    <Page Include="App.xaml" />
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
   </ItemGroup>
 
   <!--

@@ -182,6 +182,9 @@ public partial class MainWindow : Window
         // в трее и свёрнутым они будили бы поток окна впустую.
         IsVisibleChanged += (_, _) =>
         {
+            if (IsVisible)
+                UiStallWatch.NotifyWindowVisible();
+
             BackdropVideo.Update();
             SyncPendingPoll(refreshIfActive: true);
         };
@@ -343,6 +346,14 @@ public partial class MainWindow : Window
         // «Маршруты» живут в статическом поле, чтобы заходы не строили их
         // заново, — и держали бы закрытое окно и свои данные.
         RoutesView.Release();
+
+        // Пока ни одного видимого окна (кроме скрытого меню трея) нет, отдаём
+        // полноразмерные обои, размытое стекло и видеопроигрыватель темы.
+        bool otherVisible = Application.Current?.Windows
+            .OfType<Window>()
+            .Any(w => w != this && w is not TrayMenu && w.IsVisible) == true;
+        if (!otherVisible)
+            Themes.SuspendBackdropForTray();
 
         // Отдать системе, а не только освободить: без сборки с уплотнением
         // занятое так и висело бы за процессом до следующей сборки мусора.

@@ -28,6 +28,8 @@ public sealed record WinwsOptimizationSummary
     public int InlinedLists { get; init; }
     public int RemovedBlobs { get; init; }
     public int StrippedScaleRamps { get; init; }
+    public int PrunedShadowedProfiles { get; init; }
+    public int PrunedShadowedDomains { get; init; }
     public bool AddedConntrackTimeouts { get; init; }
     public bool ConntrackDisabled { get; init; }
     public bool ConntrackAlreadySet { get; init; }
@@ -46,6 +48,8 @@ public sealed record WinwsOptimizationSummary
         || InlinedLists > 0
         || RemovedBlobs > 0
         || StrippedScaleRamps > 0
+        || PrunedShadowedProfiles > 0
+        || PrunedShadowedDomains > 0
         || AddedConntrackTimeouts;
 
     /// <summary>Краткая строка для журнала супервизора.</summary>
@@ -64,6 +68,9 @@ public sealed record WinwsOptimizationSummary
 
         if (StrippedScaleRamps > 0)
             parts.Add($"лишних ramp −{StrippedScaleRamps}");
+
+        if (PrunedShadowedDomains > 0)
+            parts.Add($"перекрытых доменов −{PrunedShadowedDomains}");
 
         if (AddedConntrackTimeouts)
             parts.Add($"ctrack {WinwsOptimizer.DefaultConntrackTimeouts}");
@@ -149,6 +156,15 @@ public static class WinwsOptimizer
     /// с учётом запаса <see cref="ExecutablePathReserve"/> остаётся ~2 КБ запаса даже на длинных путях).
     /// </summary>
     public const int DefaultMaxCommandLineLength = 30_800;
+
+    /// <summary>
+    /// Потолок длины аргументов при запуске <c>winws2.exe</c> через <c>WinwsService</c>, который
+    /// автоматически переключается на файл ответов <c>@runtime\winws2-launch.args</c> свыше 31 000 знаков.
+    /// Проверено 25.12.2026 на <c>winws2 v1.0.9-136-g6f1382e-native</c>: <c>@file</c> принимает десятки
+    /// мегабайт; 256 КБ хватает, чтобы перенести в память все статические списки &lt;=64 КБ во всех пресетах
+    /// (включая <c>Default v1</c> с 70 файлами) и убрать оставшиеся системные вызовы <c>stat()</c> на пакетах.
+    /// </summary>
+    public const int ResponseFileMaxCommandLineLength = 256_000;
 
     /// <summary>
     /// Максимальный размер одного файла списка, который вообще рассматривается для переноса
@@ -274,11 +290,20 @@ public static class WinwsOptimizer
             || a.StartsWith("--import=", StringComparison.OrdinalIgnoreCase)));
 
         int inlinedLists = 0;
+        int prunedShadowedProfiles = 0;
+        int prunedShadowedDomains = 0;
         var mergedGroups = new List<WinwsMergedGroup>();
 
         // Кэш чтения файлов списков на один запуск Apply: один и тот же файл списка
-        // проверяется на этапе слияния профилей, при инлайне и при классификации остатка.
+        // проверяется на этапе отсева перекрытых доменов, слияния профилей, при инлайне и в остатке.
         var fileCache = new StaticFileCache();
+
+        // 5б. Убираем из нижних чистых доменных профилей домены, уже полностью перекрытые
+        //     безусловным верхним доменным профилем того же транспорта с надмножеством портов/L3/L7
+        //     (например, дубли секций пресета ниже пользовательских профилей «Выбрано»).
+        //     Если в нижнем профиле не осталось ни одного домена — убираем мёртвый профиль целиком.
+        if (!hasTemplatesOrSkip && !hasOrchestrator && !string.IsNullOrWhiteSpace(zapretRoot))
+            inlinedLists += PruneShadowedDomains(globals, profiles, emptyHead, zapretRoot, protectedPaths, maxCommandLineLength, fileCache, out prunedShadowedProfiles, out prunedShadowedDomains);
 
         // 6. Слияние однотипных чистых доменных профилей (с сохранением приоритета first-match).
         //    При динамическом оркестраторе (circular/shadow_probe) профили не сливаем: их состояние
@@ -315,6 +340,8 @@ public static class WinwsOptimizer
             InlinedLists = inlinedLists,
             RemovedBlobs = removedBlobs,
             StrippedScaleRamps = strippedRamps,
+            PrunedShadowedProfiles = prunedShadowedProfiles,
+            PrunedShadowedDomains = prunedShadowedDomains,
             AddedConntrackTimeouts = addedTimeouts,
             ConntrackDisabled = conntrackDisabled,
             ConntrackAlreadySet = conntrackAlreadySet,
@@ -374,6 +401,9 @@ public static class WinwsOptimizer
 
         sb.AppendLine($"Лишние nz_first2:ramp: −{summary.StrippedScaleRamps}");
 
+        if (summary.PrunedShadowedDomains > 0 || summary.PrunedShadowedProfiles > 0)
+            sb.AppendLine($"Перекрытые домены в нижних профилях: −{summary.PrunedShadowedDomains} (убрано пустых профилей: {summary.PrunedShadowedProfiles})");
+
         sb.AppendLine(summary.AddedConntrackTimeouts
             ? $"Conntrack: добавлен --ctrack-timeouts={DefaultConntrackTimeouts}"
             : summary.ConntrackDisabled
@@ -382,10 +412,22 @@ public static class WinwsOptimizer
                     ? "Conntrack: таймауты уже заданы в пресете"
                     : "Conntrack: без изменений");
 
-        int headroom = 32_767 - summary.CommandLineLengthAfter;
-        sb.AppendLine(
-            $"Длина командной строки: {summary.CommandLineLengthBefore} → {summary.CommandLineLengthAfter} знаков " +
-            $"(потолок {summary.MaxCommandLineLength}, лимит Windows 32767, запас {headroom})");
+        if (summary.MaxCommandLineLength <= 32_767)
+        {
+            int headroom = 32_767 - summary.CommandLineLengthAfter;
+            sb.AppendLine(
+                $"Длина командной строки: {summary.CommandLineLengthBefore} → {summary.CommandLineLengthAfter} знаков " +
+                $"(потолок {summary.MaxCommandLineLength}, лимит Windows 32767, запас {headroom})");
+        }
+        else
+        {
+            var mode = summary.CommandLineLengthAfter > 31_000
+                ? "запуск через @winws2-launch.args"
+                : "прямая строка <=31000";
+            sb.AppendLine(
+                $"Длина командной строки: {summary.CommandLineLengthBefore} → {summary.CommandLineLengthAfter} знаков " +
+                $"(потолок {summary.MaxCommandLineLength}, {mode})");
+        }
 
         if (summary.SkippedTemplatesOrSkip)
             sb.AppendLine("Примечание: слияние профилей пропущено из-за --skip/--template/--import.");
@@ -955,6 +997,468 @@ public static class WinwsOptimizer
         || proto.Equals("dht", StringComparison.OrdinalIgnoreCase)
         || proto.Equals("dtls", StringComparison.OrdinalIgnoreCase)
         || proto.Equals("utp_bt", StringComparison.OrdinalIgnoreCase);
+
+    private sealed class ShadowPortFilter
+    {
+        public bool IsWildcard { get; init; }
+        public string Raw { get; init; } = string.Empty;
+        public List<(int First, int Last)>? MergedRanges { get; init; }
+
+        public static ShadowPortFilter All { get; } = new() { IsWildcard = true, Raw = "*" };
+
+        public static ShadowPortFilter Parse(string spec)
+        {
+            var trimmed = spec.Trim();
+            if (trimmed == "*")
+                return All;
+
+            if (TryParsePositivePortRanges(trimmed, out var ranges))
+                return new ShadowPortFilter { Raw = trimmed, MergedRanges = ranges };
+
+            return new ShadowPortFilter { Raw = trimmed };
+        }
+
+        public bool Covers(ShadowPortFilter other)
+        {
+            if (IsWildcard)
+                return true;
+            if (other.IsWildcard)
+                return false;
+
+            if (MergedRanges is not null && other.MergedRanges is not null)
+            {
+                foreach (var (oFirst, oLast) in other.MergedRanges)
+                {
+                    bool covered = false;
+                    foreach (var (tFirst, tLast) in MergedRanges)
+                    {
+                        if (tFirst <= oFirst && tLast >= oLast)
+                        {
+                            covered = true;
+                            break;
+                        }
+                    }
+
+                    if (!covered)
+                        return false;
+                }
+
+                return true;
+            }
+
+            return string.Equals(Raw, other.Raw, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool TryParsePositivePortRanges(string spec, out List<(int First, int Last)> merged)
+        {
+            merged = [];
+            if (string.IsNullOrWhiteSpace(spec) || spec.Contains('*') || spec.Contains('~'))
+                return false;
+
+            var parts = spec.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (parts.Length == 0)
+                return false;
+
+            var ranges = new List<(int First, int Last)>(parts.Length);
+            foreach (var part in parts)
+            {
+                var bounds = part.Split('-');
+                if (bounds.Length == 1
+                    && int.TryParse(bounds[0], NumberStyles.None, CultureInfo.InvariantCulture, out int one)
+                    && one is >= 1 and <= 65535)
+                {
+                    ranges.Add((one, one));
+                }
+                else if (bounds.Length == 2
+                    && int.TryParse(bounds[0], NumberStyles.None, CultureInfo.InvariantCulture, out int low)
+                    && int.TryParse(bounds[1], NumberStyles.None, CultureInfo.InvariantCulture, out int high)
+                    && low is >= 1 and <= 65535
+                    && high is >= 1 and <= 65535
+                    && low <= high)
+                {
+                    ranges.Add((low, high));
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            ranges.Sort((a, b) => a.First != b.First ? a.First.CompareTo(b.First) : a.Last.CompareTo(b.Last));
+            foreach (var range in ranges)
+            {
+                // Сливаем и смежные диапазоны (80,81 -> 80-81), чтобы проверка надмножества была точной.
+                if (merged.Count > 0 && range.First <= merged[^1].Last + 1)
+                {
+                    if (range.Last > merged[^1].Last)
+                        merged[^1] = (merged[^1].First, range.Last);
+                }
+                else
+                {
+                    merged.Add(range);
+                }
+            }
+
+            return merged.Count > 0;
+        }
+    }
+
+    private sealed class ShadowProfileInfo
+    {
+        public required TransportKind Transport { get; init; }
+        public required ShadowPortFilter Ports { get; init; }
+        public HashSet<string>? L3 { get; init; }
+        public HashSet<string>? L7 { get; init; }
+        public required List<string> Domains { get; set; }
+        public required HashSet<string> SuffixDomains { get; set; }
+        public required HashSet<string> ExactDomains { get; set; }
+        public int SourceFileCount { get; init; }
+    }
+
+    private static int PruneShadowedDomains(
+        List<string> globals,
+        List<List<string>> profiles,
+        bool emptyHead,
+        string zapretRoot,
+        HashSet<string> protectedPaths,
+        int maxCommandLineLength,
+        StaticFileCache fileCache,
+        out int prunedProfiles,
+        out int prunedDomains)
+    {
+        prunedProfiles = 0;
+        prunedDomains = 0;
+        int inlinedFiles = 0;
+        int currentLen = EstimateCommandLineLength(Join(globals, profiles, emptyHead));
+        var shadowers = new List<ShadowProfileInfo>();
+        var keptProfiles = new List<List<string>>(profiles.Count);
+
+        foreach (var profile in profiles)
+        {
+            var info = AnalyzeForShadowing(profile, zapretRoot, protectedPaths, fileCache);
+            if (info is null)
+            {
+                keptProfiles.Add(profile);
+                continue;
+            }
+
+            var remaining = new List<string>(info.Domains.Count);
+            int removedHere = 0;
+
+            foreach (var domain in info.Domains)
+            {
+                if (IsCoveredByAnyShadower(domain, info, shadowers))
+                    removedHere++;
+                else
+                    remaining.Add(domain);
+            }
+
+            if (removedHere > 0)
+            {
+                if (remaining.Count == 0)
+                {
+                    // Все домены профиля полностью перекрыты верхними безусловными профилями:
+                    // до него в dp_find() ни один пакет не дойдёт — удаляем мёртвый профиль целиком.
+                    currentLen -= ProfileLength(profile) + 1 + QuotedLength("--new");
+                    prunedProfiles++;
+                    prunedDomains += removedHere;
+                    continue;
+                }
+
+                var rewritten = RewriteDomainProfile(profile, remaining);
+                int delta = ProfileLength(rewritten) - ProfileLength(profile);
+
+                if (delta <= 0 || currentLen + delta <= maxCommandLineLength)
+                {
+                    profile.Clear();
+                    profile.AddRange(rewritten);
+                    currentLen += delta;
+                    inlinedFiles += info.SourceFileCount;
+                    prunedDomains += removedHere;
+
+                    info.Domains = remaining;
+                    BuildDomainSets(remaining, out var suffix, out var exact);
+                    info.SuffixDomains = suffix;
+                    info.ExactDomains = exact;
+                }
+            }
+
+            keptProfiles.Add(profile);
+            shadowers.Add(info);
+        }
+
+        if (prunedProfiles > 0)
+        {
+            profiles.Clear();
+            profiles.AddRange(keptProfiles);
+        }
+
+        return inlinedFiles;
+    }
+
+    private static ShadowProfileInfo? AnalyzeForShadowing(
+        List<string> profile,
+        string zapretRoot,
+        HashSet<string> protectedPaths,
+        StaticFileCache fileCache)
+    {
+        var transport = GetTransportKind(profile);
+        if (transport == TransportKind.Other)
+            return null;
+
+        ShadowPortFilter? ports = null;
+        HashSet<string>? l3 = null;
+        HashSet<string>? l7 = null;
+        bool hasIncludeHostlist = false;
+        var domains = new List<string>();
+        int fileCount = 0;
+
+        foreach (var arg in profile)
+        {
+            if (arg.StartsWith("--name=", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (arg.StartsWith("--hostlist-exclude", StringComparison.OrdinalIgnoreCase)
+                || arg.StartsWith("--hostlist-auto", StringComparison.OrdinalIgnoreCase)
+                || arg.StartsWith("--ipset", StringComparison.OrdinalIgnoreCase)
+                || arg.StartsWith("--cookie", StringComparison.OrdinalIgnoreCase)
+                || arg.StartsWith("--filter-applist", StringComparison.OrdinalIgnoreCase)
+                || arg.StartsWith("--filter-app-status", StringComparison.OrdinalIgnoreCase)
+                || arg.StartsWith("--filter-ssid", StringComparison.OrdinalIgnoreCase)
+                || arg.StartsWith("--filter-nlm", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            if (arg.StartsWith("--filter-tcp=", StringComparison.OrdinalIgnoreCase))
+            {
+                if (transport != TransportKind.TcpOnly || ports is not null)
+                    return null;
+                ports = ShadowPortFilter.Parse(arg["--filter-tcp=".Length..]);
+                continue;
+            }
+
+            if (arg.StartsWith("--filter-udp=", StringComparison.OrdinalIgnoreCase))
+            {
+                if (transport != TransportKind.UdpOnly || ports is not null)
+                    return null;
+                ports = ShadowPortFilter.Parse(arg["--filter-udp=".Length..]);
+                continue;
+            }
+
+            if (arg.StartsWith("--filter-l3=", StringComparison.OrdinalIgnoreCase))
+            {
+                var tokens = ParseFilterTokens(arg["--filter-l3=".Length..]);
+                if (tokens is null || l3 is not null)
+                    return null;
+                l3 = tokens;
+                continue;
+            }
+
+            if (arg.StartsWith("--filter-l7=", StringComparison.OrdinalIgnoreCase))
+            {
+                var tokens = ParseFilterTokens(arg["--filter-l7=".Length..]);
+                if (tokens is null || l7 is not null)
+                    return null;
+                l7 = tokens;
+                continue;
+            }
+
+            // Неизвестный --filter-* может ограничивать срабатывание профиля — не считаем его безусловным.
+            if (arg.StartsWith("--filter-", StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            if (arg.StartsWith("--hostlist=", StringComparison.OrdinalIgnoreCase))
+            {
+                hasIncludeHostlist = true;
+                var rawPath = arg["--hostlist=".Length..].Trim().Trim('"');
+                if (!TryReadStaticHostlist(rawPath, zapretRoot, protectedPaths, allowExemptions: false, fileCache, out var parsed))
+                    return null;
+
+                fileCount++;
+                domains.AddRange(parsed);
+                continue;
+            }
+
+            if (arg.StartsWith("--hostlist-domains=", StringComparison.OrdinalIgnoreCase))
+            {
+                hasIncludeHostlist = true;
+                var raw = arg["--hostlist-domains=".Length..];
+                foreach (var item in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (item.Contains('!'))
+                        return null;
+                    domains.Add(item.ToLowerInvariant());
+                }
+
+                continue;
+            }
+        }
+
+        if (!hasIncludeHostlist || domains.Count == 0)
+            return null;
+
+        var unique = new List<string>(domains.Count);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var d in domains)
+        {
+            if (seen.Add(d))
+                unique.Add(d);
+        }
+
+        BuildDomainSets(unique, out var suffix, out var exact);
+        return new ShadowProfileInfo
+        {
+            Transport = transport,
+            Ports = ports ?? ShadowPortFilter.All,
+            L3 = l3,
+            L7 = l7,
+            Domains = unique,
+            SuffixDomains = suffix,
+            ExactDomains = exact,
+            SourceFileCount = fileCount,
+        };
+    }
+
+    private static HashSet<string>? ParseFilterTokens(string raw)
+    {
+        var parts = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0)
+            return null;
+
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in parts)
+            set.Add(p);
+        return set;
+    }
+
+    private static void BuildDomainSets(List<string> domains, out HashSet<string> suffix, out HashSet<string> exact)
+    {
+        suffix = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        exact = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var d in domains)
+        {
+            // Для удаления нижнего домена нужно точное знание семантики winws2 (hostlist.c):
+            // спецсимволы вроде '*' или ведущей '.' в winws2 не работают как маска поддоменов
+            // (в отличие от барьера в Coalesce, где перестраховка безопасна). Такие записи
+            // никогда не считаем перекрывающими другие домены.
+            bool isExact = d.StartsWith('^');
+            var raw = isExact ? d[1..] : d;
+            if (!IsPlainHostToken(raw))
+                continue;
+
+            var normalized = raw.ToLowerInvariant();
+            if (isExact)
+                exact.Add(normalized);
+            else
+                suffix.Add(normalized);
+        }
+    }
+
+    private static bool IsPlainHostToken(string token)
+    {
+        if (token.Length == 0 || token[0] == '.' || token[^1] == '.')
+            return false;
+
+        for (int i = 0; i < token.Length; i++)
+        {
+            char c = token[i];
+            if (!(char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_'))
+                return false;
+            if (c == '.' && i > 0 && token[i - 1] == '.')
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsCoveredByAnyShadower(string domain, ShadowProfileInfo target, List<ShadowProfileInfo> shadowers)
+    {
+        bool isExact = domain.StartsWith('^');
+        var raw = isExact ? domain[1..] : domain;
+        if (!IsPlainHostToken(raw))
+            return false;
+
+        var bare = raw.ToLowerInvariant();
+
+        foreach (var upper in shadowers)
+        {
+            if (upper.Transport != target.Transport)
+                continue;
+            if (!upper.Ports.Covers(target.Ports))
+                continue;
+            if (!FilterSetCovers(upper.L3, target.L3, isL3: true))
+                continue;
+            if (!FilterSetCovers(upper.L7, target.L7, isL3: false))
+                continue;
+
+            if (IsDomainCovered(bare, isExact, upper.SuffixDomains, upper.ExactDomains))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool FilterSetCovers(HashSet<string>? upper, HashSet<string>? lower, bool isL3)
+    {
+        if (upper is null || upper.Count == 0 || upper.Contains("all"))
+            return true;
+        if (isL3 && upper.Contains("ipv4") && upper.Contains("ipv6"))
+            return true;
+        if (lower is null || lower.Count == 0)
+            return false;
+        return lower.IsSubsetOf(upper);
+    }
+
+    private static bool IsDomainCovered(
+        string bare,
+        bool isExact,
+        HashSet<string> upperSuffix,
+        HashSet<string> upperExact)
+    {
+        // Запись без '^' в верхнем профиле покрывает сам домен и все его поддомены
+        // (включая точные '^sub.example.com' в нижнем профиле).
+        if (upperSuffix.Contains(bare))
+            return true;
+
+        int dot = bare.IndexOf('.');
+        while (dot >= 0 && dot + 1 < bare.Length)
+        {
+            if (upperSuffix.Contains(bare[(dot + 1)..]))
+                return true;
+            dot = bare.IndexOf('.', dot + 1);
+        }
+
+        // Точная запись '^example.com' в верхнем профиле покрывает только '^example.com',
+        // но не 'example.com' (иначе поддомены '*.example.com' потеряли бы нижний профиль).
+        return isExact && upperExact.Contains(bare);
+    }
+
+    private static List<string> RewriteDomainProfile(List<string> profile, List<string> remainingDomains)
+    {
+        var result = new List<string>(profile.Count);
+        bool inserted = false;
+
+        foreach (var arg in profile)
+        {
+            if (arg.StartsWith("--hostlist=", StringComparison.OrdinalIgnoreCase)
+                || arg.StartsWith("--hostlist-domains=", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!inserted)
+                {
+                    result.Add("--hostlist-domains=" + string.Join(',', remainingDomains));
+                    inserted = true;
+                }
+
+                continue;
+            }
+
+            result.Add(arg);
+        }
+
+        return result;
+    }
 
     private sealed class CoalesceEntry
     {

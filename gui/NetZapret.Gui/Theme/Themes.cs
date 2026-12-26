@@ -59,6 +59,7 @@ public static class Themes
 
     private static int _applyGeneration;
     private static (string WantedId, Theme Theme, Appearance Look, int Generation)? _pendingBackdrop;
+    private static (string WantedId, Theme Theme, Appearance Look)? _activeBackdrop;
     private static bool _backdropLoading;
 
     /// <summary>
@@ -76,6 +77,7 @@ public static class Themes
     {
         _applyGeneration++;
         _pendingBackdrop = null;
+        _activeBackdrop = null;
         _backdropLoading = false;
 
         var builtIn = new ResourceDictionary { Source = new Uri(DarkPath, UriKind.Absolute) };
@@ -116,6 +118,7 @@ public static class Themes
 
         int gen = ++_applyGeneration;
         _pendingBackdrop = null;
+        _activeBackdrop = null;
         _backdropLoading = false;
 
         var problems = new List<string>();
@@ -237,6 +240,9 @@ public static class Themes
                 BackdropVideo.Take(dictionary);
                 Current = pending.WantedId;
                 WideHome = pending.Theme.HomeWide;
+                _activeBackdrop = pending.Theme.Background is not null && pending.Look.Background
+                    ? (pending.WantedId, pending.Theme, pending.Look)
+                    : null;
                 Changed?.Invoke();
                 return;
             }
@@ -255,6 +261,7 @@ public static class Themes
     {
         _applyGeneration++;
         _pendingBackdrop = null;
+        _activeBackdrop = null;
         _backdropLoading = false;
 
         var wanted = string.IsNullOrWhiteSpace(id) ? DefaultId : id.Trim();
@@ -286,6 +293,9 @@ public static class Themes
                     BackdropVideo.Take(dictionary);
                     Current = wanted;
                     WideHome = theme.HomeWide;
+                    _activeBackdrop = theme.Background is not null && look.Background
+                        ? (wanted, theme, look)
+                        : null;
                     Changed?.Invoke();
                     return new ThemeApplied(wanted, true, []);
                 }
@@ -350,9 +360,52 @@ public static class Themes
         BackdropVideo.Take(builtIn);
         Current = fallback == LightPath ? "light" : DefaultId;
         WideHome = true; // встроенная — без картинки
+        _activeBackdrop = null;
         Changed?.Invoke();
 
         return new ThemeApplied(wanted, false, problems);
+    }
+
+    /// <summary>
+    /// Выгружает полноразмерную картинку обоев, размытое стекло и видеопроигрыватель темы,
+    /// пока главное окно закрыто в трее (<c>MainWindow.Release</c>): палитра, шрифты и цвета
+    /// меню трея остаются прежними, а при следующем <c>TrayIcon.Show</c> фон вернётся через
+    /// <see cref="EnsurePendingBackdropLoadedAsync"/> без фриза UI.
+    /// </summary>
+    internal static bool SuspendBackdropForTray()
+    {
+        if (_activeBackdrop is not { } active || _pendingBackdrop is not null)
+            return false;
+
+        int gen = ++_applyGeneration;
+        _backdropLoading = false;
+        _activeBackdrop = null;
+
+        var problems = new List<string>();
+
+        try
+        {
+            var dictionary = Build(active.Theme, problems, active.Look, skipBackdrop: true);
+
+            if (problems.Count == 0)
+            {
+                // notify: false — палитра и цвета значка не меняются, лишние перерисовки трея не нужны.
+                Swap(dictionary, notify: false);
+                Glass.Set(null, System.Windows.Media.Stretch.UniformToFill);
+                BackdropVideo.Take(dictionary);
+                _pendingBackdrop = (active.WantedId, active.Theme, active.Look, gen);
+                return true;
+            }
+
+            BackdropVideo.Discard(dictionary);
+        }
+        catch (Exception)
+        {
+            // Ошибка выгрузки фона не критична — остаётся прежний словарь.
+        }
+
+        _activeBackdrop = active;
+        return false;
     }
 
     /// <summary>
@@ -404,6 +457,7 @@ public static class Themes
             {
                 _applyGeneration++;
                 _pendingBackdrop = null;
+                _activeBackdrop = null;
                 _backdropLoading = false;
                 Swap(dictionary, notify: false);
                 ApplyGlass(dictionary, theme);

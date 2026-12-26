@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -103,11 +104,28 @@ public static class EngineRequests
         Superseded,
     }
 
+    private static readonly ConcurrentDictionary<string, string> MutexNames = new(StringComparer.OrdinalIgnoreCase);
+
+    private static string MutexNameFor(string path)
+    {
+        var full = Path.GetFullPath(path);
+        if (MutexNames.TryGetValue(full, out var cached))
+            return cached;
+
+        // В работе путь всегда один (RequestPath), в тестах — временные; сбрасываем при разрастании.
+        if (MutexNames.Count > 64)
+            MutexNames.Clear();
+
+        var hash = Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(full.ToLowerInvariant())))[..16];
+        var name = @"Local\NetZapret.EngineRequests." + hash;
+        MutexNames[full] = name;
+        return name;
+    }
+
     private static T WithRequestLock<T>(string path, Func<T> action)
     {
-        var full = Path.GetFullPath(path).ToLowerInvariant();
-        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(full)))[..16];
-        var mutexName = @"Local\NetZapret.EngineRequests." + hash;
+        var mutexName = MutexNameFor(path);
 
         Mutex? mutex = null;
         bool acquired = false;
@@ -176,6 +194,12 @@ public static class EngineRequests
     public static EngineRequest? Take(DateTimeOffset now, string? path = null)
     {
         path ??= RequestPath;
+
+        // Быстрая проверка без системного мьютекса и SHA-256: EngineRequestWatch опрашивает
+        // раз в секунду, и в 99,99 % тиков файла просьбы нет (иначе 86 400 создания Mutex в сутки).
+        // Повторная проверка под замком ниже сохраняет атомарность, когда файл появился.
+        if (!File.Exists(path))
+            return null;
 
         return WithRequestLock(path, () =>
         {

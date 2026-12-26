@@ -639,6 +639,102 @@ public sealed class AuditWave3BinariesCrossTests : IDisposable
     }
 
     [Fact]
+    public async Task Winws2_DryRun_AllPresets_ResponseFileBudget_ViaAtFile()
+    {
+        var winws2Exe = FindWinws2Exe();
+        var repoRoot = FindRepoRoot();
+        if (winws2Exe is null || repoRoot is null)
+        {
+            _output.WriteLine("winws2.exe или корень репозитория не найдены — живой прогон @file пропущен.");
+            return;
+        }
+
+        var winDivertDir = Path.Combine(repoRoot, "vendor", "zapret-gui", "exe");
+        var winDivertDll = Path.Combine(winDivertDir, "WinDivert.dll");
+        var zapretRoot = StageZapretRoot(repoRoot);
+        var workListsDir = Path.Combine(_tempRoot, "winws-atfile-lists");
+        Directory.CreateDirectory(workListsDir);
+
+        var excludePath = WinwsCommandLine.WriteExcludeList(["vk.ru", "sberbank.ru"], Path.Combine(workListsDir, "desync-exclude.txt"))!;
+        var keepPath = WinwsCommandLine.WriteKeepList(["rutracker.ru"], Path.Combine(workListsDir, "desync-keep.txt"))!;
+        var presets = new PresetReader().List(Path.Combine(repoRoot, "presets"));
+
+        int runs = 0;
+        foreach (var preset in presets)
+        {
+            var presetName = Path.GetFileNameWithoutExtension(preset.FilePath);
+            var built = WinwsCommandLine.Build(
+                preset,
+                excludeList: excludePath,
+                gameFilter: true,
+                tunnelServers: [IPAddress.Parse("198.51.100.10")],
+                tunnelFakeRange: "198.18.0.0/15",
+                udpOff: ["162.249.72.0/21"],
+                tunAddresses: [IPAddress.Parse("172.19.0.1")],
+                capture: CaptureWidth.Preset,
+                keepList: keepPath,
+                lans: LocalNetworks.VirtualLans,
+                zapretRoot: zapretRoot).ToList();
+
+            var summary = WinwsOptimizer.Apply(
+                built,
+                zapretRoot,
+                [excludePath, keepPath],
+                WinwsOptimizer.ResponseFileMaxCommandLineLength);
+
+            Assert.DoesNotContain(summary.RemainingFiles, f => f.Reason == "бюджет строки");
+            Assert.True(
+                summary.CommandLineLengthAfter <= WinwsOptimizer.ResponseFileMaxCommandLineLength,
+                $"{presetName}: строка {summary.CommandLineLengthAfter} > {WinwsOptimizer.ResponseFileMaxCommandLineLength}");
+
+            WinwsCommandLine.PrepareWritable(built, zapretRoot);
+
+            // Передаём аргументы через @file (в точности как WinwsService при >31 000 знаков),
+            // кладя --dry-run и --debug=1 внутрь файла ответов (winws2 требует @file единственным аргументом).
+            var responseArgs = new List<string>(built.Count + 2) { "--dry-run", "--debug=1" };
+            responseArgs.AddRange(built);
+            var responsePath = Path.Combine(workListsDir, $"preset-{runs}.args");
+            File.WriteAllText(responsePath, NetZapret.Supervisor.WinwsService.FormatResponseFile(responseArgs), new UTF8Encoding(false));
+
+            var psi = new ProcessStartInfo(winws2Exe)
+            {
+                WorkingDirectory = zapretRoot,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = new UTF8Encoding(false),
+                StandardErrorEncoding = new UTF8Encoding(false),
+            };
+            psi.Environment["__COMPAT_LAYER"] = "RunAsInvoker";
+            var existingPath = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+            psi.Environment["PATH"] = winDivertDir + Path.PathSeparator + existingPath;
+            psi.ArgumentList.Add("@" + responsePath);
+
+            using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Не удалось запустить winws2.exe");
+            var outTask = proc.StandardOutput.ReadToEndAsync();
+            var errTask = proc.StandardError.ReadToEndAsync();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            await proc.WaitForExitAsync(cts.Token);
+            var output = (await outTask) + "\n" + (await errTask);
+
+            var ctx = $"{presetName} [@file, len={summary.CommandLineLengthAfter}, remFiles={summary.FileListsAfter}, pruned={summary.PrunedShadowedProfiles}]";
+            Assert.True(proc.ExitCode == 0, $"{ctx}: код выхода {proc.ExitCode}\n{output}");
+            Assert.Contains("command line parameters verified", output, StringComparison.OrdinalIgnoreCase);
+
+            var countMatch = ProfileCountPattern.Match(output);
+            Assert.True(countMatch.Success && int.Parse(countMatch.Groups[1].Value) > 0, $"{ctx}: нет профилей в выводе winws2");
+
+            if (ExtractWinDivertFilter(output) is { } filter)
+                AssertWinDivertFilterCompiles(winDivertDll, ctx, filter);
+
+            runs++;
+        }
+
+        _output.WriteLine($"winws2 @file --dry-run: успешно проверены все {runs} пресетов с бюджетом {WinwsOptimizer.ResponseFileMaxCommandLineLength}.");
+    }
+
+    [Fact]
     public void Winws2_DryRun_Addons_Youtube_Discord_AddressSectionsOff_And_ProbeLines()
     {
         var winws2Exe = FindWinws2Exe();

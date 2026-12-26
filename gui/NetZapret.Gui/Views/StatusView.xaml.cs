@@ -704,20 +704,178 @@ public partial class StatusView : UserControl, IConfigRefreshable
         string Subscriptions = "",
         DateTime? ConfigBuilt = null);
 
+    private static readonly TimeSpan ReadCacheFreshnessGuard = TimeSpan.FromSeconds(2);
+
+    private sealed class FileStampCache<T> where T : class
+    {
+        private readonly object _sync = new();
+        private string? _path;
+        private DateTime _writeUtc;
+        private long _length;
+        private T? _value;
+
+        public T? GetOrLoad(string path, Func<T?> load)
+        {
+            var full = Path.GetFullPath(path);
+            DateTime writeUtc;
+            long length;
+            bool exists;
+
+            try
+            {
+                var info = new FileInfo(full);
+                exists = info.Exists;
+                writeUtc = exists ? info.LastWriteTimeUtc : DateTime.MinValue;
+                length = exists ? info.Length : -1;
+            }
+            catch (Exception)
+            {
+                return load();
+            }
+
+            if (!exists)
+            {
+                Clear();
+                return load();
+            }
+
+            // Кэшируем и доверяем кэшу только если файл не менялся дольше 2 с:
+            // это исключает чтение устаревшего кэша при повторной записи в ту же секунду той же длины.
+            bool stable = DateTime.UtcNow - writeUtc > ReadCacheFreshnessGuard;
+            if (stable)
+            {
+                lock (_sync)
+                {
+                    if (_value is not null
+                        && string.Equals(_path, full, StringComparison.OrdinalIgnoreCase)
+                        && _writeUtc == writeUtc
+                        && _length == length)
+                    {
+                        return _value;
+                    }
+                }
+            }
+
+            var loaded = load();
+
+            if (stable && loaded is not null)
+            {
+                lock (_sync)
+                {
+                    _path = full;
+                    _writeUtc = writeUtc;
+                    _length = length;
+                    _value = loaded;
+                }
+            }
+            else
+            {
+                Clear();
+            }
+
+            return loaded;
+        }
+
+        public void Clear()
+        {
+            lock (_sync)
+            {
+                _path = null;
+                _value = null;
+            }
+        }
+    }
+
+    private static readonly FileStampCache<AppSettings> SettingsCache = new();
+    private static readonly FileStampCache<SupervisorState> StateCache = new();
+    private static readonly object SubscriptionsCacheSync = new();
+    private static (string SubPath, DateTime SubUtc, long SubLen, string SetPath, DateTime SetUtc, long SetLen, SubscriptionBook Book)? _subscriptionsCache;
+
+    internal static void ClearReadCaches()
+    {
+        SettingsCache.Clear();
+        StateCache.Clear();
+        lock (SubscriptionsCacheSync)
+            _subscriptionsCache = null;
+    }
+
+    internal static AppSettings LoadSettingsCached(string path) =>
+        SettingsCache.GetOrLoad(path, () => AppSettings.Load(path))!;
+
+    internal static SupervisorState? LoadStateCached(string path) =>
+        StateCache.GetOrLoad(path, () => SupervisorState.Load(path));
+
+    private static SubscriptionBook LoadSubscriptionsCached(string subscriptionsPath, string settingsPath)
+    {
+        var fullSub = Path.GetFullPath(subscriptionsPath);
+        var fullSet = Path.GetFullPath(settingsPath);
+        FileInfo subInfo, setInfo;
+
+        try
+        {
+            subInfo = new FileInfo(fullSub);
+            setInfo = new FileInfo(fullSet);
+        }
+        catch (Exception)
+        {
+            return SubscriptionBook.Load(subscriptionsPath);
+        }
+
+        bool subExists = subInfo.Exists;
+        bool setExists = setInfo.Exists;
+        var now = DateTime.UtcNow;
+        bool stable = (!subExists || now - subInfo.LastWriteTimeUtc > ReadCacheFreshnessGuard)
+            && (!setExists || now - setInfo.LastWriteTimeUtc > ReadCacheFreshnessGuard);
+        var subUtc = subExists ? subInfo.LastWriteTimeUtc : DateTime.MinValue;
+        long subLen = subExists ? subInfo.Length : -1;
+        var setUtc = setExists ? setInfo.LastWriteTimeUtc : DateTime.MinValue;
+        long setLen = setExists ? setInfo.Length : -1;
+
+        if (stable)
+        {
+            lock (SubscriptionsCacheSync)
+            {
+                if (_subscriptionsCache is { } c
+                    && string.Equals(c.SubPath, fullSub, StringComparison.OrdinalIgnoreCase)
+                    && c.SubUtc == subUtc && c.SubLen == subLen
+                    && string.Equals(c.SetPath, fullSet, StringComparison.OrdinalIgnoreCase)
+                    && c.SetUtc == setUtc && c.SetLen == setLen)
+                {
+                    return c.Book;
+                }
+            }
+        }
+
+        var loaded = SubscriptionBook.Load(subscriptionsPath);
+
+        if (stable)
+        {
+            lock (SubscriptionsCacheSync)
+                _subscriptionsCache = (fullSub, subUtc, subLen, fullSet, setUtc, setLen, loaded);
+        }
+        else
+        {
+            lock (SubscriptionsCacheSync)
+                _subscriptionsCache = null;
+        }
+
+        return loaded;
+    }
+
     private static Seen Read(bool starting, bool advanced)
     {
         AppSettings settings;
 
         try
         {
-            settings = AppSettings.Load(AppSettings.DefaultPath);
+            settings = LoadSettingsCached(AppSettings.DefaultPath);
         }
         catch (Exception ex)
         {
             return new Seen(null, $"Настройки не читаются: {ex.Message}", null, false, false);
         }
 
-        var state = SupervisorState.Load(SupervisorState.DefaultPath);
+        var state = LoadStateCached(SupervisorState.DefaultPath);
         bool running = state is not null && state.IsSupervisorAlive();
 
         var (presetNote, presetProblem) = PresetNoteOf(settings.PresetName);
@@ -732,7 +890,8 @@ public partial class StatusView : UserControl, IConfigRefreshable
         {
             try
             {
-                subscriptions = SubscriptionBook.Load().Describe(settings);
+                subscriptions = LoadSubscriptionsCached(SubscriptionBook.DefaultPath, AppSettings.DefaultPath)
+                    .Describe(settings);
             }
             catch (Exception)
             {

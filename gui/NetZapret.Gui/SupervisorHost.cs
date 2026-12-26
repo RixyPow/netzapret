@@ -1345,7 +1345,13 @@ internal static class SupervisorHost
                 var dynamicLists = new[] { exclude, keep, tunnelServerDesync?.IpSetPath }
                     .OfType<string>()
                     .Where(p => !string.IsNullOrWhiteSpace(p));
-                optimized = WinwsOptimizer.Apply(built, paths.Root, dynamicLists);
+                // Передаём потолок для файла ответов: WinwsService автоматически уводит строку
+                // свыше 31 000 знаков в @runtime\winws2-launch.args.
+                optimized = WinwsOptimizer.Apply(
+                    built,
+                    paths.Root,
+                    dynamicLists,
+                    WinwsOptimizer.ResponseFileMaxCommandLineLength);
             }
             catch (Exception ex)
             {

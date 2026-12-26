@@ -1103,4 +1103,106 @@ public sealed class OptimizationFixesTests
         Assert.True(TunnelStatus.IsServiceGroupTag("auto-latency"));
         Assert.True(TunnelStatus.IsServiceGroupTag("pool-ru"));
     }
+
+    [Fact]
+    public void EngineRequests_Take_fastpath_skips_missing_file_and_consumes_request_once()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-test-engreq-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "engines.request.json");
+
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            Assert.Null(EngineRequests.Take(now, path));
+
+            var asked = EngineRequests.Ask(EngineVerb.Restart, "test-cli", now, path);
+            var results = new EngineRequest?[4];
+            Parallel.For(0, results.Length, i => results[i] = EngineRequests.Take(now, path));
+
+            var taken = Assert.Single(results, r => r is not null);
+            Assert.Equal(asked.Id, taken!.Id);
+            Assert.Equal(EngineVerb.Restart, taken.Verb);
+            Assert.False(File.Exists(path));
+            Assert.Null(EngineRequests.Take(now, path));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    private sealed class ChunkedReadStream(byte[] data, int maxChunkSize) : Stream
+    {
+        private int _pos;
+
+        public bool FullyDrained => _pos == data.Length;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => data.Length;
+        public override long Position { get => _pos; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            int take = Math.Min(Math.Min(count, maxChunkSize), data.Length - _pos);
+            if (take <= 0)
+                return 0;
+
+            Buffer.BlockCopy(data, _pos, buffer, offset, take);
+            _pos += take;
+            return take;
+        }
+    }
+
+    [Fact]
+    public async Task ClashApi_ReadTotalsStreamAsync_streams_nested_chunked_reversed_long_and_invalid_payloads()
+    {
+        // 1. Стандартный порядок + UTF-8 BOM + побайтовое чтение + вложенные одноимённые поля + дочитывание хвоста (keep-alive).
+        var payload1 = "\uFEFF" + """
+            {
+              "downloadTotal": 9876543210,
+              "uploadTotal": 1234567890,
+              "connections": [
+                { "id": "1", "uploadTotal": 111, "downloadTotal": 222 },
+                { "id": "2", "uploadTotal": 333, "downloadTotal": 444 }
+              ]
+            }
+            """;
+        using (var s1 = new ChunkedReadStream(Encoding.UTF8.GetBytes(payload1), maxChunkSize: 1))
+        {
+            var res1 = await ClashApi.ReadTotalsStreamAsync(s1, CancellationToken.None);
+            Assert.Equal((1234567890L, 9876543210L), res1);
+            Assert.True(s1.FullyDrained, "Поток обязан дочитываться до конца ради keep-alive соединения.");
+        }
+
+        // 2. Обратный порядок: большой массив connections (в т.ч. строка > 16 КБ, шире стартового буфера 8 КБ) ДО корневых итогов.
+        var longString = new string('x', 20_000);
+        var payload2 = "{\"connections\":[{\"id\":\"" + longString + "\",\"uploadTotal\":999,\"downloadTotal\":888}],\"uploadTotal\":42,\"downloadTotal\":84}";
+        using (var s2 = new ChunkedReadStream(Encoding.UTF8.GetBytes(payload2), maxChunkSize: 137))
+        {
+            var res2 = await ClashApi.ReadTotalsStreamAsync(s2, CancellationToken.None);
+            Assert.Equal((42L, 84L), res2);
+        }
+
+        // 3. Некорректные и неполные ответы возвращают null без исключений.
+        foreach (var bad in new[]
+        {
+            "",
+            "[]",
+            "{\"uploadTotal\": 10}",
+            "{\"uploadTotal\": \"str\", \"downloadTotal\": 20}",
+            "{\"uploadTotal\": 10, \"downloadTotal\":",
+            "{invalid json",
+        })
+        {
+            using var ms = new MemoryStream(Encoding.UTF8.GetBytes(bad));
+            Assert.Null(await ClashApi.ReadTotalsStreamAsync(ms, CancellationToken.None));
+        }
+    }
 }

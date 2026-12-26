@@ -100,7 +100,7 @@ internal sealed class TrayIcon : IDisposable
     /// <summary>Только что был двойной щелчок: следующее отпускание левой — его.</summary>
     private bool _doubled;
     private static readonly TimeSpan ActiveInterval = TimeSpan.FromSeconds(2);
-    private static readonly TimeSpan IdleInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan IdleInterval = TimeSpan.FromSeconds(10);
 
     private readonly DispatcherTimer _refresh = new() { Interval = IdleInterval };
     private ShellWatcher? _shell;
@@ -791,13 +791,26 @@ internal sealed class TrayIcon : IDisposable
             // По типу, а не по MainWindow: в режиме --tray первым окном создаётся
             // меню трея, и WPF сам назначает главным его. Тогда «Открыть окно»
             // показывало бы то же меню.
-            var window = app.Windows.OfType<MainWindow>().FirstOrDefault() ?? new MainWindow();
+            var existing = app.Windows.OfType<MainWindow>().FirstOrDefault();
+            var window = existing ?? new MainWindow();
             app.MainWindow = window;
 
-            // В режиме --tray обои темы не декодировались при старте Windows;
-            // догружаем их в фоне при первом открытии окна.
+            if (existing is null)
+            {
+                EventHandler? onRendered = null;
+                onRendered = (_, _) =>
+                {
+                    window.ContentRendered -= onRendered;
+                    Views.RoutesView.PrepareIfNeeded();
+                };
+                window.ContentRendered += onRendered;
+            }
+
+            // В режиме --tray и после выгрузки окна в трей обои темы не декодировались;
+            // догружаем их в фоне при открытии окна.
             _ = Themes.EnsurePendingBackdropLoadedAsync(app.Dispatcher);
 
+            UiStallWatch.NotifyWindowVisible();
             window.Show();
 
             if (window.WindowState == WindowState.Minimized)

@@ -664,4 +664,133 @@ public sealed class GuiOptimizationTests
             System.Windows.Threading.Dispatcher.PushFrame(frame);
         });
     }
+
+    [Fact]
+    public void Program_ClassifyHeadless_routes_headless_switches_without_touching_wpf_modes()
+    {
+        Assert.Equal(Program.HeadlessKind.Supervisor, Program.ClassifyHeadless(["--supervisor"]));
+        Assert.Equal(Program.HeadlessKind.Supervisor, Program.ClassifyHeadless(["--supervisor", "--preset", "Universal V14"]));
+        Assert.Equal(Program.HeadlessKind.Stop, Program.ClassifyHeadless(["--stop"]));
+        Assert.Equal(Program.HeadlessKind.Quit, Program.ClassifyHeadless(["--quit"]));
+        Assert.Equal(Program.HeadlessKind.None, Program.ClassifyHeadless(["--apply-update", "--stop"]));
+        Assert.Equal(Program.HeadlessKind.None, Program.ClassifyHeadless(["--tray"]));
+        Assert.Equal(Program.HeadlessKind.None, Program.ClassifyHeadless(["--start"]));
+        Assert.Equal(Program.HeadlessKind.None, Program.ClassifyHeadless(["--unknown-flag"]));
+        Assert.Equal(Program.HeadlessKind.None, Program.ClassifyHeadless([]));
+    }
+
+    [Fact]
+    public void Themes_SuspendBackdropForTray_releases_images_and_restores_asynchronously()
+    {
+        Sta.Run(() =>
+        {
+            var prevTheme = Themes.Current;
+            try
+            {
+                // Тема с картинкой и размытием: ищем любую встроенную тему с background.image в каталоге themes.
+                var repo = FindRepoRoot();
+                if (repo is null)
+                    return;
+
+                var oldCwd = Environment.CurrentDirectory;
+                Environment.CurrentDirectory = repo;
+                try
+                {
+                    var settings = new NetZapret.Core.AppSettings
+                    {
+                        Theme = "sloyka1",
+                        ThemeBackgroundShown = true,
+                        ThemeBlur = true,
+                    };
+                    var applied = Themes.Apply("sloyka1", settings);
+                    if (!applied.Ok)
+                        return;
+
+                    var app = Application.Current!;
+                    Assert.IsType<System.Windows.Media.ImageBrush>(app.Resources["BackdropImage"]);
+
+                    Assert.True(Themes.SuspendBackdropForTray());
+                    Assert.Same(System.Windows.Media.Brushes.Transparent, app.Resources["BackdropImage"]);
+                    Assert.Null(app.Resources["GlassImage"]);
+
+                    // Повторный вызов до восстановления ничего не делает.
+                    Assert.False(Themes.SuspendBackdropForTray());
+
+                    // Догрузка при следующем открытии окна возвращает фон и стекло.
+                    var restoreTask = Themes.EnsurePendingBackdropLoadedAsync(app.Dispatcher);
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    _ = restoreTask.ContinueWith(_ => frame.Continue = false);
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                    restoreTask.GetAwaiter().GetResult();
+
+                    Assert.IsType<System.Windows.Media.ImageBrush>(app.Resources["BackdropImage"]);
+                }
+                finally
+                {
+                    Themes.ApplyBuiltIn();
+                    Environment.CurrentDirectory = oldCwd;
+                }
+            }
+            finally
+            {
+                _ = prevTheme;
+            }
+        });
+    }
+
+    [Fact]
+    public void StatusView_file_stamp_cache_reuses_old_files_and_bypasses_fresh_writes()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-status-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "netzapret.json");
+
+        try
+        {
+            StatusView.ClearReadCaches();
+
+            // Выполняем первичное сохранение через Load->Save, чтобы одноразовые миграции
+            // не перезаписывали файл на первом чтении в тесте кэша.
+            var migrated = NetZapret.Core.AppSettings.Load(path);
+            (migrated with { ExitCheckSeconds = 45 }).Save(path);
+            // Делаем файл старше 2-секундного окна свежести -> должен закэшироваться и вернуться по ссылке.
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddSeconds(-10));
+
+            var read1 = StatusView.LoadSettingsCached(path);
+            var read2 = StatusView.LoadSettingsCached(path);
+            Assert.Equal(45, read1.ExitCheckSeconds);
+            Assert.Same(read1, read2);
+
+            // Свежая перезапись (< 2 с) обязана пробивать кэш немедленно.
+            (migrated with { ExitCheckSeconds = 90 }).Save(path);
+            var read3 = StatusView.LoadSettingsCached(path);
+            Assert.Equal(90, read3.ExitCheckSeconds);
+            Assert.NotSame(read2, read3);
+        }
+        finally
+        {
+            StatusView.ClearReadCaches();
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void UiStallWatch_NotifyWindowVisible_is_safe_before_start()
+    {
+        UiStallWatch.NotifyWindowVisible();
+    }
+
+    private static string? FindRepoRoot()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            if (Directory.Exists(Path.Combine(dir.FullName, "themes"))
+                && File.Exists(Path.Combine(dir.FullName, "NetZapret.sln")))
+            {
+                return dir.FullName;
+            }
+        }
+
+        return null;
+    }
 }

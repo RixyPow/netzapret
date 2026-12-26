@@ -1,4 +1,5 @@
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Microsoft.Diagnostics.Runtime;
 
@@ -62,6 +63,14 @@ internal static class UiStallStack
         if (!File.Exists(dac))
             return "стек не снят: нет библиотеки чтения стеков рядом с .NET";
 
+        // Изолируем обращение к ClrMD в отдельный не-инлайнируемый метод, чтобы JIT
+        // в выпуске (единый файл без mscordaccore.dll) вообще не загружал Microsoft.Diagnostics.Runtime.dll.
+        return CaptureWithClrMd(dac, managedThreadId);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string CaptureWithClrMd(string dac, int managedThreadId)
+    {
         try
         {
             using var target = DataTarget.CreateSnapshotAndAttach(Environment.ProcessId);

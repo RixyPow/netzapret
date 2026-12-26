@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -88,11 +89,19 @@ public sealed class ClashApi : IDisposable
     /// Отправляет запрос с секретом. Заголовок — на запрос, а не на клиент:
     /// клиент у сторожа общий на все разговоры с движком.
     /// </summary>
-    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string url, HttpContent? content, CancellationToken cancellationToken)
+    private Task<HttpResponseMessage> SendAsync(HttpMethod method, string url, HttpContent? content, CancellationToken cancellationToken) =>
+        SendAsync(method, url, content, HttpCompletionOption.ResponseContentRead, cancellationToken);
+
+    private async Task<HttpResponseMessage> SendAsync(
+        HttpMethod method,
+        string url,
+        HttpContent? content,
+        HttpCompletionOption completionOption,
+        CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(method, url) { Content = content };
         EngineKeys.Authorize(request, _keys);
-        return await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        return await _http.SendAsync(request, completionOption, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Отзывается ли движок вообще.</summary>
@@ -461,24 +470,267 @@ public sealed class ClashApi : IDisposable
     {
         try
         {
-            using var response = await SendAsync(HttpMethod.Get, $"{Root}/connections", null, cancellationToken).ConfigureAwait(false);
+            // ResponseHeadersRead + потоковый Utf8JsonReader: на «Главной» опрос идёт раз в 2 с,
+            // а /connections несёт сотни объектов соединений — не строим JsonDocument и не буферизуем
+            // весь массив соединений в память ради двух корневых чисел uploadTotal / downloadTotal.
+            using var response = await SendAsync(
+                HttpMethod.Get, $"{Root}/connections", null, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
                 return null;
 
             await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
-            var root = doc.RootElement;
-
-            return root.TryGetProperty("uploadTotal", out var up) && up.TryGetInt64(out long upVal)
-                && root.TryGetProperty("downloadTotal", out var down) && down.TryGetInt64(out long downVal)
-                ? (upVal, downVal)
-                : null;
+            return await ReadTotalsStreamAsync(stream, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception)
         {
             return null;
         }
+    }
+
+    private enum TotalsParseStep
+    {
+        NeedMore,
+        FoundBoth,
+        Done,
+        Invalid,
+    }
+
+    /// <summary>
+    /// Извлекает корневые <c>uploadTotal</c> и <c>downloadTotal</c> из потока JSON <c>/connections</c>
+    /// без построения DOM (<see cref="JsonDocument"/>), используя пул буферов и <see cref="Utf8JsonReader"/>.
+    /// </summary>
+    internal static async Task<(long Up, long Down)?> ReadTotalsStreamAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        const int InitialBufferSize = 8 * 1024;
+        const int MaxBufferSize = 4 * 1024 * 1024;
+        const int MaxDrainBytes = 1024 * 1024;
+
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(InitialBufferSize);
+        int filled = 0;
+        bool checkedBom = false;
+        int depth = 0;
+        bool rootStarted = false;
+        int expecting = 0; // 0 = нет, 1 = uploadTotal, 2 = downloadTotal
+        bool hasUp = false;
+        bool hasDown = false;
+        long upVal = 0;
+        long downVal = 0;
+        var state = new JsonReaderState(new JsonReaderOptions
+        {
+            CommentHandling = JsonCommentHandling.Skip,
+            AllowTrailingCommas = true,
+        });
+
+        try
+        {
+            while (true)
+            {
+                int read = await stream.ReadAsync(buffer.AsMemory(filled, buffer.Length - filled), cancellationToken).ConfigureAwait(false);
+                bool isFinalBlock = read == 0;
+                filled += read;
+
+                // Снимаем UTF-8 BOM (если встретился в самом начале потока).
+                // Если поток отдаёт по 1–2 байта, добираем минимум 3 байта до первого Utf8JsonReader.Read().
+                if (!checkedBom)
+                {
+                    if (filled < 3 && !isFinalBlock)
+                        continue;
+
+                    checkedBom = true;
+                    if (filled >= 3 && buffer[0] == 0xEF && buffer[1] == 0xBB && buffer[2] == 0xBF)
+                    {
+                        filled -= 3;
+                        if (filled > 0)
+                            Buffer.BlockCopy(buffer, 3, buffer, 0, filled);
+                    }
+                }
+
+                if (filled == 0 && isFinalBlock)
+                    return hasUp && hasDown ? (upVal, downVal) : null;
+
+                TotalsParseStep step;
+                int consumed;
+
+                try
+                {
+                    step = ParseTotalsChunk(
+                        buffer.AsSpan(0, filled),
+                        isFinalBlock,
+                        ref state,
+                        ref depth,
+                        ref rootStarted,
+                        ref expecting,
+                        ref hasUp,
+                        ref upVal,
+                        ref hasDown,
+                        ref downVal,
+                        out consumed);
+                }
+                catch (JsonException)
+                {
+                    return null;
+                }
+
+                if (step == TotalsParseStep.Invalid)
+                    return null;
+
+                if (step == TotalsParseStep.FoundBoth)
+                {
+                    // Дочитываем хвост ответа в пуловой буфер (без аллокаций), чтобы HTTP/1.1
+                    // keep-alive сокет вернулся в пул и не переоткрывался каждые 2 секунды.
+                    if (!isFinalBlock)
+                    {
+                        int drained = 0;
+                        while (drained < MaxDrainBytes)
+                        {
+                            int n = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken).ConfigureAwait(false);
+                            if (n == 0)
+                                break;
+                            drained += n;
+                        }
+                    }
+
+                    return (upVal, downVal);
+                }
+
+                if (step == TotalsParseStep.Done)
+                    return hasUp && hasDown ? (upVal, downVal) : null;
+
+                if (isFinalBlock)
+                    return hasUp && hasDown ? (upVal, downVal) : null;
+
+                if (consumed > 0)
+                {
+                    int leftover = filled - consumed;
+                    if (leftover > 0)
+                        Buffer.BlockCopy(buffer, consumed, buffer, 0, leftover);
+                    filled = leftover;
+                }
+                else if (filled == buffer.Length)
+                {
+                    // Один JSON-токен длиннее текущего буфера — расширяем буфер до лимита.
+                    if (buffer.Length >= MaxBufferSize)
+                        return null;
+
+                    int nextSize = Math.Min(buffer.Length * 2, MaxBufferSize);
+                    byte[] grown = ArrayPool<byte>.Shared.Rent(nextSize);
+                    Buffer.BlockCopy(buffer, 0, grown, 0, filled);
+                    ArrayPool<byte>.Shared.Return(buffer);
+                    buffer = grown;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private static TotalsParseStep ParseTotalsChunk(
+        ReadOnlySpan<byte> data,
+        bool isFinalBlock,
+        ref JsonReaderState state,
+        ref int depth,
+        ref bool rootStarted,
+        ref int expecting,
+        ref bool hasUp,
+        ref long upVal,
+        ref bool hasDown,
+        ref long downVal,
+        out int consumed)
+    {
+        var reader = new Utf8JsonReader(data, isFinalBlock, state);
+
+        while (reader.Read())
+        {
+            switch (reader.TokenType)
+            {
+                case JsonTokenType.StartObject:
+                    if (!rootStarted && depth == 0)
+                        rootStarted = true;
+                    depth++;
+                    expecting = 0;
+                    break;
+
+                case JsonTokenType.StartArray:
+                    if (!rootStarted && depth == 0)
+                    {
+                        consumed = (int)reader.BytesConsumed;
+                        state = reader.CurrentState;
+                        return TotalsParseStep.Invalid;
+                    }
+
+                    depth++;
+                    expecting = 0;
+                    break;
+
+                case JsonTokenType.EndObject:
+                case JsonTokenType.EndArray:
+                    depth--;
+                    expecting = 0;
+                    if (rootStarted && depth == 0)
+                    {
+                        consumed = (int)reader.BytesConsumed;
+                        state = reader.CurrentState;
+                        return TotalsParseStep.Done;
+                    }
+
+                    break;
+
+                case JsonTokenType.PropertyName:
+                    if (depth == 1)
+                    {
+                        if (reader.ValueTextEquals("uploadTotal"u8))
+                            expecting = 1;
+                        else if (reader.ValueTextEquals("downloadTotal"u8))
+                            expecting = 2;
+                        else
+                            expecting = 0;
+                    }
+                    else
+                    {
+                        expecting = 0;
+                    }
+
+                    break;
+
+                case JsonTokenType.Number:
+                    if (depth == 1 && expecting != 0)
+                    {
+                        if (expecting == 1 && reader.TryGetInt64(out long u))
+                        {
+                            upVal = u;
+                            hasUp = true;
+                        }
+                        else if (expecting == 2 && reader.TryGetInt64(out long d))
+                        {
+                            downVal = d;
+                            hasDown = true;
+                        }
+
+                        expecting = 0;
+
+                        if (hasUp && hasDown)
+                        {
+                            consumed = (int)reader.BytesConsumed;
+                            state = reader.CurrentState;
+                            return TotalsParseStep.FoundBoth;
+                        }
+                    }
+
+                    break;
+
+                default:
+                    if (depth == 1)
+                        expecting = 0;
+                    break;
+            }
+        }
+
+        consumed = (int)reader.BytesConsumed;
+        state = reader.CurrentState;
+        return TotalsParseStep.NeedMore;
     }
 
     /// <summary>Какой режим Clash стоит сейчас (<c>GET /configs</c>); <c>null</c> — движок не ответил.</summary>
