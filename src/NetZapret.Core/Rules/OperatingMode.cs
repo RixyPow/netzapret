@@ -126,7 +126,8 @@ public static class LocalNetworks
 
         if (address.AddressFamily == AddressFamily.InterNetworkV6)
         {
-            return address.IsIPv6LinkLocal
+            return address.Equals(IPAddress.IPv6Any)
+                || address.IsIPv6LinkLocal
                 || address.IsIPv6SiteLocal
                 || (len == 16 && (IsUniqueLocalV6(bytes) || IsHamachiV6(bytes)));
         }
@@ -136,6 +137,7 @@ public static class LocalNetworks
 
         return bytes[0] switch
         {
+            0 => true,                                      // 0.0.0.0/8 (unspecified / this-network)
             10 => true,                                     // 10.0.0.0/8
             25 or 26 => true,                               // Hamachi и Radmin VPN
             127 => true,                                    // 127.0.0.0/8
@@ -143,6 +145,7 @@ public static class LocalNetworks
             172 when bytes[1] >= 16 && bytes[1] <= 31 => true, // 172.16.0.0/12
             192 when bytes[1] == 168 => true,               // 192.168.0.0/16
             100 when bytes[1] >= 64 && bytes[1] <= 127 => true, // 100.64.0.0/10 CGNAT
+            >= 240 => true,                                 // 240.0.0.0/4 (Class E / 255.255.255.255)
             _ => false,
         };
     }

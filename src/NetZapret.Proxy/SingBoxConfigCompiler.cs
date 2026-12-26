@@ -840,12 +840,13 @@ public sealed class SingBoxConfigCompiler
         var route = BuildRoute(ruleSet, tags, options, poolsInUse);
         DeduplicateLargeDomainLists(dns, route);
 
+        var droppedTunRoutes = new List<string>();
         var root = new JsonObject
         {
             ["log"] = new JsonObject { ["level"] = options.LogLevel },
             ["certificate"] = Certificates(),
             ["dns"] = dns,
-            ["inbounds"] = BuildInbounds(options, CollectProxyAddresses(ruleSet)),
+            ["inbounds"] = BuildInbounds(options, CollectProxyAddresses(ruleSet), droppedTunRoutes),
             ["outbounds"] = BuildOutbounds(usable, tags, options, poolsInUse),
             ["route"] = route,
             ["experimental"] = new JsonObject
@@ -932,6 +933,7 @@ public sealed class SingBoxConfigCompiler
             ServerTags = tags,
             PreferredServerMissing = preferredMissing,
             MissingPoolPreferred = missingPools,
+            DroppedTunRoutes = droppedTunRoutes,
         };
     }
 
@@ -1324,9 +1326,19 @@ public sealed class SingBoxConfigCompiler
     /// маски, и с 12.10 (0.15.2) он шёл в конфиг как есть. Моя ошибка: проверял
     /// подсети, а не адрес. В <c>ip_cidr</c> правил — тем же видом, для единообразия.
     /// </remarks>
-    internal static string Prefix(string value)
+    public static string Prefix(string value)
     {
         var text = value.Trim();
+
+        // Канонизируем CIDR с обнулением хостовых битов (1.2.3.4/24 → 1.2.3.0/24)
+        // и разворачиванием IPv4-mapped IPv6 (отчёт NZ-3756A5, 26.12).
+        if (AddressInput.Normalize(text) is { } clean)
+        {
+            if (clean.Contains('/'))
+                return clean;
+
+            return clean + (clean.Contains(':') ? "/128" : "/32");
+        }
 
         if (text.Contains('/') || !IPAddress.TryParse(text, out var address))
             return text;
@@ -3116,10 +3128,13 @@ public sealed class SingBoxConfigCompiler
         }
     }
 
-    private static JsonArray BuildInbounds(SingBoxOptions options, IReadOnlyList<string> proxyAddresses)
+    private static JsonArray BuildInbounds(
+        SingBoxOptions options,
+        IReadOnlyList<string> proxyAddresses,
+        List<string> droppedTunRoutes)
     {
         var inbounds = options.UseTun
-            ? BuildTunInbound(options, proxyAddresses)
+            ? BuildTunInbound(options, proxyAddresses, droppedTunRoutes)
             : new JsonArray
             {
                 new JsonObject
@@ -3210,8 +3225,23 @@ public sealed class SingBoxConfigCompiler
         return new System.Net.IPAddress(address).ToString();
     }
 
-    private static JsonArray BuildTunInbound(SingBoxOptions options, IReadOnlyList<string> proxyAddresses)
+    private static JsonArray BuildTunInbound(
+        SingBoxOptions options,
+        IReadOnlyList<string> proxyAddresses,
+        List<string> droppedTunRoutes)
     {
+        var droppedSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void RecordDropped(string raw, string? reason)
+        {
+            if (reason is null)
+                return;
+
+            var entry = $"{raw.Trim()} ({reason})";
+            if (droppedSeen.Add(entry))
+                droppedTunRoutes.Add(entry);
+        }
+
         var tun = new JsonObject
         {
             ["type"] = "tun",
@@ -3281,14 +3311,24 @@ public sealed class SingBoxConfigCompiler
 
             // Одна сеть приходит и правилом, и секцией capture: список
             // Telegram через VPN стоит в обоих. Повтор движку не нужен.
+            // Дополнительно канонизируем хостовые биты и отсеиваем немаршрутизируемые
+            // в Windows CreateIpForwardEntry2 префиксы (отчёт NZ-3756A5, 26.12).
             var unique = new JsonArray();
-            foreach (var cidr in captured
-                .Where(c => !string.IsNullOrWhiteSpace(c))
-                .Select(Prefix)
-                .Where(c => c.Length > 0 && (options.Ipv6 || !IsV6(c)))
-                .Distinct(StringComparer.OrdinalIgnoreCase))
+            var routeSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var raw in captured)
             {
-                unique.Add(cidr);
+                if (string.IsNullOrWhiteSpace(raw))
+                    continue;
+
+                if (!TryNormalizeTunRoutePrefix(raw, options, forRouteAddress: true, out var cidr, out var reason))
+                {
+                    RecordDropped(raw, reason);
+                    continue;
+                }
+
+                if (routeSeen.Add(cidr))
+                    unique.Add(cidr);
             }
 
             tun["route_address"] = unique;
@@ -3311,13 +3351,21 @@ public sealed class SingBoxConfigCompiler
             // остаётся страховкой: правило mode: proxy или «Всё через VPN» иначе
             // могло бы зациклить внешний трафик транспортного мода в TUN.
             var excluded = new JsonArray();
-            foreach (var cidr in excludedAddresses
-                .Where(c => !string.IsNullOrWhiteSpace(c))
-                .Select(Prefix)
-                .Where(c => c.Length > 0 && (options.Ipv6 || !IsV6(c)))
-                .Distinct(StringComparer.OrdinalIgnoreCase))
+            var excludeSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var raw in excludedAddresses)
             {
-                excluded.Add(cidr);
+                if (string.IsNullOrWhiteSpace(raw))
+                    continue;
+
+                if (!TryNormalizeTunRoutePrefix(raw, options, forRouteAddress: false, out var cidr, out var reason))
+                {
+                    RecordDropped(raw, reason);
+                    continue;
+                }
+
+                if (excludeSeen.Add(cidr))
+                    excluded.Add(cidr);
             }
 
             if (excluded.Count > 0)
@@ -3333,39 +3381,222 @@ public sealed class SingBoxConfigCompiler
     /// </summary>
     private static bool IsV6(string cidr) => cidr.Contains(':');
 
-    private static bool TryNormalizeBypassIp(string? raw, out string normalized, out bool isLoopback)
+    /// <summary>
+    /// Канонизирует адрес или подсеть для <c>route_address</c> / <c>route_exclude_address</c> TUN:
+    /// обнуляет хостовые биты (<c>1.2.3.4/24</c> → <c>1.2.3.0/24</c>) и отсеивает немаршрутизируемые
+    /// в Windows <c>CreateIpForwardEntry2</c> префиксы (отчёт NZ-3756A5, 26.12).
+    /// </summary>
+    /// <remarks>
+    /// При пустом <c>route_exclude_address</c> модуль <c>sing-tun</c> передаёт префиксы из
+    /// <c>route_address</c> в Windows <c>CreateIpForwardEntry2</c> напрямую без <c>netipx.IPSetBuilder</c>:
+    /// ненулевые биты хоста или немаршрутизируемые диапазоны (<c>0.0.0.0/8</c>, <c>127.0.0.0/8</c>,
+    /// <c>224.0.0.0/4</c>, <c>240.0.0.0/4</c>, <c>::/N</c>, <c>::1/128</c>, <c>ff00::/8</c>,
+    /// <c>::ffff:0:0/96</c>, пересечение с собственной подсетью TUN) проходят <c>sing-box check</c>,
+    /// но валят запуск с <c>starting TUN interface: The parameter is incorrect.</c>
+    /// </remarks>
+    internal static bool TryNormalizeTunRoutePrefix(
+        string? raw,
+        SingBoxOptions options,
+        bool forRouteAddress,
+        out string normalized,
+        out string? rejectReason)
     {
         normalized = string.Empty;
-        isLoopback = false;
+        rejectReason = null;
 
         if (string.IsNullOrWhiteSpace(raw))
             return false;
 
         var trimmed = raw.Trim();
-        int slash = trimmed.IndexOf('/');
-
-        if (slash >= 0)
+        var clean = AddressInput.Normalize(trimmed);
+        if (clean is null)
         {
-            var hostPart = trimmed[..slash].Trim();
-            var prefixPart = trimmed[(slash + 1)..].Trim();
-
-            if (!IPAddress.TryParse(hostPart, out var ip) || !int.TryParse(prefixPart, out int prefix))
-                return false;
-
-            int maxPrefix = ip.AddressFamily == AddressFamily.InterNetworkV6 ? 128 : 32;
-            if (prefix < 0 || prefix > maxPrefix)
-                return false;
-
-            isLoopback = IPAddress.IsLoopback(ip);
-            normalized = $"{ip}/{prefix}";
-            return true;
+            rejectReason = "некорректный адрес/маска";
+            return false;
         }
 
-        if (!IPAddress.TryParse(trimmed, out var singleIp))
+        int slash = clean.IndexOf('/');
+        var hostPart = slash >= 0 ? clean[..slash] : clean;
+        if (!IPAddress.TryParse(hostPart, out var network))
+        {
+            rejectReason = "некорректный адрес";
+            return false;
+        }
+
+        bool isV6 = network.AddressFamily == AddressFamily.InterNetworkV6;
+        int prefixLength = slash >= 0
+            ? int.Parse(clean[(slash + 1)..], System.Globalization.CultureInfo.InvariantCulture)
+            : (isV6 ? 128 : 32);
+
+        // В IPv4-only TUN IPv6-префиксы пропускаются штатно — это не ошибка конфига.
+        if (isV6 && !options.Ipv6)
             return false;
 
-        isLoopback = IPAddress.IsLoopback(singleIp);
-        normalized = $"{singleIp}/{(singleIp.AddressFamily == AddressFamily.InterNetworkV6 ? 128 : 32)}";
+        Span<byte> bytes = stackalloc byte[16];
+        if (!network.TryWriteBytes(bytes, out int len))
+        {
+            rejectReason = "некорректный адрес";
+            return false;
+        }
+
+        var netBytes = bytes[..len];
+
+        if (!isV6)
+        {
+            if (len != 4)
+            {
+                rejectReason = "некорректный IPv4";
+                return false;
+            }
+
+            if (OverlapsPrefix(netBytes, prefixLength, [127, 0, 0, 0], 8))
+            {
+                rejectReason = "loopback 127.0.0.0/8";
+                return false;
+            }
+
+            if (forRouteAddress)
+            {
+                if (OverlapsPrefix(netBytes, prefixLength, [0, 0, 0, 0], 8))
+                {
+                    rejectReason = "сеть 0.0.0.0/8";
+                    return false;
+                }
+
+                if (OverlapsPrefix(netBytes, prefixLength, [224, 0, 0, 0], 3))
+                {
+                    rejectReason = "мультикаст/резерв 224.0.0.0/3";
+                    return false;
+                }
+
+                Span<byte> tunV4 = stackalloc byte[4];
+                if (TryParseMaskedPrefix(options.TunAddress, AddressFamily.InterNetwork, tunV4, out int tunV4Bits)
+                    && OverlapsPrefix(netBytes, prefixLength, tunV4, tunV4Bits))
+                {
+                    rejectReason = "пересекается с подсетью TUN";
+                    return false;
+                }
+            }
+        }
+        else
+        {
+            if (len != 16)
+            {
+                rejectReason = "некорректный IPv6";
+                return false;
+            }
+
+            ReadOnlySpan<byte> v6Loopback = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+            if (OverlapsPrefix(netBytes, prefixLength, v6Loopback, 128))
+            {
+                rejectReason = "loopback ::1";
+                return false;
+            }
+
+            if (forRouteAddress)
+            {
+                ReadOnlySpan<byte> v6Any = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+                if (OverlapsPrefix(netBytes, prefixLength, v6Any, 128))
+                {
+                    rejectReason = "сеть ::/N";
+                    return false;
+                }
+
+                ReadOnlySpan<byte> v6Multicast = [0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+                if (OverlapsPrefix(netBytes, prefixLength, v6Multicast, 8))
+                {
+                    rejectReason = "мультикаст ff00::/8";
+                    return false;
+                }
+
+                ReadOnlySpan<byte> v6Mapped = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0, 0, 0];
+                if (OverlapsPrefix(netBytes, prefixLength, v6Mapped, 96))
+                {
+                    rejectReason = "IPv4-mapped ::ffff:0:0/96";
+                    return false;
+                }
+
+                ReadOnlySpan<byte> v6WinSiteLocal = [0xFE, 0xC0, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0];
+                if (OverlapsPrefix(netBytes, prefixLength, v6WinSiteLocal, 64))
+                {
+                    rejectReason = "заглушка Windows fec0:0:0:ffff::/64";
+                    return false;
+                }
+
+                Span<byte> tunV6 = stackalloc byte[16];
+                if (TryParseMaskedPrefix(options.TunAddressV6, AddressFamily.InterNetworkV6, tunV6, out int tunV6Bits)
+                    && OverlapsPrefix(netBytes, prefixLength, tunV6, tunV6Bits))
+                {
+                    rejectReason = "пересекается с подсетью TUN";
+                    return false;
+                }
+            }
+        }
+
+        normalized = $"{network}/{prefixLength}";
+        return true;
+    }
+
+    private static bool TryParseMaskedPrefix(string? cidr, AddressFamily expectedFamily, Span<byte> dest, out int bits)
+    {
+        bits = 0;
+        var clean = AddressInput.Normalize(cidr);
+        if (clean is null)
+            return false;
+
+        int slash = clean.IndexOf('/');
+        var hostPart = slash >= 0 ? clean[..slash] : clean;
+        if (!IPAddress.TryParse(hostPart, out var ip) || ip.AddressFamily != expectedFamily)
+            return false;
+
+        int maxBits = expectedFamily == AddressFamily.InterNetworkV6 ? 128 : 32;
+        bits = slash >= 0
+            ? int.Parse(clean[(slash + 1)..], System.Globalization.CultureInfo.InvariantCulture)
+            : maxBits;
+
+        return ip.TryWriteBytes(dest, out int written) && written == dest.Length;
+    }
+
+    private static bool OverlapsPrefix(ReadOnlySpan<byte> a, int aBits, ReadOnlySpan<byte> b, int bBits)
+    {
+        int common = Math.Min(aBits, bBits);
+        int fullBytes = common / 8;
+
+        for (int i = 0; i < fullBytes; i++)
+        {
+            if (a[i] != b[i])
+                return false;
+        }
+
+        int rem = common % 8;
+        if (rem == 0)
+            return true;
+
+        byte mask = (byte)(0xFF << (8 - rem));
+        return (a[fullBytes] & mask) == (b[fullBytes] & mask);
+    }
+
+    private static bool TryNormalizeBypassIp(string? raw, out string normalized, out bool isLoopback)
+    {
+        normalized = string.Empty;
+        isLoopback = false;
+
+        var clean = AddressInput.Normalize(raw);
+        if (clean is null)
+            return false;
+
+        int slash = clean.IndexOf('/');
+        var hostPart = slash >= 0 ? clean[..slash] : clean;
+        if (!IPAddress.TryParse(hostPart, out var ip))
+            return false;
+
+        int maxPrefix = ip.AddressFamily == AddressFamily.InterNetworkV6 ? 128 : 32;
+        int prefix = slash >= 0
+            ? int.Parse(clean[(slash + 1)..], System.Globalization.CultureInfo.InvariantCulture)
+            : maxPrefix;
+
+        isLoopback = SystemResolvers.IsLoopbackAddress(ip);
+        normalized = $"{ip}/{prefix}";
         return true;
     }
 
@@ -5776,4 +6007,7 @@ public sealed record CompilationResult
 
     /// <summary>Активные пулы, чей закреплённый сервер пропал из подписки.</summary>
     public IReadOnlyList<MissingPoolPreferred> MissingPoolPreferred { get; init; } = [];
+
+    /// <summary>Непригодные для маршрутов TUN адреса и подсети, отброшенные при сборке конфига.</summary>
+    public IReadOnlyList<string> DroppedTunRoutes { get; init; } = [];
 }

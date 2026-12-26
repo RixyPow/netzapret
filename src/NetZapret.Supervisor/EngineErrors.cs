@@ -259,6 +259,21 @@ public static class EngineErrors
                     Permanent: false);
             }
 
+            // Windows (CreateIpForwardEntry2 / Wintun) отвергла параметры маршрутов TUN (ERROR_INVALID_PARAMETER, 87;
+            // отчёт NZ-3756A5, 26.12: неканонический или немаршрутизируемый CIDR в route_address либо сбой стека TUN).
+            // Повторные 5 запусков с тем же конфигом ничего не изменят — Permanent: true.
+            if (ContainsAny(fatal, "starting TUN interface", "addRouteList", "CreateIpForwardEntry2")
+                && ContainsAny(fatal, "The parameter is incorrect", "Параметр задан неверно"))
+            {
+                return new EngineErrorMatch(
+                    "NZ-SB-TUN-PARAM",
+                    "sing-box: Windows отклонила параметры маршрутов TUN (ERROR_INVALID_PARAMETER)",
+                    "Windows отвергла один из маршрутов адаптера TUN (часто из-за некорректной подсети в своих списках "
+                        + "адресов или списках программ в «Гибриде») — проверьте свои списки адресов и маршруты программ "
+                        + "на вкладке «Маршруты» либо временно переключитесь на режим «Туннель»",
+                    Permanent: true);
+            }
+
             if (ContainsAny(fatal, "Access is denied", "blocked from loading", "digital signature",
                 "cannot find the file", "Failed to setup adapter", "The system cannot find"))
             {
@@ -455,6 +470,11 @@ public static class EngineErrors
             "sing-box: адрес адаптера TUN (172.19.0.1/30) уже занят другим VPN-клиентом",
             "адрес адаптера TUN уже занят другим VPN (например, Happ, v2rayN или Hiddify) — "
                 + "отключите другой VPN-клиент и запустите движки снова"),
+        "NZ-SB-TUN-PARAM" => (
+            "sing-box: Windows отклонила параметры маршрутов TUN (ERROR_INVALID_PARAMETER)",
+            "Windows отвергла один из маршрутов адаптера TUN (часто из-за некорректной подсети в своих списках "
+                + "адресов или списках программ в «Гибриде») — проверьте свои списки адресов и маршруты программ "
+                + "на вкладке «Маршруты» либо временно переключитесь на режим «Туннель»"),
         "NZ-SB-IPV4-FWD" => (
             "sing-box: на сетевом адаптере включена пересылка IPv4 (IPv4 forwarding)",
             "на основном сетевом адаптере Windows включена пересылка IPv4 (обычно из-за «Мобильного хотспота» или "

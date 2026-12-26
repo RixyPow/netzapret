@@ -163,6 +163,14 @@ public sealed class ProgramRouteLearner
 
             var network = Network(remote);
 
+            // Не записываем немаршрутизируемые сети вроде 0.0.0.0/24 или ::/64 (например от
+            // ::2 с нулевыми старшими 64 битами): в route_address TUN они ломают CreateIpForwardEntry2 (NZ-3756A5).
+            if (network.StartsWith("0.", StringComparison.Ordinal)
+                || network.StartsWith("::/", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
             // Не добавляем /24 (или /64), накрывающую известный или настроенный DNS-резолвер:
             // иначе эта подсеть попадёт в tun-in.route_address и route.rules → proxy, перехватив прямой DNS.
             if (_dnsNetworks.Contains(network))

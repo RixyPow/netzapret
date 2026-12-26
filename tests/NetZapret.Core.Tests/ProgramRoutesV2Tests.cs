@@ -710,4 +710,49 @@ public sealed class ProgramRoutesV2Tests : IDisposable
         // GameGF.exe с game-filter сам расширяет порты — ложной жалобы про «Только сайты» быть не должно.
         Assert.DoesNotContain(checks, c => c.Text.Contains("Только сайты", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void ProgramRouteLearner_ignores_unspecified_reserved_and_zero_v6_prefix()
+    {
+        var settingsPath = FileIn("netzapret.json");
+        var rulesPath = FileIn("rules.user.yaml");
+        new AppSettings
+        {
+            Mode = OperatingMode.Selective,
+            DesyncEnabled = true,
+            TunnelEnabled = true,
+            WarpEnabled = true,
+            ProgramRoutes = [new ProgramRoute("Game.exe", AutoFill: true)],
+        }.Save(settingsPath);
+
+        var rules = UserRulesFile.Load(rulesPath);
+        rules.Set(MatchKind.Process, "Game.exe", RoutingMode.Proxy);
+        rules.Save();
+
+        var learner = new ProgramRouteLearner(settingsPath, root: _dir, rulesPath: rulesPath);
+
+        foreach (var badIp in new[] { "0.0.0.0", "0.10.20.30", "240.0.0.5", "255.255.255.254", "::", "::2" })
+        {
+            var learned = learner.Observe(new ConnectionEvent
+            {
+                Timestamp = DateTimeOffset.UtcNow,
+                Protocol = ProtocolKind.Udp,
+                ExecutablePath = @"C:\Games\Game.exe",
+                RemoteAddress = System.Net.IPAddress.Parse(badIp),
+                RemotePort = 40000,
+            });
+            Assert.Null(learned);
+        }
+
+        var good = learner.Observe(new ConnectionEvent
+        {
+            Timestamp = DateTimeOffset.UtcNow,
+            Protocol = ProtocolKind.Udp,
+            ExecutablePath = @"C:\Games\Game.exe",
+            RemoteAddress = System.Net.IPAddress.Parse("203.0.113.42"),
+            RemotePort = 40000,
+        });
+        Assert.NotNull(good);
+        Assert.Equal("203.0.113.0/24", good.Value);
+    }
 }

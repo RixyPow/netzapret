@@ -115,6 +115,13 @@ public sealed class OptimizationFixesTests
     [InlineData("::ffff:10.0.0.5", true)]
     [InlineData("::ffff:26.10.20.30", true)]
     [InlineData("::ffff:1.1.1.1", false)]
+    [InlineData("0.0.0.0", true)]
+    [InlineData("0.1.2.3", true)]
+    [InlineData("240.0.0.1", true)]
+    [InlineData("255.255.255.254", true)]
+    [InlineData("::", true)]
+    [InlineData("::ffff:0.0.0.0", true)]
+    [InlineData("::ffff:240.0.0.1", true)]
     public void LocalNetworks_unwraps_ipv4_mapped_ipv6(string address, bool expectedLocal)
     {
         Assert.Equal(expectedLocal, LocalNetworks.IsLocal(IPAddress.Parse(address)));

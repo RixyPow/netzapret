@@ -1784,9 +1784,9 @@ public static class SupportReport
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
         RegexTimeout);
 
-    /// <summary>Прочие ссылки (в том числе с JSON-экранированными слэшами <c>\/</c>): имя узла оставляем, путь и запрос нет.</summary>
+    /// <summary>Прочие ссылки (в том числе с JSON-экранированными слэшами <c>\/</c>): имя узла оставляем, путь и запрос нет (закрывающие скобки вокруг ссылки не съедаются).</summary>
     private static readonly Regex WebLink = new(
-        @"\b(https?(?::\/\/|:\\/\\/)[^/\\\s""'<>]+)(?:\\\/|[/?])[^\s""'<>]*",
+        @"\b(https?(?::\/\/|:\\/\\/)[^/\\\s)\]""'<>]+)(?:\\\/|[/?])[^\s)\]""'<>]*",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         RegexTimeout);
 

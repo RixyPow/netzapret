@@ -185,7 +185,106 @@ public sealed class SubnetRoutesTests : IDisposable
     [InlineData("35.190.80.1", "35.190.80.1/32")]
     [InlineData("2001:db8::7", "2001:db8::7/128")]
     [InlineData("45.82.160.0/24", "45.82.160.0/24")]
+    [InlineData("45.82.160.17/24", "45.82.160.0/24")]
+    [InlineData("::ffff:8.8.8.8/128", "8.8.8.8/32")]
     [InlineData(" 8.8.8.8 ", "8.8.8.8/32")]
     public void AnAddressBecomesANetwork(string value, string expected) =>
         Assert.Equal(expected, SingBoxConfigCompiler.Prefix(value));
+
+    /// <summary>
+    /// Отчёт NZ-3756A5 (26.12): неканонические CIDR с ненулевыми хостовыми битами и
+    /// немаршрутизируемые Windows-префиксы в <c>route_address</c> проходят <c>sing-box check</c>,
+    /// но валят запуск TUN с <c>starting TUN interface: The parameter is incorrect.</c>
+    /// </summary>
+    [Fact]
+    public void TunRouteAddressCanonicalizesHostBitsAndDropsNonRoutablePrefixes()
+    {
+        var ruleSet = RuleSetLoader.Load("""
+            mode: selective
+            rules:
+              - match: domain
+                value: "example.com"
+                mode: proxy
+            """).RuleSet;
+
+        var server = new ProxyServer
+        {
+            Tag = "nl",
+            Protocol = ProxyProtocol.Vless,
+            Host = "198.51.100.10",
+            Port = 443,
+            Credential = "PLACEHOLDER",
+            Transport = "tcp",
+            Security = "tls",
+            Sni = "nl.example.com",
+        };
+
+        var compiled = new SingBoxConfigCompiler().Compile(ruleSet, [server], new SingBoxOptions
+        {
+            Scope = TunnelScope.ProxyOnly,
+            Ipv6 = true,
+            DnsServerAddresses = ["8.8.8.8/32", "192.168.1.1/32", "fe80::1/128"],
+            HybridProcessCaptureAddresses =
+            [
+                "198.51.100.77/24",        // ненулевые биты хоста → 198.51.100.0/24
+                "2001:db8::abcd/64",       // ненулевые биты хоста IPv6 → 2001:db8::/64
+                "::ffff:203.0.113.5/128",  // IPv4-mapped → 203.0.113.5/32
+                "0.0.0.0/24",
+                "0.0.0.0/0",
+                "127.0.2.2/32",
+                "::ffff:127.0.2.2/128",
+                "224.0.0.251/32",
+                "240.0.0.0/24",
+                "255.255.255.255/32",
+                "172.19.0.0/24",
+                "172.19.0.1/32",
+                "::/64",
+                "::1/128",
+                "ff02::/16",
+                "::ffff:0:0/80",
+                "fec0:0:0:ffff::1/128",
+                "fdfe:dcba:9876::/64",
+                "bad/cidr",
+            ],
+        });
+
+        var root = JsonNode.Parse(compiled.Json)!;
+        var routed = root["inbounds"]!.AsArray().OfType<JsonObject>()
+            .SelectMany(i => i["route_address"]?.AsArray() ?? [])
+            .Select(a => a!.GetValue<string>())
+            .ToList();
+
+        Assert.Contains("198.18.0.0/15", routed);
+        Assert.Contains("fc00::/18", routed);
+        Assert.Contains("8.8.8.8/32", routed);
+        Assert.Contains("192.168.1.1/32", routed);
+        Assert.Contains("fe80::1/128", routed);
+        Assert.Contains("198.51.100.0/24", routed);
+        Assert.Contains("2001:db8::/64", routed);
+        Assert.Contains("203.0.113.5/32", routed);
+
+        Assert.DoesNotContain("198.51.100.77/24", routed);
+        Assert.DoesNotContain("2001:db8::abcd/64", routed);
+        Assert.DoesNotContain(routed, r => r.StartsWith("0.", StringComparison.Ordinal));
+        Assert.DoesNotContain(routed, r => r.StartsWith("127.", StringComparison.Ordinal));
+        Assert.DoesNotContain(routed, r => r.StartsWith("224.", StringComparison.Ordinal));
+        Assert.DoesNotContain(routed, r => r.StartsWith("240.", StringComparison.Ordinal));
+        Assert.DoesNotContain(routed, r => r.StartsWith("255.", StringComparison.Ordinal));
+        Assert.DoesNotContain(routed, r => r.StartsWith("172.19.", StringComparison.Ordinal));
+        Assert.DoesNotContain(routed, r => r.StartsWith("::/", StringComparison.Ordinal));
+        Assert.DoesNotContain(routed, r => r.StartsWith("::1/", StringComparison.Ordinal));
+        Assert.DoesNotContain(routed, r => r.StartsWith("ff02:", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(routed, r => r.StartsWith("::ffff:", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(routed, r => r.StartsWith("fec0:", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(routed, r => r.StartsWith("fdfe:dcba:9876:", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain("bad/cidr", routed);
+
+        Assert.NotEmpty(compiled.DroppedTunRoutes);
+        Assert.Contains(compiled.DroppedTunRoutes, d => d.Contains("0.0.0.0/24", StringComparison.Ordinal));
+        Assert.Contains(compiled.DroppedTunRoutes, d => d.Contains("172.19.0.0/24", StringComparison.Ordinal));
+        Assert.Contains(compiled.DroppedTunRoutes, d => d.Contains("::/64", StringComparison.Ordinal));
+
+        var check = SingBoxCheck.Run(compiled.Json);
+        Assert.True(check.Ok, check.Said);
+    }
 }

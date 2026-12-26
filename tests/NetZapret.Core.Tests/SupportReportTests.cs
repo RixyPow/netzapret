@@ -906,6 +906,21 @@ public sealed class SupportReportTests : IDisposable
         Assert.DoesNotContain('\uFFFD', extracted);
     }
 
+    /// <summary>
+    /// Отчёт NZ-3756A5 (26.12): <c>WebLink</c> в <see cref="SupportReport.Redact"/> не должен
+    /// съедать закрывающую скобку и точку вокруг ссылки DoH браузера в <c>doctor.txt</c>.
+    /// </summary>
+    [Fact]
+    public void RedactWebLinkPreservesClosingParenthesisAroundUrl()
+    {
+        const string line = "Chrome резолвит имена сам, через свой DNS (https://chrome.cloudflare-dns.com/dns-query). "
+            + "Такой браузер обходит и файл hosts, и туннель.";
+
+        var redacted = SupportReport.Redact(line, []);
+
+        Assert.Contains("(https://chrome.cloudflare-dns.com/…). Такой браузер", redacted);
+    }
+
     private static string ReadAll(string zip)
     {
         using var archive = ZipFile.OpenRead(zip);

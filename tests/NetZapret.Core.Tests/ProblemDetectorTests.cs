@@ -800,6 +800,44 @@ public sealed class ProblemDetectorTests
         Assert.Contains("локальный DNS-прокси", causeLocal);
     }
 
+    /// <summary>
+    /// Отчёт NZ-3756A5 (26.12): отказ <c>starting TUN interface: The parameter is incorrect.</c>
+    /// классифицируется как постоянный код <c>NZ-SB-TUN-PARAM</c>, чтобы супервизор не крутил
+    /// пять пустых перезапусков по 62 с.
+    /// </summary>
+    [Fact]
+    public void TunInvalidParameterIsDiagnosedAsPermanentCode()
+    {
+        const string fatal = "FATAL[0000] start service: post-start inbound: post-start inbound/tun[tun-in]: "
+            + "starting TUN interface: The parameter is incorrect.";
+
+        var match = EngineErrors.DiagnoseSingBox(1, fatal);
+        Assert.NotNull(match);
+        Assert.Equal("NZ-SB-TUN-PARAM", match.Code);
+        Assert.True(match.Permanent);
+        Assert.Contains("маршрутов TUN", match.Title);
+
+        var (knownTitle, knownAdvice) = EngineErrors.DescribeKnownCode("NZ-SB-TUN-PARAM");
+        Assert.Contains("ERROR_INVALID_PARAMETER", knownTitle);
+        Assert.Contains("списки адресов", knownAdvice);
+
+        var findings = EngineErrors.ScanReport(null, null, [("sing-box.log", fatal)]);
+        var finding = Assert.Single(findings, f => f.Code == "NZ-SB-TUN-PARAM");
+        Assert.Equal(1, finding.Count);
+
+        var state = State(new ServiceState
+        {
+            Name = "sing-box",
+            Health = ServiceHealth.Faulted,
+            LastExitCode = 1,
+            LastErrorCode = "NZ-SB-TUN-PARAM",
+            LastError = fatal,
+        });
+        var notice = ProblemDetector.DetectFromState(state, supervisorAlive: true);
+        Assert.NotNull(notice);
+        Assert.Equal("service:sing-box:NZ-SB-TUN-PARAM", notice.Key);
+    }
+
     private static SupervisorState State(params ServiceState[] services) => new()
     {
         SupervisorProcessId = Environment.ProcessId,

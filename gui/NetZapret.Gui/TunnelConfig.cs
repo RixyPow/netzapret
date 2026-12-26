@@ -342,14 +342,11 @@ internal static class TunnelConfig
 
                     foreach (var address in ProgramRoutes.Entries(ProgramRoutes.AddressesPath(program)))
                     {
-                        var normalized = address.Contains('/')
-                            ? address
-                            : IPAddress.TryParse(address, out var parsedIp)
-                                ? parsedIp.AddressFamily == AddressFamily.InterNetworkV6 ? address + "/128" : address + "/32"
-                                : null;
+                        // Канонизируем хостовые биты и отбрасываем некорректные строки до сборки route_address (NZ-3756A5).
+                        if (AddressInput.Normalize(address) is not { } clean)
+                            continue;
 
-                        if (normalized is not null)
-                            hybridProcessAddresses.Add(normalized);
+                        hybridProcessAddresses.Add(SingBoxConfigCompiler.Prefix(clean));
                     }
                 }
             }
@@ -591,6 +588,7 @@ internal static class TunnelConfig
             }
 
             LogDnsCompileSummary(settings, ruleSet, json, compileSw.ElapsedMilliseconds, localRouter?.Address, dnsOnly: false);
+            LogDroppedTunRoutes(result.DroppedTunRoutes);
             if (hybridProcessDomains.Count > 0 || hybridProcessAddresses.Count > 0)
             {
                 Journal.Write("маршруты",
@@ -713,6 +711,7 @@ internal static class TunnelConfig
             RouterDnsBuildState.Save(settings.ProxyConfigPath, requestedDns, routerDns.Warning);
 
             LogDnsCompileSummary(settings, ruleSet: null, json, compileSw.ElapsedMilliseconds, localRouterAddress: null, dnsOnly: true, resolversCount: resolvers.Count);
+            LogDroppedTunRoutes(result.DroppedTunRoutes);
 
             return new BuildOutcome(true, settings.UseRouterDns
                 ? $"DNS через движок: UDP/53 к роутеру {settings.RouterDnsAddress} через LAN."
@@ -726,6 +725,17 @@ internal static class TunnelConfig
         {
             return new BuildOutcome(false, "DNS через движок не поднят: " + LogSecrets.Scrub(ex.GetBaseException().Message));
         }
+    }
+
+    private static void LogDroppedTunRoutes(IReadOnlyList<string> dropped)
+    {
+        if (dropped.Count == 0)
+            return;
+
+        var sample = string.Join(", ", dropped.Take(6));
+        var more = dropped.Count > 6 ? $" и ещё {dropped.Count - 6}" : string.Empty;
+        Journal.Write("Туннель",
+            $"пропущены непригодные для маршрутов TUN адреса ({dropped.Count}): {sample}{more}");
     }
 
     /// <summary>Жив ли сейчас наш процесс sing-box (туннель или движок только ради DNS).</summary>
