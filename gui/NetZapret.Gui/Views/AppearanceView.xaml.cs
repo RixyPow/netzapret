@@ -168,6 +168,7 @@ public partial class AppearanceView : UserControl
         AnimationsSwitch.IsChecked = settings.Animations;
         AnimationsWord.Text = settings.Animations ? "вкл." : "выкл.";
 
+        bool systemAnimations = Motion.OverrideForTests ?? SystemParameters.ClientAreaAnimation;
         double speed = AppSettings.ClampAnimationSpeed(settings.AnimationSpeed);
         bool prevShowing = _showingLook;
         _showingLook = true;
@@ -176,7 +177,7 @@ public partial class AppearanceView : UserControl
             AnimationSpeedSlider.Value = speed;
             AnimationSpeedText.Text = FormatAnimationSpeed(speed);
             AnimationSpeedReset.IsEnabled = Math.Abs(speed - AppSettings.DefaultAnimationSpeed) > 0.005;
-            AnimationSpeedRow.IsEnabled = settings.Animations && SystemParameters.ClientAreaAnimation;
+            AnimationSpeedRow.IsEnabled = settings.Animations && systemAnimations;
         }
         finally
         {
@@ -185,7 +186,7 @@ public partial class AppearanceView : UserControl
 
         // Выключены в Windows — наш выключатель ничего не решает, и сказать
         // это надо здесь же, а не оставлять человека щёлкать без толку.
-        if (!SystemParameters.ClientAreaAnimation)
+        if (!systemAnimations)
         {
             AnimationsNote.Text = "Выключены в Windows: Параметры → Специальные возможности → Визуальные эффекты.";
             AnimationsNote.Visibility = Visibility.Visible;

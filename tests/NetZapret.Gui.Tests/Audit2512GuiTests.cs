@@ -754,13 +754,21 @@ public sealed class Audit2512GuiTests
             var text = (TextBlock)view.FindName("AnimationSpeedText");
             var reset = (Button)view.FindName("AnimationSpeedReset");
             var row = (Grid)view.FindName("AnimationSpeedRow");
+            var note = (TextBlock)view.FindName("AnimationsNote");
 
             try
             {
+                // На Windows Server (GitHub Actions CI) SystemParameters.ClientAreaAnimation == false,
+                // из-за чего AnimationSpeedRow.IsEnabled становится false и наследуется в кнопку сброса.
+                // Переопределяем системный флаг через AsyncLocal Motion.OverrideForTests и проверяем оба состояния.
+                Motion.OverrideForTests = true;
+
                 showAnimations.Invoke(view, [new AppSettings { Animations = true, AnimationSpeed = 1.5 }]);
                 Assert.Equal(1.5, slider.Value, precision: 2);
                 Assert.Equal("1,50×", text.Text);
+                Assert.True(row.IsEnabled);
                 Assert.True(reset.IsEnabled);
+                Assert.Equal(Visibility.Collapsed, note.Visibility);
 
                 slider.Value = 0.5;
                 Assert.Equal("0,50×", text.Text);
@@ -771,12 +779,19 @@ public sealed class Audit2512GuiTests
                 Assert.Equal("0,40×", text.Text);
                 Assert.False(reset.IsEnabled);
                 Assert.False(row.IsEnabled);
+
+                Motion.OverrideForTests = false;
+                showAnimations.Invoke(view, [new AppSettings { Animations = true, AnimationSpeed = 1.5 }]);
+                Assert.False(row.IsEnabled);
+                Assert.False(reset.IsEnabled);
+                Assert.Equal(Visibility.Visible, note.Visibility);
             }
             finally
             {
                 // Не записываем тестовое значение в рабочий config\netzapret.json.
                 ((DispatcherTimer)timerField.GetValue(view)!).Stop();
                 pendingField.SetValue(view, null);
+                Motion.OverrideForTests = null;
                 Motion.SetLiveSpeed(prevSpeed);
             }
         });
