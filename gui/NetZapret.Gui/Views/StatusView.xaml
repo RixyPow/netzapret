@@ -107,61 +107,6 @@
         </Style>
 
         <!--
-            Половинки одной плашки «Остановить ▾» (владелец 19.10: «склей две
-            кнопки»). Подложка у плашки, у половинок — только подсветка при
-            наведении и нажатии, со своим скруглением с внешней стороны:
-            Border детей не обрезает, и квадратная подсветка вылезла бы за угол.
-        -->
-        <Style x:Key="SplitPart" TargetType="Button">
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Foreground" Value="{DynamicResource OnAccent}" />
-            <Setter Property="FontFamily" Value="{DynamicResource UiFont}" />
-            <Setter Property="Background" Value="Transparent" />
-        </Style>
-
-        <ControlTemplate x:Key="SplitShape" TargetType="Button">
-            <Border x:Name="Shape" Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding Tag}">
-                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-            </Border>
-            <ControlTemplate.Triggers>
-                <Trigger Property="IsMouseOver" Value="True">
-                    <Setter TargetName="Shape" Property="Background" Value="#24808080" />
-                </Trigger>
-                <Trigger Property="IsPressed" Value="True">
-                    <Setter TargetName="Shape" Property="Background" Value="#36808080" />
-                </Trigger>
-                <Trigger Property="IsEnabled" Value="False">
-                    <Setter Property="Opacity" Value="0.45" />
-                    <Setter Property="Cursor" Value="Arrow" />
-                </Trigger>
-            </ControlTemplate.Triggers>
-        </ControlTemplate>
-
-        <!--
-            Скругление подсветки — внутренний край плашки: её 12 минус рамка 1,5
-            (с 08.11 плашка 50 в высоту и скругление 12; до того 10 и 8,5).
-            С 05.11 до правки стояло 12 от прежней плашки в 50 точек без рамки,
-            и подсветка при наведении выходила круглее самой кнопки.
-        -->
-        <Style x:Key="SplitLeft" TargetType="Button" BasedOn="{StaticResource SplitPart}">
-            <Setter Property="Tag">
-                <Setter.Value>
-                    <CornerRadius>10.5,0,0,10.5</CornerRadius>
-                </Setter.Value>
-            </Setter>
-            <Setter Property="Template" Value="{StaticResource SplitShape}" />
-        </Style>
-
-        <Style x:Key="SplitRight" TargetType="Button" BasedOn="{StaticResource SplitPart}">
-            <Setter Property="Tag">
-                <Setter.Value>
-                    <CornerRadius>0,10.5,10.5,0</CornerRadius>
-                </Setter.Value>
-            </Setter>
-            <Setter Property="Template" Value="{StaticResource SplitShape}" />
-        </Style>
-
-        <!--
             Карточки рядов «Главной» — с полями 13 по вертикали, а не 16, как
             у Card. Владелец 20.10, снимок не развёрнутого окна (1067×712):
             «Главную опять надо мотать». С Manrope строки выше, чем у прежнего
@@ -445,59 +390,43 @@
                             к «1.2 ГБ». С 05.11 — узкая: место отдано волне.
                         -->
                         <Border Grid.Column="1" Margin="0,16" BorderThickness="1.5,0,0,0" BorderBrush="{DynamicResource Border}">
-                            <StackPanel x:Name="ActionColumn" Width="232" Margin="16,0,16,0" VerticalAlignment="Center">
+                            <StackPanel x:Name="ActionColumn" MinWidth="264" Margin="14,0,14,0" VerticalAlignment="Center">
                                 <!--
-                                    Одна плашка с чертой (владелец 19.10: «склей две кнопки»):
-                                    слева «Запустить» или «Остановить», справа ▾ — перезапуск
-                                    и оба выхода, как в трее. «Запустить» залита цветом кнопки —
-                                    это главное действие остановленного обхода; «Остановить»
-                                    с 05.11 — рамкой (ShowEngineButtons): у работающего
-                                    главное — волна, а не кнопка, которую жмут редко.
+                                    Три раздельные кнопки: основное действие («Запустить» залита,
+                                    «Остановить» рамкой), квадратный перезапуск и сервисное меню.
+                                    Разнесены с 27.12, чтобы исключить случайный промах по «Остановить»
+                                    рядом со стрелкой меню и убрать дубли пунктов в подробном виде.
+                                    Ширина задаётся кнопками (неактивная Hidden, а не Collapsed),
+                                    чтобы широкие шрифты вроде Comfortaa не упирались в рамку, а
+                                    счётчики ниже привязаны к ширине кнопок и не заставляют блок «дышать».
                                 -->
-                                <!--
-                                    С 08.11 — 50 в высоту и шрифт 16 (владелец: главную кнопку
-                                    крупнее); ЦП и память ушли в нижнюю строку «Главной».
-                                -->
-                                <Border x:Name="EngineButtons" Height="50" CornerRadius="12" BorderThickness="1.5"
-                                        Background="{DynamicResource AccentFill}" BorderBrush="Transparent">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="44" />
-                                        </Grid.ColumnDefinitions>
+                                <Grid x:Name="EngineButtons" Height="46">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" MinWidth="160" />
+                                        <ColumnDefinition Width="6" />
+                                        <ColumnDefinition Width="46" />
+                                        <ColumnDefinition Width="6" />
+                                        <ColumnDefinition Width="46" />
+                                    </Grid.ColumnDefinitions>
 
-                                        <Button x:Name="StartButton" Style="{StaticResource SplitLeft}" Click="OnStart" Visibility="Collapsed">
-                                            <StackPanel Orientation="Horizontal">
-                                                <TextBlock Style="{StaticResource LineGlyph}" Text="&#xE768;" Margin="0,0,11,0" FontSize="17"
-                                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                                <TextBlock Text="Запустить" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"
-                                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                            </StackPanel>
-                                        </Button>
-                                        <Button x:Name="StopButton" Style="{StaticResource SplitLeft}" Click="OnStop" Visibility="Collapsed">
-                                            <StackPanel Orientation="Horizontal">
-                                                <TextBlock Style="{StaticResource LineGlyph}" Text="&#xE71A;" Margin="0,0,11,0" FontSize="17"
-                                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                                <TextBlock Text="Остановить" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"
-                                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                            </StackPanel>
-                                        </Button>
+                                    <Button Grid.Column="0" x:Name="StartButton" Style="{StaticResource Primary}"
+                                            Content="Запустить" local:ButtonGlyph.Lead="&#xE768;"
+                                            FontSize="15" Padding="14,0" Height="46"
+                                            Click="OnStart" Visibility="Hidden" />
 
-                                        <Rectangle x:Name="EngineButtonsSeam" Grid.Column="1" Width="1" Margin="0,13"
-                                                   Fill="{DynamicResource OnAccent}" Opacity="0.35" />
+                                    <Button Grid.Column="0" x:Name="StopButton" Style="{StaticResource Ghost}"
+                                            Content="Остановить" local:ButtonGlyph.Lead="&#xE71A;"
+                                            FontSize="15" FontWeight="SemiBold" Padding="14,0" Height="46"
+                                            Click="OnStop" Visibility="Hidden" />
 
-                                        <Button Grid.Column="2" x:Name="EngineMenuButton" Style="{StaticResource SplitRight}"
-                                                Click="OnEngineMenu" ToolTip="Перезапуск и выход">
-                                            <Path Style="{StaticResource Chevron}" Margin="0,1,0,0"
-                                                  Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}">
-                                                <Path.RenderTransform>
-                                                    <RotateTransform Angle="90" />
-                                                </Path.RenderTransform>
-                                            </Path>
-                                        </Button>
-                                    </Grid>
-                                </Border>
+                                    <Button Grid.Column="2" x:Name="RestartButton" Style="{StaticResource IconGhost}"
+                                            Content="&#xE72C;" FontSize="16" Padding="0" Width="46" Height="46"
+                                            IsEnabled="False" Click="OnRestart" ToolTip="Перезапустить движки" />
+
+                                    <Button Grid.Column="4" x:Name="EngineMenuButton" Style="{StaticResource IconGhost}"
+                                            Content="&#xE712;" FontSize="16" Padding="0" Width="46" Height="46"
+                                            Click="OnEngineMenu" ToolTip="Действия и выход" />
+                                </Grid>
 
                                 <!--
                                     Счётчики — всегда, а не только при работе (владелец 19.10):
@@ -513,7 +442,8 @@
                                     100 % строки прочих карточек округляются вверх, и страница
                                     660 при видимых 652 — так падала сборка на GitHub.
                                 -->
-                                <Grid x:Name="Meters" Margin="4,12,4,0">
+                                <Grid x:Name="Meters" Margin="4,12,4,0"
+                                      MaxWidth="{Binding ActualWidth, ElementName=EngineButtons}">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="*" />
@@ -1063,7 +993,7 @@
                     в разделы разбора и папка настроек. По той же сетке, что ряды
                     выше: две половины с зазором 14, каждая — пополам. В простом
                     их нет: переходы повторяли меню слева, журнал и папка настроек
-                    есть в меню «Остановить ▾».
+                    есть в сервисном меню «…».
                 -->
                 <Grid Grid.Row="15" x:Name="Actions" Margin="0,8,0,0" SizeChanged="OnActionsSize" Visibility="Collapsed">
                     <Grid.ColumnDefinitions>

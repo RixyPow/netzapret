@@ -48,6 +48,9 @@ internal static class EngineControl
     /// <summary>Жив ли супервизор — в том числе поднимающийся, ещё без файла состояния.</summary>
     public static bool IsRunning => SupervisorHost.IsRunning(Spawned);
 
+    /// <summary>Идёт ли сейчас запуск, остановка или перезапуск движков (из любого места окна).</summary>
+    public static bool IsBusy => Volatile.Read(ref _starting) > 0 || Volatile.Read(ref _stopping) > 0;
+
     private static int _starting;
     private static int _stopping;
     private static long _manualGeneration;

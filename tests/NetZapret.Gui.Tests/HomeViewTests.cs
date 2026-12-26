@@ -84,4 +84,51 @@ public sealed class HomeViewTests
 
         Assert.Equal(advanced, ((System.Windows.Controls.RadioButton)view.FindName("ViewAdvanced")).IsChecked);
     }
+
+    [Fact]
+    public void Hero_controls_have_three_buttons_and_mode_aware_service_menu()
+    {
+        Sta.Run(() =>
+        {
+            var view = new StatusView(advanced: false) { Width = 1000, Height = 700 };
+
+            var restart = (System.Windows.Controls.Button)view.FindName("RestartButton");
+            var menuBtn = (System.Windows.Controls.Button)view.FindName("EngineMenuButton");
+
+            Assert.Equal(46, restart.Width);
+            Assert.Equal(46, restart.Height);
+            Assert.Equal(46, menuBtn.Width);
+            Assert.Equal(46, menuBtn.Height);
+            Assert.Equal("Перезапустить движки", restart.ToolTip);
+
+            // Кнопка перезапуска доступна только при работающих движках и не в процессе перезапуска.
+            view.UpdateRestartButton(running: false, busy: false);
+            Assert.False(restart.IsEnabled);
+
+            view.UpdateRestartButton(running: true, busy: false);
+            Assert.True(restart.IsEnabled);
+
+            view.UpdateRestartButton(running: true, busy: true);
+            Assert.False(restart.IsEnabled);
+
+            // Простой режим: журнал, папка настроек, разделитель и два выхода.
+            var simpleMenu = view.BuildEngineMenu();
+            Assert.Equal(System.Windows.Controls.Primitives.PlacementMode.Bottom, simpleMenu.Placement);
+            Assert.Equal(4, simpleMenu.VerticalOffset);
+
+            Assert.Equal(5, simpleMenu.Items.Count);
+            Assert.Equal("Открыть журнал", ((System.Windows.Controls.MenuItem)simpleMenu.Items[0]).Header);
+            Assert.Equal("Открыть папку настроек", ((System.Windows.Controls.MenuItem)simpleMenu.Items[1]).Header);
+            Assert.IsType<System.Windows.Controls.Separator>(simpleMenu.Items[2]);
+            Assert.Equal("Выйти, движки остаются работать", ((System.Windows.Controls.MenuItem)simpleMenu.Items[3]).Header);
+            Assert.Equal("Выйти и остановить движки", ((System.Windows.Controls.MenuItem)simpleMenu.Items[4]).Header);
+
+            // Продвинутый режим: без дублей журнала/папки настроек и без верхнего разделителя.
+            var advView = new StatusView(advanced: true) { Width = 1000, Height = 700 };
+            var advMenu = advView.BuildEngineMenu();
+            Assert.Equal(2, advMenu.Items.Count);
+            Assert.Equal("Выйти, движки остаются работать", ((System.Windows.Controls.MenuItem)advMenu.Items[0]).Header);
+            Assert.Equal("Выйти и остановить движки", ((System.Windows.Controls.MenuItem)advMenu.Items[1]).Header);
+        });
+    }
 }

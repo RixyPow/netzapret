@@ -469,10 +469,13 @@ public partial class StatusView : UserControl, IConfigRefreshable
             UpdateRun.StateChanged -= OnUpdateChanged;
             ModRuntime.Current.Changed -= OnModsChanged;
             Themes.Changed -= OnThemeChanged;
+            EngineControl.PhaseChanged -= OnEnginePhaseChanged;
             UpdateNotice.Changed += OnUpdateChanged;
             UpdateRun.StateChanged += OnUpdateChanged;
             ModRuntime.Current.Changed += OnModsChanged;
             Themes.Changed += OnThemeChanged;
+            EngineControl.PhaseChanged += OnEnginePhaseChanged;
+            UpdateRestartButton();
             ShowUpdate(settings);
             ShowModHomeActions();
             PlaceArt();
@@ -484,6 +487,7 @@ public partial class StatusView : UserControl, IConfigRefreshable
             UpdateRun.StateChanged -= OnUpdateChanged;
             ModRuntime.Current.Changed -= OnModsChanged;
             Themes.Changed -= OnThemeChanged;
+            EngineControl.PhaseChanged -= OnEnginePhaseChanged;
 
             // Живой видеофон держит Visual/DrawingBrush через общее событие
             // MediaPlayer: отцепляем кисть при уходе со вкладки, чтобы скрытая
@@ -1089,9 +1093,9 @@ public partial class StatusView : UserControl, IConfigRefreshable
         if (_startingSince is not null && ShowStarting(settings, state, running, singBoxUp, coming))
             return;
 
-        StartButton.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
-        StopButton.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
-        ShowEngineButtons(running);
+        StartButton.Visibility = running ? Visibility.Hidden : Visibility.Visible;
+        StopButton.Visibility = running ? Visibility.Visible : Visibility.Hidden;
+        UpdateRestartButton(running);
 
         if (!running)
         {
@@ -1186,10 +1190,10 @@ public partial class StatusView : UserControl, IConfigRefreshable
             return false;
         }
 
-        StartButton.Visibility = Visibility.Collapsed;
+        StartButton.Visibility = Visibility.Hidden;
         StopButton.Visibility = Visibility.Visible;
         StopButton.IsEnabled = true;
-        ShowEngineButtons(true);
+        UpdateRestartButton(running: true);
 
         ShowDot("Warn");
         ShowWave("Warn", starting: true);
@@ -1299,32 +1303,28 @@ public partial class StatusView : UserControl, IConfigRefreshable
             broken: colourKey == "Danger");
     }
 
-    private bool? _buttonsRunning;
+    private bool _lastRunning;
     private string? _shownFlagCountry;
     private string? _dotKey;
 
-    /// <summary>
-    /// «Запустить» — залитая кнопка, «Остановить» — рамкой (05.11): у работающего
-    /// обхода главное на карточке — волна, а остановку жмут редко.
-    /// </summary>
-    private void ShowEngineButtons(bool running)
+    private void OnEnginePhaseChanged(EnginePhase phase, string label) => Dispatcher.InvokeAsync(() =>
     {
-        if (_buttonsRunning == running)
-            return;
+        if (IsLoaded)
+            UpdateRestartButton();
+    });
 
-        _buttonsRunning = running;
+    /// <summary>
+    /// Кнопка перезапуска доступна только когда движки работают и никакой
+    /// перезапуск (в том числе из виджета неприменённых изменений) не идёт.
+    /// </summary>
+    internal void UpdateRestartButton(bool? running = null, bool? busy = null)
+    {
+        if (running is { } r)
+            _lastRunning = r;
 
-        EngineButtons.SetResourceReference(Border.BackgroundProperty, running ? "Raised" : "AccentFill");
-        EngineButtons.SetResourceReference(Border.BorderBrushProperty, running ? "Border" : "AccentFill");
-
-        var ink = running ? "Text" : "OnAccent";
-
-        StartButton.SetResourceReference(ForegroundProperty, ink);
-        StopButton.SetResourceReference(ForegroundProperty, ink);
-        EngineMenuButton.SetResourceReference(ForegroundProperty, ink);
-
-        EngineButtonsSeam.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, running ? "Border" : "OnAccent");
-        EngineButtonsSeam.Opacity = running ? 1 : 0.35;
+        bool isRunning = running ?? _lastRunning;
+        bool isBusy = busy ?? (EngineControl.IsBusy || _startingSince is not null);
+        RestartButton.IsEnabled = isRunning && !isBusy;
     }
 
     /// <summary>
@@ -1537,61 +1537,77 @@ public partial class StatusView : UserControl, IConfigRefreshable
     }
 
     /// <summary>
-    /// Меню у «Остановить» (макет 19.10): перезапуск и оба выхода, как в трее.
+    /// Перезапуск движков с «Главной»: идёт через общий конвейер
+    /// <see cref="EngineControl.RestartAsync"/>, чтобы блокироваться взаимно с
+    /// виджетом неприменённых изменений.
     /// </summary>
-    private void OnEngineMenu(object sender, RoutedEventArgs e)
+    private async void OnRestart(object sender, RoutedEventArgs e)
+    {
+        if (!EngineControl.IsRunning || EngineControl.IsBusy)
+            return;
+
+        if (!VanguardGuard.ConfirmRestart())
+            return;
+
+        UpdateRestartButton(running: true, busy: true);
+        BeginStarting();
+
+        try
+        {
+            var outcome = await EngineControl.RestartAsync("кнопка «Перезапустить» на «Главной»", CancellationToken.None);
+
+            if (!IsLoaded)
+                return;
+
+            if (!outcome.Ok)
+            {
+                EndStarting();
+                ShowProblem(outcome.Message);
+                Update();
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!IsLoaded)
+                return;
+
+            EndStarting();
+            ShowProblem("Перезапустить не вышло: " + ex.GetBaseException().Message);
+            Update();
+        }
+        finally
+        {
+            if (IsLoaded)
+                UpdateRestartButton();
+        }
+    }
+
+    /// <summary>
+    /// Сервисное меню у кнопки «…»: в простом виде — журнал, папка настроек и оба
+    /// выхода; в подробном журнал и папка уже лежат плитками внизу, поэтому остаются
+    /// только пункты выхода.
+    /// </summary>
+    internal ContextMenu BuildEngineMenu()
     {
         var menu = new ContextMenu
         {
             PlacementTarget = EngineMenuButton,
             Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
+            VerticalOffset = 4,
         };
 
-        var restart = new MenuItem { Header = "Перезапустить", IsEnabled = EngineControl.IsRunning };
-        restart.Click += async (_, _) =>
+        if (!_advanced)
         {
-            if (!VanguardGuard.ConfirmRestart())
-                return;
+            var log = new MenuItem { Header = "Открыть журнал" };
+            log.Click += (_, _) => LogWindow.Open();
+            menu.Items.Add(log);
 
-            BeginStarting();
+            var config = new MenuItem { Header = "Открыть папку настроек", ToolTip = "Папка config в проводнике, файл настроек выделен" };
+            config.Click += (_, _) => OpenConfigFolder();
+            menu.Items.Add(config);
 
-            try
-            {
-                var outcome = await EngineControl.RestartAsync("меню у «Остановить» на «Главной»", CancellationToken.None);
-
-                if (!IsLoaded)
-                    return;
-
-                if (!outcome.Ok)
-                {
-                    EndStarting();
-                    ShowProblem(outcome.Message);
-                    Update();
-                }
-            }
-            catch (Exception ex)
-            {
-                if (!IsLoaded)
-                    return;
-
-                EndStarting();
-                ShowProblem("Перезапустить не вышло: " + ex.GetBaseException().Message);
-                Update();
-            }
-        };
-        menu.Items.Add(restart);
-
-        // Журнал и папка настроек — здесь с 11.11: стояли плитками быстрых
-        // действий внизу «Главной», вместе с переходами, которые повторяли меню.
-        var log = new MenuItem { Header = "Открыть журнал" };
-        log.Click += (_, _) => LogWindow.Open();
-        menu.Items.Add(log);
-
-        var config = new MenuItem { Header = "Открыть папку настроек", ToolTip = "Папка config в проводнике, файл настроек выделен" };
-        config.Click += (_, _) => OpenConfigFolder();
-        menu.Items.Add(config);
-
-        menu.Items.Add(new Separator { Style = (Style)FindResource("MenuLine") });
+            menu.Items.Add(new Separator { Style = (Style)FindResource("MenuLine") });
+        }
 
         // Те же два выхода, что в трее (TrayMenu): «убрать окно» и «выключить
         // обход» — разные желания, и ошибка в любую сторону дорогая.
@@ -1604,7 +1620,12 @@ public partial class StatusView : UserControl, IConfigRefreshable
         stop.Click += (_, _) => TrayIcon.Exit(stopEngines: true);
         menu.Items.Add(stop);
 
-        menu.IsOpen = true;
+        return menu;
+    }
+
+    private void OnEngineMenu(object sender, RoutedEventArgs e)
+    {
+        BuildEngineMenu().IsOpen = true;
     }
 
     /// <summary>
