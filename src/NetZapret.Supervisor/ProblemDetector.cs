@@ -111,10 +111,29 @@ public static class ProblemDetector
         && message.Contains(NoTunnelExitErrorPrefix, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
+    /// Сообщает ли ошибка запуска о неполной распаковке архива (вынесен один NetZapret.exe
+    /// без <c>config\rules.yaml</c> и <c>engines\</c> — отчёт NZ-749961, 27.12).
+    /// </summary>
+    public static bool IsIncompleteInstallMessage(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+            return false;
+
+        if (message.Contains(InstallRoot.IncompleteInstallMarker, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        return message.Contains("rules.yaml", StringComparison.OrdinalIgnoreCase)
+            && (message.Contains("Could not find file", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("Could not find a part of the path", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("Не удалось найти файл", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("Не удалось найти часть пути", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
     /// Сбой при явном запуске, перезапуске или автозапуске движков.
-    /// Отмена пользователем (остановкой), неверно вставленная HTML-страница вместо подписки
-    /// и режим туннеля без настроенного выхода VPN не должны поднимать всплывающее предложение
-    /// отправить отчёт (отчёты NZ-B990A9, 12.12 и NZ-DA0A32, 18.12).
+    /// Отмена пользователем (остановкой), неверно вставленная HTML-страница вместо подписки,
+    /// неполная распаковка архива и режим туннеля без настроенного выхода VPN не должны
+    /// поднимать всплывающее предложение отправить отчёт (отчёты NZ-B990A9, NZ-DA0A32, NZ-749961).
     /// </summary>
     public static ProblemNotice? FromEngineStartFailure(string title, string? message)
     {
@@ -123,7 +142,8 @@ public static class ProblemDetector
         if (fullDetail is not null
             && (IsCancelledMessage(fullDetail)
                 || fullDetail.Contains(Subscriptions.SubscriptionParser.HtmlBodyError, StringComparison.OrdinalIgnoreCase)
-                || IsMissingTunnelExitMessage(fullDetail)))
+                || IsMissingTunnelExitMessage(fullDetail)
+                || IsIncompleteInstallMessage(fullDetail)))
         {
             return null;
         }

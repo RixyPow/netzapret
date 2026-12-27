@@ -73,4 +73,17 @@ public sealed class CloudFolderTests
         Assert.Contains("временной папки обновления", line.Text);
         Assert.Contains("основной папки установки", line.Text);
     }
+
+    [Fact]
+    public void DoctorPlaceMarksIncompleteInstallAsUserBadWithoutOfferReport()
+    {
+        var lines = Doctor.Place(@"C:\Users\u\Desktop", Env(), incompleteInstall: true);
+        var line = Assert.Single(lines);
+
+        Assert.Equal(DoctorLevel.Bad, line.Level);
+        Assert.False(line.OfferReport);
+        Assert.Contains(InstallRoot.IncompleteInstallMarker, line.Text);
+        Assert.Contains("ярлык", line.Text);
+        Assert.Null(ProblemDetector.FromDoctor([new DoctorSection("Папка программы", lines)]));
+    }
 }

@@ -631,6 +631,13 @@ internal static class TunnelConfig
         }
         catch (Exception ex)
         {
+            if (ex.GetBaseException() is FileNotFoundException or DirectoryNotFoundException)
+            {
+                var installDir = Path.GetFullPath(".");
+                if (InstallRoot.IsIncomplete(installDir))
+                    return new BuildOutcome(false, InstallRoot.DescribeIncomplete(installDir));
+            }
+
             return new BuildOutcome(false, "Конфиг не собрался: " + LogSecrets.Scrub(ex.GetBaseException().Message));
         }
     }

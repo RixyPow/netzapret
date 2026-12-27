@@ -838,6 +838,26 @@ public sealed class ProblemDetectorTests
         Assert.Equal("service:sing-box:NZ-SB-TUN-PARAM", notice.Key);
     }
 
+    /// <summary>
+    /// Отчёт NZ-749961 (27.12): вынесенный на Рабочий стол один NetZapret.exe без config\rules.yaml
+    /// и engines\ не должен поднимать всплывающий тост «Отправить отчёт разработчику?».
+    /// </summary>
+    [Fact]
+    public void IncompleteInstallEngineStartFailureDoesNotOfferReport()
+    {
+        var friendly = InstallRoot.DescribeIncomplete(@"C:\Users\u\Desktop");
+        Assert.True(ProblemDetector.IsIncompleteInstallMessage(friendly));
+        Assert.Null(ProblemDetector.FromEngineStartFailure("Не удалось запустить движки", friendly));
+
+        const string rawOld = "Конфиг не собрался: Could not find file 'C:\\Users\\u\\Desktop\\config\\rules.yaml'.";
+        Assert.True(ProblemDetector.IsIncompleteInstallMessage(rawOld));
+        Assert.Null(ProblemDetector.FromEngineStartFailure("Не удалось запустить движки", rawOld));
+
+        // Обычная ошибка запуска по-прежнему предлагает отправить отчёт.
+        Assert.False(ProblemDetector.IsIncompleteInstallMessage("Конфиг не собрался: неожиданный сбой сборки."));
+        Assert.NotNull(ProblemDetector.FromEngineStartFailure("Не удалось запустить движки", "Конфиг не собрался: неожиданный сбой сборки."));
+    }
+
     private static SupervisorState State(params ServiceState[] services) => new()
     {
         SupervisorProcessId = Environment.ProcessId,

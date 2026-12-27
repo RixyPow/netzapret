@@ -157,6 +157,25 @@ public partial class App : Application
             return;
         }
 
+        // Проверка целостности папки установки до создания config\ и runtime\ (отчёт NZ-749961, 27.12):
+        // если вытащили один NetZapret.exe на Рабочий стол или запустили его прямо из .zip,
+        // сразу объясняем причину и выходим, не захламляя папку служебными файлами.
+        var installDir = Directory.GetCurrentDirectory();
+        if (InstallRoot.IsIncomplete(installDir))
+        {
+            if (!e.Args.Contains(TrayIcon.Switch))
+            {
+                MessageBox.Show(
+                    InstallRoot.DescribeIncomplete(installDir),
+                    "NetZapret",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            }
+
+            Shutdown(2);
+            return;
+        }
+
         // Перезапуск окна (например, после удаления или обновления загруженного мода):
         // ждём, пока прежнее окно освободит мьютекс и выгрузит .dll, не трогая движки.
         WaitForPreviousWindowIfRequested(e.Args);

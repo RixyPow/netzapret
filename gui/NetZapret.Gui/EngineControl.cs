@@ -227,8 +227,12 @@ internal static class EngineControl
             }
         }
 
-        // Проверяем наличие выхода VPN ДО мутации адаптеров Windows и записи временных файлов,
-        // чтобы неудачный старт (например, режим «Туннель» без подписки/WARP) не трогал системный DNS.
+        // Проверяем целостность папки установки и наличие выхода VPN ДО мутации адаптеров Windows
+        // и записи временных файлов (отчёты NZ-DA0A32 и NZ-749961).
+        var installDir = Path.GetFullPath(".");
+        if (InstallRoot.IsIncomplete(installDir))
+            return new EngineOutcome(false, InstallRoot.DescribeIncomplete(installDir));
+
         if (TunnelConfig.MissingTunnelExit(settings) is { } missingExit)
             return new EngineOutcome(false, missingExit);
 

@@ -79,4 +79,32 @@ public sealed class InstallRootTests : IDisposable
     {
         Assert.Null(InstallRoot.Find(Dir("a"), Dir("b")));
     }
+
+    [Fact]
+    public void IsIncomplete_and_DescribeIncomplete_cover_desktop_archive_and_missing_rules()
+    {
+        var valid = Install("valid");
+        Assert.False(InstallRoot.IsIncomplete(valid));
+
+        var desktop = Dir("Desktop");
+        Assert.True(InstallRoot.IsIncomplete(desktop));
+        var desktopMsg = InstallRoot.DescribeIncomplete(desktop);
+        Assert.StartsWith(InstallRoot.IncompleteInstallMarker, desktopMsg);
+        Assert.Contains("ярлык", desktopMsg);
+        Assert.Contains("engines", desktopMsg);
+
+        var partial = Dir("partial");
+        Directory.CreateDirectory(Path.Combine(partial, "engines"));
+        Assert.True(InstallRoot.IsIncomplete(partial));
+        var partialMsg = InstallRoot.DescribeIncomplete(partial);
+        Assert.StartsWith(InstallRoot.IncompleteInstallMarker, partialMsg);
+        Assert.Contains("config\\rules.yaml", partialMsg);
+
+        const string zipTemp = @"C:\Users\u\AppData\Local\Temp\Temp1_NetZapret-1.13.1.zip\NetZapret";
+        Assert.True(InstallRoot.IsInsideArchiveTemp(zipTemp));
+        Assert.False(InstallRoot.IsInsideArchiveTemp(@"C:\NetZapret"));
+        var zipMsg = InstallRoot.DescribeIncomplete(zipTemp);
+        Assert.StartsWith(InstallRoot.IncompleteInstallMarker, zipMsg);
+        Assert.Contains("открытого архива", zipMsg);
+    }
 }

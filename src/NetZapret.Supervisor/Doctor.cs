@@ -64,6 +64,8 @@ public static class Doctor
     /// <summary>Общий снимок для одного запуска <see cref="Run"/> — без повторного чтения диска и процессов.</summary>
     private sealed class DoctorContext
     {
+        public string InstallDir { get; }
+        public bool IncompleteInstall { get; }
         public SupervisorState? State { get; }
         public bool SupervisorAlive { get; }
         public HashSet<int> Ours { get; }
@@ -74,6 +76,8 @@ public static class Doctor
 
         public DoctorContext()
         {
+            InstallDir = Path.GetFullPath(".");
+            IncompleteInstall = InstallRoot.IsIncomplete(InstallDir);
             State = SupervisorState.Load(SupervisorState.DefaultPath);
             SupervisorAlive = State is not null && State.IsSupervisorAlive();
             Ours = SupervisorAlive
@@ -99,8 +103,8 @@ public static class Doctor
         if (elevation)
             sections.Add(new("Права", Elevation()));
 
-        sections.Add(new("Папка программы", Place(Path.GetFullPath("."))));
-        sections.Add(new("Движки", Engines()));
+        sections.Add(new("Папка программы", Place(context.InstallDir, incompleteInstall: context.IncompleteInstall)));
+        sections.Add(new("Движки", Engines(context.IncompleteInstall)));
         sections.Add(new("Десинк", Zapret(settings, context)));
         sections.Add(new("Правила", Rules(settings, context)));
         sections.Add(new("Конфиг туннеля", Proxy(settings)));
@@ -203,9 +207,17 @@ public static class Doctor
     /// минуту, гоняются в облако. Папка — текущая: окно при запуске переходит
     /// в корень установки (InstallRoot.MoveTo), nz — тоже.
     /// </remarks>
-    public static IReadOnlyList<DoctorCheck> Place(string root, Func<string, string?>? variable = null)
+    public static IReadOnlyList<DoctorCheck> Place(
+        string root,
+        Func<string, string?>? variable = null,
+        bool? incompleteInstall = null)
     {
         var lines = new List<DoctorCheck>();
+
+        // Один вынесенный NetZapret.exe без config\rules.yaml и engines\ (отчёт NZ-749961, 27.12):
+        // показываем красной пользовательской проверкой без предложения отчёта разработчику.
+        if (incompleteInstall == true)
+            lines.Add(UserBad(InstallRoot.DescribeIncomplete(root)));
 
         // Запуск из временной папки распаковки обновления (runtime\update\files-...\NetZapret):
         // там нет config\ и подписок, а при следующем обновлении папку может вычистить установщик
@@ -590,7 +602,7 @@ public static class Doctor
         return Warn($"127.0.0.1:{settings.TelegramProxyPort}: {EngineHealth.Status(service)}. {hint}");
     }
 
-    private static IReadOnlyList<DoctorCheck> Engines()
+    private static IReadOnlyList<DoctorCheck> Engines(bool incompleteInstall = false)
     {
         var lines = new List<DoctorCheck>();
         var singBox = SingBoxExecutable.Shipped();
@@ -606,6 +618,10 @@ public static class Doctor
             // красным это видел каждый, кто ставил из архива: в поставке
             // файла нет и не было (обсуждение #8, человек искал его на GitHub
             // wintun и решил, что из-за него не работает десинк).
+        }
+        else if (incompleteInstall)
+        {
+            lines.Add(UserBad($"sing-box не найден: {singBox}. Папка установки неполная — распакуйте архив NetZapret целиком."));
         }
         else
         {
@@ -948,7 +964,9 @@ public static class Doctor
         }
         catch (Exception ex)
         {
-            lines.Add(Bad("Правила не читаются: " + ex.GetBaseException().Message));
+            lines.Add(context.IncompleteInstall
+                ? UserBad("Базовый файл правил config\\rules.yaml не найден — папка установки неполная, распакуйте архив NetZapret целиком.")
+                : Bad("Правила не читаются: " + ex.GetBaseException().Message));
         }
 
         // Свои маршруты против пинов — то же, что карточка «Маршрутов» и nz routes.
