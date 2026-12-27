@@ -106,16 +106,33 @@ public static class SiteFixer
 
     private static readonly object LogGate = new();
 
-    /// <summary>Имя из того, что вставил человек: ссылки, имени, имени с путём.</summary>
+    /// <summary>Имя из того, что вставил человек: ссылки, имени, маски вида <c>*.site.com</c>, имени с путём.</summary>
     public static string? HostOf(string input)
     {
-        var text = input.Trim().Trim('"', '\'');
+        var text = input.Trim().Trim('"', '\'', '`');
 
         if (text.Length == 0)
             return null;
 
-        if (!text.Contains("://", StringComparison.Ordinal))
+        // Люди копируют маски правил вроде «*.tribute.tg» из «Маршрутов» или чата:
+        // как и DomainInput.Normalize, снимаем ведущие «*.» и точки у хоста до Uri.TryCreate.
+        int scheme = text.IndexOf("://", StringComparison.Ordinal);
+        if (scheme >= 0)
+        {
+            var rest = text[(scheme + 3)..].TrimStart('*', '.');
+            if (rest.Length == 0)
+                return null;
+
+            text = text[..(scheme + 3)] + rest;
+        }
+        else
+        {
+            text = text.TrimStart('*', '.');
+            if (text.Length == 0)
+                return null;
+
             text = "https://" + text;
+        }
 
         if (!Uri.TryCreate(text, UriKind.Absolute, out var uri) || string.IsNullOrEmpty(uri.IdnHost))
             return null;

@@ -14,6 +14,11 @@ public sealed class SiteFixerTests
     [InlineData("  randstuff.ru  ", "randstuff.ru")]
     [InlineData("HTTPS://Translate.Google.com", "translate.google.com")]
     [InlineData("http://пример.рф/путь", "xn--e1afmkfd.xn--p1ai")]
+    [InlineData("*.tribute.tg", "tribute.tg")]
+    [InlineData("`*.tribute.tg`", "tribute.tg")]
+    [InlineData("https://*.tribute.tg/app", "tribute.tg")]
+    [InlineData("*.пример.рф/путь", "xn--e1afmkfd.xn--p1ai")]
+    [InlineData(".tribute.tg", "tribute.tg")]
     public void Takes_the_host_from_what_people_paste(string input, string host) =>
         Assert.Equal(host, SiteFixer.HostOf(input));
 
@@ -21,6 +26,10 @@ public sealed class SiteFixerTests
     [InlineData("")]
     [InlineData("localhost")]
     [InlineData("не адрес")]
+    [InlineData("*.")]
+    [InlineData("*.com")]
+    [InlineData("a.*.tribute.tg")]
+    [InlineData("https://*/path")]
     public void Rejects_what_is_not_a_site(string input) =>
         Assert.Null(SiteFixer.HostOf(input));
 
