@@ -532,41 +532,46 @@ public static class DiscordTuner
                 ? tr.ImagesIncludeCdn
                 : ctx.CurrentTune?.ImagesIncludeCdn ?? (cdn is { Measured: true, Healthy: false }));
 
-        // 5. TCP-часть: Управляющий канал голоса (*.discord.media:443 и :2083).
+        // 5. TCP-часть: Управляющий канал голоса (*.discord.media:443 и нестандартный порт 2083/2053/2087…).
         var voiceCtrlTargets = new[] { vc443, vc2083 }.OfType<DiscordTargetResult>().ToList();
         var voiceCtrlMeasured = voiceCtrlTargets.Where(t => t.Measured).ToList();
         var voiceCtrlHealthy = voiceCtrlMeasured.Where(t => t.Healthy).ToList();
         var voiceCtrlFailed = voiceCtrlMeasured.Where(t => !t.Healthy).ToList();
         bool voiceCtrlNeedsFix = NeedsVoiceControlFix(report, symptoms);
+        var voiceCtrlWhat = $"Управление голосом (443, {vc2083?.Port ?? 2083})";
 
         string? voiceControlRecipeId;
         if (voiceCtrlFailed.Count > 0 && voiceCtrlHealthy.Count > 0 && !voiceCtrlNeedsFix && tr.VoiceControl is not { Found: true })
         {
             // Один порт управляющего канала работает (например, реальный RTC-сервер из журнала
-            // или запасной порт 2083), а второй — синтетический запасной, и жалоб на голос нет:
+            // или запасной порт 2083), а второй — синтетический, и жалоб на голос нет:
             // не навязываем лишний TCP-рецепт поверх пресета (поймано вживую 12.12).
             var ok = voiceCtrlHealthy[0];
             var bad = voiceCtrlFailed[0];
             var okTiming = ok.BestTlsMs is { } ms ? $" за {ms} мс" : string.Empty;
+            var badPortWord = bad.Port == 443 ? "порт 443" : $"запасной порт {bad.Port}";
             if (!string.IsNullOrWhiteSpace(ctx.CurrentTune?.VoiceControlRecipeId))
             {
                 voiceControlRecipeId = ctx.CurrentTune.VoiceControlRecipeId;
-                Say("Управление голосом (443, 2083)", "оставить рецепт",
-                    $"{ok.Sni}:{ok.Port} отвечает{okTiming}; запасной порт {bad.Port} не отвечает, работает с прошлой автонастройкой",
+                Say(voiceCtrlWhat, "оставить рецепт",
+                    $"{ok.Sni}:{ok.Port} отвечает{okTiming}; {badPortWord} не отвечает, работает с прошлой автонастройкой",
                     On: true);
             }
             else
             {
                 voiceControlRecipeId = null;
-                Say("Управление голосом (443, 2083)", $"работает (порт {ok.Port})",
-                    $"{ok.Sni}:{ok.Port} отвечает{okTiming}; запасной порт {bad.Port} не отвечает — если голос не подключается, отметьте это на шаге 1",
+                var hint = bad.Port == 443
+                    ? "если голос или трансляции не работают, отметьте проблему с голосом на шаге 1"
+                    : "если голос не подключается, отметьте это на шаге 1";
+                Say(voiceCtrlWhat, $"работает (порт {ok.Port})",
+                    $"{ok.Sni}:{ok.Port} отвечает{okTiming}; {badPortWord} не отвечает — {hint}",
                     On: false);
             }
         }
         else
         {
             voiceControlRecipeId = ResolveTcpGroup(
-                what: "Управление голосом (443, 2083)",
+                what: voiceCtrlWhat,
                 targets: voiceCtrlTargets,
                 pick: tr.VoiceControl,
                 servicePins: tr.ServicePins,

@@ -890,10 +890,14 @@ public static class DiscordNodes
     }
 
     /// <summary>
-    /// Подставляет реальный управляющий RTC-сервер из журнала Discord в соответствующий слот (443 или 2083);
-    /// второй порт остаётся запасным через <c>discord.media</c>. Если реальный хост уже прибит в нашем
-    /// блоке <c>hosts</c> (например, пином сервиса <c>discord-voice</c> для <c>finland10000..14147</c>),
-    /// оставляем неприбитый <c>discord.media</c>, чтобы честно проверить остальные регионы голоса
+    /// Подставляет реальный управляющий RTC-сервер из журнала Discord в слот его класса портов:
+    /// порт 443 — в <see cref="DiscordPartKind.VoiceControl443"/>, любой нестандартный порт
+    /// (2083, 2053, 2087, 2096, 8443 и т. д.) — в <see cref="DiscordPartKind.VoiceControl2083"/>.
+    /// Второй слот остаётся на <c>discord.media</c>, поэтому порт 443 никогда не выпадает из
+    /// проверки, даже если последний звонок шёл на порт 2053 или 2087 (обсуждение #119, 27.12).
+    /// Если реальный хост уже прибит в нашем блоке <c>hosts</c> (например, пином сервиса
+    /// <c>discord-voice</c> для <c>finland10000..14147</c>), оставляем неприбитый
+    /// <c>discord.media</c>, чтобы честно проверить остальные регионы голоса
     /// (отчёт NZ-8EA4C6, 24.12).
     /// </summary>
     internal static IReadOnlyList<TargetSpec> BuildSpecs(
@@ -906,22 +910,22 @@ public static class DiscordNodes
         if (ownPinnedHosts is not null && ownPinnedHosts.Contains(latestRtc.Host))
             return Specs;
 
-        bool on2083 = latestRtc.Port == 2083;
+        bool on443 = latestRtc.Port == 443;
         return Specs.Select(spec =>
         {
-            if (on2083 && spec.Kind == DiscordPartKind.VoiceControl2083)
+            if (on443 && spec.Kind == DiscordPartKind.VoiceControl443)
             {
                 return spec with
                 {
                     DnsHost = latestRtc.Host,
                     Sni = latestRtc.Host,
-                    Port = 2083,
+                    Port = 443,
                     FallbackDnsHost = DiscordVoiceProbe.ControlHost,
                     FromLog = true,
                 };
             }
 
-            if (!on2083 && spec.Kind == DiscordPartKind.VoiceControl443)
+            if (!on443 && spec.Kind == DiscordPartKind.VoiceControl2083)
             {
                 return spec with
                 {

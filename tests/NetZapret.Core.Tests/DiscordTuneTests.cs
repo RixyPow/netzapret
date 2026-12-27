@@ -335,7 +335,60 @@ public sealed class DiscordTuneTests
         var specs2083 = DiscordNodes.BuildSpecs(new DiscordVoiceLearn.RtcEndpoint("rotterdam1.discord.media", 2083, "2026-12-12 23:24:19"));
         var vc2083Real = specs2083.Single(s => s.Kind == DiscordPartKind.VoiceControl2083);
         Assert.Equal("rotterdam1.discord.media", vc2083Real.DnsHost);
+        Assert.Equal(2083, vc2083Real.Port);
         Assert.True(vc2083Real.FromLog);
+        Assert.False(specs2083.Single(s => s.Kind == DiscordPartKind.VoiceControl443).FromLog);
+    }
+
+    [Theory]
+    [InlineData(2053)]
+    [InlineData(2087)]
+    [InlineData(2096)]
+    [InlineData(8443)]
+    public void BuildSpecsKeepsPort443WhenLogHasNonStandardRtcPort(int nonStandardPort)
+    {
+        // Обсуждение #119 (27.12): нестандартный порт RTC из журнала (2053, 2087 и т. д.)
+        // должен вставать в слот нестандартного порта (VoiceControl2083), не вытесняя проверку порта 443.
+        var specs = DiscordNodes.BuildSpecs(
+            new DiscordVoiceLearn.RtcEndpoint("c-ams13-1570b4da.discord.media", nonStandardPort, "2026-12-26 03:25:51"));
+        var vc443 = specs.Single(s => s.Kind == DiscordPartKind.VoiceControl443);
+        var vcAlt = specs.Single(s => s.Kind == DiscordPartKind.VoiceControl2083);
+
+        Assert.Equal(443, vc443.Port);
+        Assert.Equal(DiscordVoiceProbe.ControlHost, vc443.DnsHost);
+        Assert.Equal(DiscordVoiceProbe.ControlSni, vc443.Sni);
+        Assert.False(vc443.FromLog);
+
+        Assert.Equal(nonStandardPort, vcAlt.Port);
+        Assert.Equal($"Управление голосом ({nonStandardPort})", vcAlt.Label);
+        Assert.Equal("c-ams13-1570b4da.discord.media", vcAlt.DnsHost);
+        Assert.Equal("c-ams13-1570b4da.discord.media", vcAlt.Sni);
+        Assert.Equal(DiscordVoiceProbe.ControlHost, vcAlt.FallbackDnsHost);
+        Assert.True(vcAlt.FromLog);
+    }
+
+    [Fact]
+    public void PartialVoiceControlPort443FailureWithPort2087ShowsActualPortAndStreamHint()
+    {
+        var vc2087 = Target(DiscordPartKind.VoiceControl2083, healthy: true, tcpOk: true, fromLog: true) with
+        {
+            Port = 2087,
+            DnsHost = "c-ams13-1570b4da.discord.media",
+            Sni = "c-ams13-1570b4da.discord.media",
+            Label = "Управление голосом (2087)",
+        };
+        var report = HealthyReport(overrides:
+        [
+            Target(DiscordPartKind.VoiceControl443, healthy: false, tcpOk: true),
+            vc2087,
+        ]);
+
+        var decision = DiscordTuner.Decide(report, DiscordSymptoms.None, context: V14Context());
+        Assert.Contains(decision.Choices, c =>
+            c.What == "Управление голосом (443, 2087)"
+            && c.Verdict == "работает (порт 2087)"
+            && c.Why.Contains("порт 443 не отвечает", StringComparison.Ordinal)
+            && c.Why.Contains("трансляции", StringComparison.Ordinal));
     }
 
     [Fact]
