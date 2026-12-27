@@ -4,9 +4,9 @@
 # перепишет. Свои записи — в catalog.yaml: он при обновлении сохраняется,
 # а этот файл заменяется новым.
 #
-# Снят 24.12.2026 17:17 с машины, где стоит Zapret: записей 6018,
-# адресов 504, принимали соединение 377;
-# имён 1331, рабочий адрес нашёлся у 194.
+# Снят 27.12.2026 14:17 с машины, где стоит Zapret: записей 4525,
+# адресов 503, принимали соединение 383;
+# имён 1331, рабочий адрес нашёлся у 638.
 #
 # Рабочая — значит сертификат этого сайта и ответ не отказ, как у автоподбора
 # пина. Адреса стареют: узел за посредником живёт сколько живёт, поэтому
@@ -17,22 +17,194 @@
 # и то, чего в каталоге нет.
 
 intermediaries:
+  - address: 45.131.64.204
+    source: "GeoHide"
+  - address: 37.221.93.128
+    source: "GeoHide"
+  - address: 152.228.98.30
+    source: "DNS-AI"
   - address: 160.79.104.10
     source: "DNS-AI"
   - address: 34.78.67.165
     source: "Malw.link"
 
 services:
+  - name: "37signals (Basecamp) — GeoHide"
+    names:
+      - basecamp.com
+      - www.37signals.com
+    addresses:
+      - 37.221.93.128
+  - name: "37signals (Basecamp) — GeoHide"
+    names:
+      - 37signals.com
+    addresses:
+      - 45.131.64.204
+  - name: "Aave — GeoHide"
+    names:
+      - aave.com
+      - www.aave.com
+    addresses:
+      - 45.131.64.204
+  - name: "Adobe AI — GeoHide"
+    names:
+      - www.adobe.io
+    addresses:
+      - 45.131.64.204
+  - name: "Adobe AI — GeoHide"
+    names:
+      - adobe.io
+    addresses:
+      - 37.221.93.128
+  - name: "Affinity Studio — GeoHide"
+    names:
+      - affinity.studio
+      - www.affinity.studio
+    addresses:
+      - 37.221.93.128
+  - name: "AMD — GeoHide"
+    names:
+      - amd.com
+    addresses:
+      - 37.221.93.128
+  - name: "Analog Devices — GeoHide"
+    names:
+      - analog.com
+    addresses:
+      - 37.221.93.128
+  - name: "Arduino — GeoHide"
+    names:
+      - arduino.cc
+    addresses:
+      - 45.131.64.204
+  - name: "Arduino — GeoHide"
+    names:
+      - www.arduino.cc
+    addresses:
+      - 37.221.93.128
+  - name: "Arkose Labs — GeoHide"
+    names:
+      - arkoselabs.com
+      - www.arkoselabs.com
+    addresses:
+      - 45.131.64.204
+  - name: "Arrow Electronics — GeoHide"
+    names:
+      - arrow.com
+    addresses:
+      - 37.221.93.128
+  - name: "Autodesk — AstraCat"
+    names:
+      - autodesk.com
+    addresses:
+      - 23.21.189.113
   - name: "Autodesk — AstraCat"
     names:
       - qualtrics.com
     addresses:
       - 50.17.152.14
-  - name: "Autodesk — AstraCat"
+  - name: "Autodesk — GeoHide"
     names:
-      - autodesk.com
+      - accounts.autodesk.com
     addresses:
-      - 50.19.149.4
+      - 37.221.93.128
+  - name: "Autodesk — GeoHide"
+    names:
+      - www.qualtrics.com
+    addresses:
+      - 45.131.64.204
+  - name: "Avast — GeoHide"
+    names:
+      - avast.com
+      - www.avast.com
+    addresses:
+      - 37.221.93.128
+  - name: "Avast — GeoHide"
+    names:
+      - avast.ru
+      - www.avast.ru
+    addresses:
+      - 45.131.64.204
+  - name: "Badoo — GeoHide"
+    names:
+      - badoo.com
+      - eu1.ecdn2.badoocdn.com
+    addresses:
+      - 45.131.64.204
+  - name: "Badoo — GeoHide"
+    names:
+      - badoo.app
+      - badoocdn.com
+      - www.badoo.com
+    addresses:
+      - 37.221.93.128
+  - name: "Best Buy — GeoHide"
+    names:
+      - bestbuy.com
+    addresses:
+      - 45.131.64.204
+  - name: "Bike24 — GeoHide"
+    names:
+      - bike-components.de
+    addresses:
+      - 45.131.64.204
+  - name: "Bike24 — GeoHide"
+    names:
+      - www.bike-components.de
+    addresses:
+      - 37.221.93.128
+  - name: "Brave — GeoHide"
+    names:
+      - www.brave.com
+    addresses:
+      - 37.221.93.128
+  - name: "Broadcom — GeoHide"
+    names:
+      - access.broadcom.com
+      - support.broadcom.com
+    addresses:
+      - 45.131.64.204
+  - name: "Broadcom — GeoHide"
+    names:
+      - knowledge.broadcom.com
+      - profile.broadcom.com
+    addresses:
+      - 37.221.93.128
+  - name: "Camel AI — GeoHide"
+    names:
+      - camelai.com
+    addresses:
+      - 37.221.93.128
+  - name: "CapCut — GeoHide"
+    names:
+      - capcut.com
+      - www.capcut.com
+    addresses:
+      - 45.131.64.204
+  - name: "Cerebras — GeoHide"
+    names:
+      - api.cerebras.ai
+      - cerebras.ai
+    addresses:
+      - 45.131.64.204
+  - name: "Cerebras — GeoHide"
+    names:
+      - www.cerebras.ai
+    addresses:
+      - 37.221.93.128
+  - name: "Chaos (V-Ray, Enscape) — GeoHide"
+    names:
+      - accounts.chaos.com
+    addresses:
+      - 37.221.93.128
+  - name: "Chaos (V-Ray, Enscape) — GeoHide"
+    names:
+      - enscape3d.com
+      - my.chaos.com
+      - ssooauth.chaos.com
+      - www.chaos.com
+    addresses:
+      - 45.131.64.204
   - name: "ChatGPT & Sora (OpenAI) — AstraCat"
     names:
       - d.docs.live.net
@@ -40,13 +212,7 @@ services:
       - 150.171.22.11
   - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
     names:
-      - chat.openai.com
-    addresses:
-      - 172.64.150.28
-  - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
-    names:
       - blog.openai.com
-      - help.openai.com
       - openai.com
       - tcr9i.chat.openai.com
       - www.openai.com
@@ -54,23 +220,20 @@ services:
       - 172.64.154.211
   - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
     names:
+      - chat.openai.com
+    addresses:
+      - 172.64.150.28
+  - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
+    names:
       - cdn.auth0.com
     addresses:
       - 65.9.68.34
   - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
     names:
-      - sdmntpritalynorth.oaiusercontent.com
-      - sdmntprnortheu.oaiusercontent.com
       - sdmntprpolandcentral.oaiusercontent.com
       - sdmntprukwest.oaiusercontent.com
     addresses:
       - 172.64.144.52
-  - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
-    names:
-      - cdn.openai.com
-      - jukebox.openai.com
-    addresses:
-      - 150.171.109.198
   - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
     names:
       - operator.chatgpt.com
@@ -79,13 +242,25 @@ services:
   - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
     names:
       - files.oaiusercontent.com
+      - sdmntpritalynorth.oaiusercontent.com
+      - sdmntprnortheu.oaiusercontent.com
     addresses:
       - 104.18.43.204
   - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
     names:
+      - auth0.openai.com
+    addresses:
+      - 172.65.90.21
+  - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
+    names:
+      - help.openai.com
+    addresses:
+      - 104.18.33.45
+  - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
+    names:
       - spinningup.openai.com
     addresses:
-      - 104.18.0.163
+      - 104.18.1.163
   - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
     names:
       - www.chatgpt.com
@@ -93,36 +268,61 @@ services:
       - 172.64.155.209
   - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
     names:
+      - deploymentsafety.openai.com
+    addresses:
+      - 64.239.123.65
+  - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
+    names:
       - cdn.oaistatic.com
       - oaistatic.com
     addresses:
       - 172.64.146.98
-  - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
+  - name: "ChatGPT & Sora (OpenAI) — GeoHide"
     names:
-      - auth0.openai.com
+      - chatgpt.com
+      - community.openai.com
+      - jukebox.openai.com
+      - platform.api.openai.com
+      - platform.openai.com
+      - sora.chatgpt.com
+      - videos.openai.com
+      - webrtc.chatgpt.com
+      - ws.chatgpt.com
     addresses:
-      - 172.65.90.20
-  - name: "ChatGPT & Sora (OpenAI) — DNS-AI"
+      - 45.131.64.204
+  - name: "ChatGPT & Sora (OpenAI) — GeoHide"
     names:
-      - deploymentsafety.openai.com
+      - api.openai.com
+      - auth.openai.com
+      - beta.api.openai.com
+      - cdn.openai.com
+      - cdn.platform.openai.com
+      - developers.openai.com
+      - microscope.openai.com
+      - realtime.chatgpt.com
+      - sentinel.openai.com
     addresses:
-      - 64.239.123.65
+      - 37.221.93.128
   - name: "ChatGPT & Sora (OpenAI) — Malw.link"
     names:
       - mobile.events.data.microsoft.com
     addresses:
       - 74.151.238.131
+  - name: "Chess — GeoHide"
+    names:
+      - assets-configurator.chess.com
+      - chess.com
+    addresses:
+      - 45.131.64.204
   - name: "Claude — DNS-AI"
     names:
       - a-api.anthropic.com
       - a.claude.com
       - academy.claude.com
       - admin.claude.com
-      - alignment.anthropic.com
       - anthropic.com
       - assets.anthropic.com
       - assets.claude.com
-      - brand.anthropic.com
       - claude.anthropic.com
       - claudeusercontent.com
       - console.anthropic.com
@@ -142,6 +342,35 @@ services:
       - a-cdn.anthropic.com
     addresses:
       - 34.36.57.103
+  - name: "Claude — GeoHide"
+    names:
+      - api.anthropic.com
+      - brand.anthropic.com
+      - bridge.claudeusercontent.com
+      - claude.com
+      - code.claude.com
+      - console.claude.ai
+      - platform.claude.com
+      - s-cdn.anthropic.com
+      - www.claude.ai
+    addresses:
+      - 37.221.93.128
+  - name: "Claude — GeoHide"
+    names:
+      - a.claude.ai
+      - alignment.anthropic.com
+      - claude.ai
+      - econ-index.mcp.claude.com
+      - frame.claudeusercontent.com
+      - hcls.mcp.claude.com
+      - mcp-proxy.anthropic.com
+      - plaid.mcp.claude.com
+      - pubmed.mcp.claude.com
+      - status.claude.ai
+      - support.claude.com
+      - www.claudeusercontent.com
+    addresses:
+      - 45.131.64.204
   - name: "Claude — Malw.link"
     names:
       - docs.anthropic.com
@@ -149,51 +378,283 @@ services:
       - www.anthropic.com
     addresses:
       - 160.79.104.10
+  - name: "ClickUp — GeoHide"
+    names:
+      - clickup.com
+      - www.clickup.com
+    addresses:
+      - 37.221.93.128
+  - name: "CoreWeave — GeoHide"
+    names:
+      - www.coreweave.com
+    addresses:
+      - 45.131.64.204
+  - name: "Corsair — GeoHide"
+    names:
+      - corsair.com
+      - www.corsair.com
+    addresses:
+      - 45.131.64.204
+  - name: "Crunchyroll — GeoHide"
+    names:
+      - www.crunchyroll.com
+    addresses:
+      - 45.131.64.204
+  - name: "Crunchyroll — GeoHide"
+    names:
+      - crunchyroll.com
+    addresses:
+      - 37.221.93.128
+  - name: "Cummins — GeoHide"
+    names:
+      - www.cummins.com
+    addresses:
+      - 45.131.64.204
+  - name: "Cummins — GeoHide"
+    names:
+      - cummins.com
+    addresses:
+      - 37.221.93.128
+  - name: "Cursor — GeoHide"
+    names:
+      - agentn.api2.cursor.sh
+      - api2.cursor.sh
+      - api3.cursor.sh
+      - api4.cursor.sh
+      - authenticate.cursor.sh
+      - authenticator.cursor.sh
+      - cursor.com
+      - repo42.cursor.sh
+      - www.cursor.com
+    addresses:
+      - 37.221.93.128
+  - name: "Cursor — GeoHide"
+    names:
+      - cursor-cdn.com
+      - origin.cursor.com
+      - us-only.gcpp.cursor.sh
+    addresses:
+      - 45.131.64.204
+  - name: "DeepL — GeoHide"
+    names:
+      - auth.deepl.com
+      - clearance.deepl.com
+      - community-auth.deepl.com
+      - deepl.com
+      - developers.deepl.com
+      - errortracking.deepl.com
+      - home.deepl.com
+      - ita-free.app.deepl.com
+      - ita-free.www.deepl.com
+      - login-wall.deepl.com
+      - support.deepl.com
+      - w.deepl.com
+    addresses:
+      - 45.131.64.204
+  - name: "DeepL — GeoHide"
+    names:
+      - api-free.deepl.com
+      - api.deepl.com
+      - backend.deepl.com
+      - checkout.www.deepl.com
+      - dict-audio.deepl.com
+      - gtm.deepl.com
+      - hs.deepl.com
+      - internal.deepl.com
+      - jobs.deepl.com
+      - oneshot-free.www.deepl.com
+      - ott.deepl.com
+      - s.deepl.com
+      - shield.deepl.com
+      - sl.deepl.com
+      - static.deepl.com
+      - write-free.www.deepl.com
+      - www.deepl.com
+    addresses:
+      - 37.221.93.128
+  - name: "Deezer — GeoHide"
+    names:
+      - account.deezer.com
+      - ansync.deezer.com
+      - api-websub.deezer.com
+      - auth.deezer.com
+      - backstage.deezer.com
+      - deezer.com
+      - games-servers.deezer.com
+      - gcast.deezer.com
+      - hhe.deezer.com
+      - m.deezer.com
+      - mydeezerstory.deezer.com
+      - papi.deezer.com
+      - payment.deezer.com
+      - preview.deezer.com
+      - queue.deezer.com
+      - research.deezer.com
+      - shaker.deezer.com
+      - tv2.deezer.com
+      - vdp.deezer.com
+      - www.deezer.com
+    addresses:
+      - 45.131.64.204
+  - name: "Deezer — GeoHide"
+    names:
+      - activation.deezer.com
+      - api.deezer.com
+      - bo-partners.deezer.com
+      - creators.deezer.com
+      - creatorsupport.deezer.com
+      - dalida.deezer.com
+      - dev-gcast.deezer.com
+      - homepod.deezer.com
+      - oauth.deezer.com
+      - partners.deezer.com
+      - pay.deezer.com
+      - pipe.deezer.com
+      - platform.deezer.com
+      - podcasters.deezer.com
+      - preprod-preview.deezer.com
+      - support.deezer.com
+      - webviews.deezer.com
+      - wellbeing.deezer.com
+      - widget.deezer.com
+      - ws.deezer.com
+      - zen.deezer.com
+    addresses:
+      - 37.221.93.128
   - name: "Deezer — GeoHide"
     names:
       - weight-images.deezer.com
     addresses:
       - 184.51.88.56
+  - name: "Dola (Cici) — GeoHide"
+    names:
+      - cici.com
+      - dola.com
+      - www.cici.com
+    addresses:
+      - 45.131.64.204
+  - name: "Dola (Cici) — GeoHide"
+    names:
+      - www.dola.com
+    addresses:
+      - 37.221.93.128
+  - name: "Dyson — GeoHide"
+    names:
+      - dyson.com
+    addresses:
+      - 37.221.93.128
   - name: "Dyson — Malw.link"
     names:
       - dyson.de
       - dyson.se
     addresses:
-      - 162.159.142.173
+      - 172.66.2.169
   - name: "ElevenLabs — AstraCat"
     names:
       - elevenmusic.io
       - www.elevenmusic.io
     addresses:
       - 35.190.88.92
+  - name: "ElevenLabs — GeoHide"
+    names:
+      - api.elevenlabs.io
+      - api.us.elevenlabs.io
+      - payload.elevenlabs.io
+    addresses:
+      - 45.131.64.204
+  - name: "ElevenLabs — GeoHide"
+    names:
+      - elevenlabs.io
+      - elevenreader.io
+      - help.elevenlabs.io
+      - try.elevenlabs.io
+      - www.elevenlabs.io
+    addresses:
+      - 37.221.93.128
   - name: "Elgato — AstraCat"
     names:
       - elgato.com
     addresses:
       - 3.174.2.9
-  - name: "Gemini AI — Malw.link"
+  - name: "Elgato — GeoHide"
     names:
-      - bard.google.com
+      - www.elgato.com
     addresses:
-      - 142.251.151.2
-  - name: "Gemini AI — Malw.link"
+      - 45.131.64.204
+  - name: "Fitbit — GeoHide"
     names:
-      - developerprofiles-pa.googleapis.com
+      - fitbit-pa.googleapis.com
+      - fitbit.google.com
     addresses:
-      - 172.217.112.4
-  - name: "Gemini AI — Malw.link"
+      - 37.221.93.128
+  - name: "Fitbit — GeoHide"
     names:
-      - deepmind.com
-      - deepmind.google
+      - api.fitbit.com
+      - fitbitvestibuleshim-pa.googleapis.com
     addresses:
-      - 216.239.34.21
-  - name: "Gemini AI — Malw.link"
+      - 45.131.64.204
+  - name: "Formula 1 — GeoHide"
     names:
-      - flow.google
-      - generativeai.google
-      - www.flow.google
+      - www.formula1.com
     addresses:
-      - 216.239.32.29
+      - 37.221.93.128
+  - name: "Formula 1 — GeoHide"
+    names:
+      - formula1.com
+    addresses:
+      - 45.131.64.204
+  - name: "Framer — GeoHide"
+    names:
+      - framer.com
+      - www.framer.com
+    addresses:
+      - 37.221.93.128
+  - name: "Game8 — GeoHide"
+    names:
+      - game8.co
+      - game8.jp
+      - www.game8.jp
+    addresses:
+      - 37.221.93.128
+  - name: "Game8 — GeoHide"
+    names:
+      - game8.co.jp
+      - www.game8.co.jp
+    addresses:
+      - 45.131.64.204
+  - name: "Gemini AI — GeoHide"
+    names:
+      - aisandbox-pa.googleapis.com
+      - aistudio.google.com
+      - aitestkitchen.withgoogle.com
+      - alkalimakersuite-pa.clients6.google.com
+      - antigravity.google
+      - geminiweb-pa.clients.google.com
+      - notebooklm.google.com
+      - proactivebackend-pa.googleapis.com
+      - robinfrontend-pa.googleapis.com
+      - stitch.withgoogle.com
+      - webchannel-alkalimakersuite-pa.clients6.google.com
+    addresses:
+      - 37.221.93.128
+  - name: "Gemini AI — GeoHide"
+    names:
+      - apis.google.com
+      - assistant-s3-pa.googleapis.com
+      - daily-cloudcode-pa.googleapis.com
+      - gemini.google.com
+      - geminiweb-pa.clients6.google.com
+      - generativelanguage.googleapis.com
+      - jules.google.com
+      - labs.google
+      - notebook.google.com
+    addresses:
+      - 45.131.64.204
+  - name: "Gemini AI — GeoHide"
+    names:
+      - suggestqueries.google.com
+    addresses:
+      - 142.251.39.142
   - name: "Gemini AI — Malw.link"
     names:
       - alkalicore-pa.clients6.google.com
@@ -204,9 +665,21 @@ services:
       - 142.251.14.95
   - name: "Gemini AI — Malw.link"
     names:
-      - geller-pa.googleapis.com
+      - deepmind.google
     addresses:
-      - 172.217.114.4
+      - 216.239.34.21
+  - name: "Gemini AI — Malw.link"
+    names:
+      - developerprofiles-pa.googleapis.com
+      - geller-pa.googleapis.com
+      - notebooklm-pa.googleapis.com
+    addresses:
+      - 172.217.113.4
+  - name: "Gemini AI — Malw.link"
+    names:
+      - deepmind.com
+    addresses:
+      - 216.239.32.21
   - name: "Gemini AI — Malw.link"
     names:
       - gemini.google
@@ -214,9 +687,26 @@ services:
       - 216.239.32.61
   - name: "Gemini AI — Malw.link"
     names:
+      - ai.google.dev
+    addresses:
+      - 142.251.14.101
+  - name: "Gemini AI — Malw.link"
+    names:
+      - bard.google.com
+    addresses:
+      - 142.251.151.2
+  - name: "Gemini AI — Malw.link"
+    names:
+      - flow.google
+      - generativeai.google
+      - www.flow.google
+    addresses:
+      - 216.239.32.29
+  - name: "Gemini AI — Malw.link"
+    names:
       - labs.google.com
     addresses:
-      - 192.178.183.102
+      - 192.178.183.101
   - name: "Gemini AI — Malw.link"
     names:
       - jules.google
@@ -226,24 +716,14 @@ services:
       - 216.239.32.27
   - name: "Gemini AI — Malw.link"
     names:
-      - ai.google.dev
-    addresses:
-      - 142.251.14.101
-  - name: "Gemini AI — Malw.link"
-    names:
       - lookerstudio.google.com
     addresses:
-      - 192.178.183.101
-  - name: "Gemini AI — Malw.link"
-    names:
-      - opal.google
-    addresses:
-      - 34.8.221.189
+      - 192.178.183.102
   - name: "Gemini AI — Malw.link"
     names:
       - makersuite.google.com
     addresses:
-      - 142.251.20.113
+      - 142.251.20.100
   - name: "Gemini AI — Malw.link"
     names:
       - opal.withgoogle.com
@@ -251,51 +731,36 @@ services:
       - 34.49.76.124
   - name: "Gemini AI — Malw.link"
     names:
-      - suggestqueries.google.com
-    addresses:
-      - 142.251.110.102
-  - name: "Gemini AI — Malw.link"
-    names:
-      - apis.google.com
-    addresses:
-      - 192.178.220.102
-  - name: "Gemini AI — Malw.link"
-    names:
       - opal.google.com
     addresses:
-      - 142.251.20.102
+      - 142.251.20.113
+  - name: "Gemini AI — Malw.link"
+    names:
+      - opal.google
+    addresses:
+      - 34.8.221.189
   - name: "Gemini AI — Malw.link"
     names:
       - aicode.googleapis.com
       - notebook-pa.googleapis.com
-      - notebooklm-pa.googleapis.com
     addresses:
-      - 172.217.115.4
+      - 172.217.114.4
   - name: "Gemini AI — Malw.link"
     names:
       - flowmusic.app
+      - www.flowmusic.app
     addresses:
       - 104.26.2.189
+  - name: "Gemini AI — Malw.link"
+    names:
+      - datastudio.google.com
+    addresses:
+      - 142.251.110.102
   - name: "Gemini AI — Malw.link"
     names:
       - www.antigravity.google
     addresses:
       - 34.111.134.1
-  - name: "Gemini AI — Malw.link"
-    names:
-      - datastudio.google.com
-    addresses:
-      - 142.251.110.113
-  - name: "Gemini AI — Malw.link"
-    names:
-      - www.flowmusic.app
-    addresses:
-      - 172.67.68.145
-  - name: "Gemini AI — Malw.link"
-    names:
-      - geminiweb-pa.clients.google.com
-    addresses:
-      - 192.179.22.100
   - name: "Gemini AI — Zapret DNS"
     names:
       - o.pki.goog
@@ -303,19 +768,24 @@ services:
       - 209.85.233.94
   - name: "GitHub — каталог Zapret"
     names:
-      - github.com
+      - camo.githubassets.com
     addresses:
-      - 140.82.121.4
+      - 185.199.108.154
   - name: "GitHub — каталог Zapret"
     names:
       - github.githubassets.com
     addresses:
-      - 185.199.109.215
+      - 185.199.108.215
   - name: "GitHub — каталог Zapret"
     names:
-      - camo.githubassets.com
+      - github.com
     addresses:
-      - 185.199.109.154
+      - 140.82.121.4
+  - name: "GitHub Copilot — GeoHide"
+    names:
+      - api.individual.githubcopilot.com
+    addresses:
+      - 37.221.93.128
   - name: "GitHub загрузки/картинки — каталог Zapret"
     names:
       - avatars.githubusercontent.com
@@ -339,20 +809,10 @@ services:
       - 146.75.22.132
   - name: "Grok — DNS-AI"
     names:
-      - grok.x.ai
-      - www.x.ai
-    addresses:
-      - 104.18.18.80
-  - name: "Grok — DNS-AI"
-    names:
       - docs.x.ai
+      - grok.x.ai
     addresses:
       - 104.18.19.80
-  - name: "Grok — DNS-AI"
-    names:
-      - www.grok.com
-    addresses:
-      - 104.18.29.234
   - name: "Grok — DNS-AI"
     names:
       - livekit.grok.com
@@ -360,14 +820,107 @@ services:
       - 35.227.192.44
   - name: "Grok — DNS-AI"
     names:
+      - www.grok.com
+    addresses:
+      - 104.18.28.234
+  - name: "Grok — DNS-AI"
+    names:
+      - www.x.ai
+    addresses:
+      - 104.18.18.80
+  - name: "Grok — DNS-AI"
+    names:
       - trust.x.ai
     addresses:
-      - 104.18.26.175
+      - 104.18.27.175
+  - name: "Grok — GeoHide"
+    names:
+      - api.x.ai
+      - eu-west-1.api.x.ai
+      - us-east-1.api.x.ai
+    addresses:
+      - 37.221.93.128
+  - name: "Grok — GeoHide"
+    names:
+      - assets.grok.com
+      - grok.com
+      - jf.x.ai
+      - us-west-1.api.x.ai
+    addresses:
+      - 45.131.64.204
+  - name: "Groq — GeoHide"
+    names:
+      - api.groq.com
+      - console.groq.com
+    addresses:
+      - 45.131.64.204
+  - name: "Guilded — GeoHide"
+    names:
+      - guilded.gg
+    addresses:
+      - 45.131.64.204
+  - name: "Guilded — GeoHide"
+    names:
+      - www.guilded.gg
+    addresses:
+      - 37.221.93.128
+  - name: "Hume AI — GeoHide"
+    names:
+      - www.hume.ai
+    addresses:
+      - 37.221.93.128
+  - name: "IKEA — GeoHide"
+    names:
+      - ikea.com
+      - www.ikea.com
+    addresses:
+      - 45.131.64.204
+  - name: "Imgur — GeoHide"
+    names:
+      - api.imgur.com
+    addresses:
+      - 45.131.64.204
   - name: "Intel — Malw.link"
     names:
       - intel.com
     addresses:
       - 13.91.95.74
+  - name: "JetBrains — GeoHide"
+    names:
+      - account.jetbrains.com
+      - api.jetbrains.ai
+      - codewithme-lobby-production.api.jetbrains.com
+      - datalore.jetbrains.com
+      - download.jetbrains.com
+      - slack-mps.jetbrains.com
+      - teamcity.jetbrains.com
+    addresses:
+      - 37.221.93.128
+  - name: "JetBrains — GeoHide"
+    names:
+      - code-with-me.jetbrains.com
+      - codewithme-lobby-staging.api.jetbrains.com
+      - data.services.jetbrains.com
+      - plugins.jetbrains.com
+      - slack.jetbrains.com
+    addresses:
+      - 45.131.64.204
+  - name: "JetBrains — Malw.link"
+    names:
+      - adobe.fls.jetbrains.com
+      - amazon.fls.jetbrains.com
+      - cai.jetbrains.com
+      - dunnhumby.fls.jetbrains.com
+      - renew-your-ssl-certificate.jetbrains.com
+      - skyscanner.fls.jetbrains.com
+      - sv.fls.jetbrains.com
+    addresses:
+      - 52.50.221.0
+  - name: "JetBrains — Malw.link"
+    names:
+      - blog.jetbrains.com
+    addresses:
+      - 13.32.121.101
   - name: "JetBrains — Malw.link"
     names:
       - academy.jetbrains.com
@@ -387,27 +940,14 @@ services:
       - jbstats.jetbrains.com
       - mta-sts.jetbrains.com
       - package-search.jetbrains.com
-      - slack-mps.jetbrains.com
-      - slack.jetbrains.com
       - upsource.jetbrains.com
     addresses:
       - 34.78.67.165
   - name: "JetBrains — Malw.link"
     names:
-      - blog.jetbrains.com
+      - download-cdn.jetbrains.com
     addresses:
-      - 13.32.121.118
-  - name: "JetBrains — Malw.link"
-    names:
-      - adobe.fls.jetbrains.com
-      - amazon.fls.jetbrains.com
-      - cai.jetbrains.com
-      - code2art.jetbrains.com
-      - dunnhumby.fls.jetbrains.com
-      - jb-team.fls.jetbrains.com
-      - skyscanner.fls.jetbrains.com
-    addresses:
-      - 52.50.221.0
+      - 18.245.60.127
   - name: "JetBrains — Malw.link"
     names:
       - cloudconfig.jetbrains.com
@@ -420,17 +960,6 @@ services:
       - 52.222.236.62
   - name: "JetBrains — Malw.link"
     names:
-      - download-cdn.jetbrains.com
-    addresses:
-      - 18.245.60.77
-  - name: "JetBrains — Malw.link"
-    names:
-      - ea.jetbrains.com
-      - oauth.account.jetbrains.com
-    addresses:
-      - 99.80.51.179
-  - name: "JetBrains — Malw.link"
-    names:
       - geo2.datalore.jetbrains.com
       - tiles.datalore.jetbrains.com
       - tiles2.datalore.jetbrains.com
@@ -438,9 +967,14 @@ services:
       - 34.249.234.158
   - name: "JetBrains — Malw.link"
     names:
+      - ea.jetbrains.com
+    addresses:
+      - 34.240.120.87
+  - name: "JetBrains — Malw.link"
+    names:
       - index-cdn.jetbrains.com
     addresses:
-      - 18.64.211.114
+      - 18.64.211.44
   - name: "JetBrains — Malw.link"
     names:
       - hub.jetbrains.com
@@ -448,24 +982,16 @@ services:
       - 108.128.242.132
   - name: "JetBrains — Malw.link"
     names:
-      - datalore-forum.jetbrains.com
+      - code2art.jetbrains.com
+      - jb-team.fls.jetbrains.com
+      - spotify.fls.jetbrains.com
     addresses:
-      - 52.16.11.100
+      - 34.253.238.102
   - name: "JetBrains — Malw.link"
     names:
       - jetbrains.com
     addresses:
-      - 3.167.227.89
-  - name: "JetBrains — Malw.link"
-    names:
-      - lp.jetbrains.com
-    addresses:
-      - 3.171.214.18
-  - name: "JetBrains — Malw.link"
-    names:
-      - marketplace.jetbrains.com
-    addresses:
-      - 18.245.86.120
+      - 3.167.227.123
   - name: "JetBrains — Malw.link"
     names:
       - jetpeople.jetbrains.com
@@ -473,43 +999,45 @@ services:
       - 54.247.121.209
   - name: "JetBrains — Malw.link"
     names:
-      - resharper-plugins.jetbrains.com
+      - marketplace.jetbrains.com
     addresses:
-      - 3.160.150.74
+      - 18.245.86.120
   - name: "JetBrains — Malw.link"
     names:
-      - renew-your-ssl-certificate.jetbrains.com
-      - spotify.fls.jetbrains.com
+      - oauth.account.jetbrains.com
     addresses:
-      - 52.213.162.214
+      - 99.80.51.179
+  - name: "JetBrains — Malw.link"
+    names:
+      - resharper-plugins.jetbrains.com
+    addresses:
+      - 3.160.150.57
+  - name: "JetBrains — Malw.link"
+    names:
+      - datalore-forum.jetbrains.com
+    addresses:
+      - 52.16.11.100
+  - name: "JetBrains — Malw.link"
+    names:
+      - myjetbrains.com
+    addresses:
+      - 13.33.187.37
   - name: "JetBrains — Malw.link"
     names:
       - sales.jetbrains.com
-      - support.jetbrains.com
       - teamcity-support.jetbrains.com
     addresses:
-      - 216.198.53.11
+      - 216.198.54.11
   - name: "JetBrains — Malw.link"
     names:
-      - sv.fls.jetbrains.com
-      - zillow.fls.jetbrains.com
+      - jetarchive.jetbrains.com
     addresses:
-      - 34.253.238.102
-  - name: "JetBrains — Malw.link"
-    names:
-      - uploads.jetbrains.com
-    addresses:
-      - 18.239.83.129
+      - 3.174.46.21
   - name: "JetBrains — Malw.link"
     names:
       - www.jetbrains.com
     addresses:
-      - 54.192.35.116
-  - name: "JetBrains — Malw.link"
-    names:
-      - uploads.services.jetbrains.com
-    addresses:
-      - 13.226.244.9
+      - 54.192.35.115
   - name: "JetBrains — Malw.link"
     names:
       - view.datalore.jetbrains.com
@@ -522,9 +1050,24 @@ services:
       - 63.33.88.220
   - name: "JetBrains — Malw.link"
     names:
+      - support.jetbrains.com
+    addresses:
+      - 216.198.53.11
+  - name: "JetBrains — Malw.link"
+    names:
       - slack-bdt.mau.jetbrains.com
     addresses:
       - 18.66.147.119
+  - name: "JetBrains — Malw.link"
+    names:
+      - uploads.jetbrains.com
+    addresses:
+      - 18.239.83.111
+  - name: "JetBrains — Malw.link"
+    names:
+      - uploads.services.jetbrains.com
+    addresses:
+      - 13.226.244.15
   - name: "JetBrains — Malw.link"
     names:
       - www.myjetbrains.com
@@ -532,19 +1075,102 @@ services:
       - 52.28.82.191
   - name: "JetBrains — Malw.link"
     names:
-      - jetarchive.jetbrains.com
+      - lp.jetbrains.com
     addresses:
-      - 3.174.46.21
-  - name: "Manus — DNS-AI"
+      - 3.171.214.49
+  - name: "JetBrains — Malw.link"
+    names:
+      - zillow.fls.jetbrains.com
+    addresses:
+      - 52.213.162.214
+  - name: "LEGO — GeoHide"
+    names:
+      - lego.com
+    addresses:
+      - 45.131.64.204
+  - name: "Linear.app — GeoHide"
+    names:
+      - client-api.linear.app
+      - linear.app
+      - s.linear.app
+      - www.linear.app
+    addresses:
+      - 45.131.64.204
+  - name: "Linear.app — GeoHide"
+    names:
+      - constellation.linear.app
+      - uploads.linear.app
+    addresses:
+      - 37.221.93.128
+  - name: "Make — GeoHide"
+    names:
+      - www.make.com
+    addresses:
+      - 37.221.93.128
+  - name: "Make — GeoHide"
+    names:
+      - make.com
+    addresses:
+      - 45.131.64.204
+  - name: "Makita — GeoHide"
+    names:
+      - makita.ca
+      - makita.cl
+      - makita.com.au
+      - www.makita.cl
+      - www.makita.com.tw
+      - www.makita.sk
+      - www.makitalatinamerica.com
+    addresses:
+      - 37.221.93.128
+  - name: "Makita — GeoHide"
+    names:
+      - makita.co.nz
+      - makita.com.kh
+      - makita.com.tw
+      - makita.sk
+      - makitalatinamerica.com
+      - www.makita.co.nz
+      - www.makita.com.au
+    addresses:
+      - 45.131.64.204
+  - name: "MangaLib — GeoHide"
+    names:
+      - api.cdnlibs.org
+    addresses:
+      - 45.131.64.204
+  - name: "Manus — GeoHide"
     names:
       - files.manuscdn.com
     addresses:
-      - 143.204.238.88
+      - 45.131.64.204
+  - name: "Manus — GeoHide"
+    names:
+      - api.manus.im
+      - manus.im
+    addresses:
+      - 37.221.93.128
   - name: "Microsoft (Copilot, Designer, Xbox) — DNS-AI"
     names:
       - ecs.office.com
     addresses:
-      - 52.123.129.14
+      - 52.123.128.14
+  - name: "Microsoft (Copilot, Designer, Xbox) — DNS-AI"
+    names:
+      - xgpuweb.gssv-play-prod.xboxlive.com
+      - xgpuwebf2p.gssv-play-prod.xboxlive.com
+    addresses:
+      - 51.12.31.0
+  - name: "Microsoft (Copilot, Designer, Xbox) — GeoHide"
+    names:
+      - rewards.bing.com
+    addresses:
+      - 37.221.93.128
+  - name: "Microsoft (Copilot, Designer, Xbox) — GeoHide"
+    names:
+      - copilot.microsoft.com
+    addresses:
+      - 45.131.64.204
   - name: "Microsoft (Copilot, Designer, Xbox) — Malw.link"
     names:
       - xboxdesignlab.xbox.com
@@ -552,20 +1178,9 @@ services:
       - 151.101.193.124
   - name: "Microsoft (Copilot, Designer, Xbox) — XBOX DNS"
     names:
-      - xgpuwebf2p.gssv-play-prod.xboxlive.com
-    addresses:
-      - 20.50.2.84
-  - name: "Microsoft (Copilot, Designer, Xbox) — XBOX DNS"
-    names:
       - edgeservices.bing.com
     addresses:
-      - 184.51.252.54
-  - name: "Microsoft (Copilot, Designer, Xbox) — XBOX DNS"
-    names:
-      - xgpuweb.gssv-play-prod.xboxlive.com
-      - xsts.auth.xboxlive.com
-    addresses:
-      - 87.228.47.196
+      - 184.51.252.33
   - name: "Microsoft (Copilot, Designer, Xbox) — XBOX DNS"
     names:
       - sydney.bing.com
@@ -573,39 +1188,370 @@ services:
       - 150.171.28.10
   - name: "Microsoft (Copilot, Designer, Xbox) — XBOX DNS"
     names:
+      - xsts.auth.xboxlive.com
+    addresses:
+      - 87.228.47.196
+  - name: "Microsoft (Copilot, Designer, Xbox) — XBOX DNS"
+    names:
       - designer.microsoft.com
     addresses:
       - 23.210.168.176
+  - name: "Modivo — GeoHide"
+    names:
+      - img.modivo.cloud
+      - modivo.pl
+    addresses:
+      - 37.221.93.128
+  - name: "Modivo — GeoHide"
+    names:
+      - www.modivo.pl
+    addresses:
+      - 45.131.64.204
+  - name: "MongoDB — GeoHide"
+    names:
+      - api.blue.mongodb.com
+      - mongodb.com
+    addresses:
+      - 45.131.64.204
+  - name: "Monica — GeoHide"
+    names:
+      - monica.im
+      - www.monica.im
+    addresses:
+      - 37.221.93.128
+  - name: "Naukri — GeoHide"
+    names:
+      - aeronube.csm.naukri.com
+      - apis.naukri.com
+      - assessment.nc.naukri.com
+      - autodiscover.csm.naukri.com
+      - ccs-service.naukri.com
+      - chatclient.naukri.com
+      - communication.naukri.com
+      - cps.naukri.com
+      - csmmail.naukri.com
+      - e-learning.naukri.com
+      - fflms.naukri.com
+      - freesearch.naukri.com
+      - hiring.naukri.com
+      - m9.naukri.com
+      - mailersystem.naukri.com
+      - mailtracking.naukri.com
+      - media.naukri.com
+      - mobile.naukri.com
+      - my.naukri.com
+      - notifications.naukri.com
+      - np.naukimg.com
+      - pg.naukri.com
+      - posting.naukri.com
+      - rdxfootmark.naukri.com
+      - recruit.naukri.com
+      - recruiters.naukri.com
+      - recruiterzone.naukri.com
+      - referral.naukri.com
+      - resbilling.naukri.com
+      - restservices.naukri.com
+      - resume.naukri.com
+      - rmsbulkupload.naukri.com
+      - rmsmail.naukri.com
+      - staging.contest.nc.naukri.com
+      - static.staging.assessment.nc.naukri.com
+      - suggest.naukri.com
+      - suggestor.naukri.com
+      - trust.naukri.com
+      - verify.naukri.com
+      - w16.naukri.com
+      - w4.naukri.com
+      - webhooks.naukri.com
+      - www.naukri.com
+    addresses:
+      - 45.131.64.204
+  - name: "Naukri — GeoHide"
+    names:
+      - apply.naukri.com
+      - blogs.naukri.com
+      - chatbot.naukri.com
+      - chatclient-mobile.naukri.com
+      - cm.naukri.com
+      - companies.naukri.com
+      - corp.naukri.com
+      - csm.naukri.com
+      - echo.naukri.com
+      - engineering.naukri.com
+      - enterprise.naukri.com
+      - filevalidation.naukri.com
+      - insights.naukri.com
+      - jatracking.naukri.com
+      - jobsearch.naukri.com
+      - learning.naukri.com
+      - login.naukri.com
+      - login.recruit.naukri.com
+      - m.naukri.com
+      - maestrorecruiter.naukri.com
+      - naukri.com
+      - naukrirecruiter.naukri.com
+      - productupdates.naukri.com
+      - pt.naukri.com
+      - pulse.naukri.com
+      - recruiterfaq.naukri.com
+      - recruitersurvey.naukri.com
+      - resdex.naukri.com
+      - resht.naukri.com
+      - rms.naukri.com
+      - staging.assessment.nc.naukri.com
+      - staging.fn-hackathon-ui.nc.naukri.com
+      - staging.onlinetest.nc.naukri.com
+      - streamgenai.naukri.com
+      - w5.naukri.com
+      - whitehat.naukri.com
+      - wtg.csm.naukri.com
+    addresses:
+      - 37.221.93.128
   - name: "Naukri — GeoHide"
     names:
       - assessments.nc.naukri.com
     addresses:
       - 172.202.104.163
+  - name: "Notion — GeoHide"
+    names:
+      - app.notion.com
+      - calendar.notion.com
+      - calendar.notion.so
+      - notion.com
+      - www.notion.com
+    addresses:
+      - 45.131.64.204
+  - name: "Notion — GeoHide"
+    names:
+      - notion.so
+      - www.notion.so
+    addresses:
+      - 37.221.93.128
+  - name: "Nvidia — GeoHide"
+    names:
+      - developer.nvidia.com
+    addresses:
+      - 37.221.93.128
+  - name: "Nvidia — GeoHide"
+    names:
+      - build.nvidia.com
+    addresses:
+      - 45.131.64.204
   - name: "Nvidia — Malw.link"
     names:
       - ngc.nvidia.com
     addresses:
-      - 54.192.35.108
+      - 54.192.35.58
+  - name: "OpenCode — GeoHide"
+    names:
+      - www.opencode.ai
+    addresses:
+      - 45.131.64.204
+  - name: "OpenRouter — GeoHide"
+    names:
+      - eu.openrouter.ai
+      - openrouter.ai
+      - us.openrouter.ai
+    addresses:
+      - 37.221.93.128
+  - name: "OpenRouter — GeoHide"
+    names:
+      - www.openrouter.ai
+    addresses:
+      - 45.131.64.204
+  - name: "Oracle — GeoHide"
+    names:
+      - oracle.com
+    addresses:
+      - 45.131.64.204
+  - name: "Posthog — GeoHide"
+    names:
+      - eu.posthog.com
+    addresses:
+      - 37.221.93.128
+  - name: "Pump.fun — GeoHide"
+    names:
+      - images.pump.fun
+    addresses:
+      - 45.131.64.204
+  - name: "Pump.fun — GeoHide"
+    names:
+      - frontend-api-v3.pump.fun
+      - pump.fun
+      - swap-api.pump.fun
+    addresses:
+      - 37.221.93.128
+  - name: "Qwant — GeoHide"
+    names:
+      - qwant.com
+      - www.qwant.com
+    addresses:
+      - 45.131.64.204
+  - name: "Reve — GeoHide"
+    names:
+      - app.reve.com
+      - preview.reve.art
+      - reve.com
+    addresses:
+      - 37.221.93.128
+  - name: "Reve — GeoHide"
+    names:
+      - www.reve.art
+      - www.reve.com
+    addresses:
+      - 45.131.64.204
   - name: "Rutor — каталог Zapret"
     names:
       - d.rutor.info
     addresses:
       - 193.46.255.29
+  - name: "Scribd — GeoHide"
+    names:
+      - scribd.com
+      - www.scribd.com
+      - www.scribdassets.com
+    addresses:
+      - 45.131.64.204
+  - name: "SketchUp — GeoHide"
+    names:
+      - sketchup.com
+      - sketchup.trimble.com
+    addresses:
+      - 45.131.64.204
+  - name: "SketchUp — GeoHide"
+    names:
+      - www.sketchup.com
+    addresses:
+      - 37.221.93.128
+  - name: "Spotify — GeoHide"
+    names:
+      - aet.spotify.com
+      - api.spotify.com
+      - login5.spotify.com
+    addresses:
+      - 45.131.64.204
+  - name: "Spotify — GeoHide"
+    names:
+      - accounts.spotify.com
+      - api-partner.spotify.com
+      - gew1-dealer.spotify.com
+      - gew1-spclient.spotify.com
+      - open.spotify.com
+      - spclient.wg.spotify.com
+      - spotify.com
+      - www.spotify.com
+    addresses:
+      - 37.221.93.128
+  - name: "Square — GeoHide"
+    names:
+      - api-global.squareup.com
+    addresses:
+      - 37.221.93.128
+  - name: "Square — GeoHide"
+    names:
+      - api.squareup.com
+    addresses:
+      - 45.131.64.204
+  - name: "Strava — GeoHide"
+    names:
+      - business.strava.com
+      - c.strava.com
+      - communityhub.strava.com
+      - email.strava.com
+      - email1.strava.com
+      - graphql.strava.com
+      - metro.strava.com
+      - mi.strava.com
+      - shop.strava.com
+      - status.strava.com
+      - store.strava.com
+      - stories.strava.com
+      - strava.com
+      - tiles.strava.com
+      - www.strava.com
+    addresses:
+      - 45.131.64.204
+  - name: "Strava — GeoHide"
+    names:
+      - cdn-1.strava.com
+      - content-a.strava.com
+      - links.strava.com
+      - support.strava.com
+    addresses:
+      - 37.221.93.128
+  - name: "Tailscale — GeoHide"
+    names:
+      - controlplane.tailscale.com
+    addresses:
+      - 45.131.64.204
+  - name: "TeamViewer — GeoHide"
+    names:
+      - dl.teamviewer.com
+      - download.teamviewer.com
+    addresses:
+      - 37.221.93.128
+  - name: "Trae.ai — GeoHide"
+    names:
+      - api-sg-central.trae.ai
+      - api.trae.ai
+      - trae-api-sg.mchost.guru
+    addresses:
+      - 37.221.93.128
   - name: "Trae.ai — Zapret DNS"
     names:
       - api16-normal-alisg.mchost.guru
     addresses:
       - 23.215.2.135
+  - name: "Tria.ge — GeoHide"
+    names:
+      - tria.ge
+      - www.tria.ge
+    addresses:
+      - 45.131.64.204
   - name: "Weather Underground — Zapret DNS"
     names:
       - wxug.com
     addresses:
       - 18.158.212.228
+  - name: "Windsurf — GeoHide"
+    names:
+      - codeium.com
+      - marketplace.windsurf.com
+      - web-backend.codeium.com
+      - windsurf-stable.codeium.com
+      - windsurf.com
+      - www.codeium.com
+    addresses:
+      - 45.131.64.204
+  - name: "Windsurf — GeoHide"
+    names:
+      - server.codeium.com
+      - unleash.codeium.com
+      - windsurf-telemetry.codeium.com
+    addresses:
+      - 37.221.93.128
+  - name: "Wix — GeoHide"
+    names:
+      - users.wix.com
+    addresses:
+      - 37.221.93.128
+  - name: "WorkOS — GeoHide"
+    names:
+      - api.workos.com
+    addresses:
+      - 45.131.64.204
+  - name: "Xerox — GeoHide"
+    names:
+      - www.xerox.com
+    addresses:
+      - 37.221.93.128
+  - name: "ZeroSSL — GeoHide"
+    names:
+      - app.zerossl.com
+    addresses:
+      - 45.131.64.204
   - name: "Превью YouTube — каталог Zapret"
     names:
-      - i.ytimg.com
-      - i9.ytimg.com
       - lh3.googleusercontent.com
-      - s.ytimg.com
     addresses:
       - 142.250.74.46
