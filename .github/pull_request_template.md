@@ -8,7 +8,7 @@
 
 ## Перед отправкой
 
-- [ ] `dotnet test` и `dotnet test gui/NetZapret.Gui.sln` проходят
+- [ ] `dotnet test`, `dotnet test gui/NetZapret.Gui.sln` и `dotnet test installer/NetZapret.Installer.sln -c Release -warnaserror` проходят
 - [ ] обе части собираются с `-warnaserror` (так собирает CI)
 - [ ] логика — в `src/`, а не в окне
 - [ ] в изменениях нет ссылок на подписки, отдельных ключей, `config\subscriptions.json`, `config\subscriptions\`, `config\warp.json`, `config\netzapret.json` и содержимого `runtime\`

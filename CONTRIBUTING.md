@@ -60,8 +60,9 @@ DNS-резолверы и протоколы туннеля через `NetZapre
 
 Перед запросом на слияние:
 
-- **проходят оба набора тестов** — `dotnet test` и
-  `dotnet test gui/NetZapret.Gui.sln`;
+- **проходят все три набора тестов** — ядро (`dotnet test`), окно
+  (`dotnet test gui/NetZapret.Gui.sln`) и веб-установщик
+  (`dotnet test installer/NetZapret.Installer.sln -c Release -warnaserror`);
 - **собирается без предупреждений** — CI собирает с `-warnaserror`,
   и предупреждение там становится ошибкой:
 
@@ -72,6 +73,17 @@ DNS-резолверы и протоколы туннеля через `NetZapre
   ```bash
   dotnet build gui/NetZapret.Gui/NetZapret.Gui.csproj -c Release -warnaserror
   ```
+
+  ```bash
+  dotnet test installer/NetZapret.Installer.sln -c Release -warnaserror
+  ```
+
+- **в изменениях нет личных файлов и резервных копий** — проверьте
+  `git status` (файлы вроде `config/rules.user.yaml.bak-*` не закрыты
+  `.gitignore`).
+
+Если вы работаете с ИИ-агентом (например, Antigravity), краткая выжимка
+этих правил лежит в [.agents/rules/contributing.md](.agents/rules/contributing.md).
 
 ### Как здесь пишут код
 
