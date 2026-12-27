@@ -60,6 +60,24 @@ public sealed class PresetNewnessTests
         Assert.Equal(["Default v5 (game filter)", "Default v1 (game filter)", "ALL TCP & UDP multisplit_stun"], theirs);
     }
 
+    /// <summary>Линейка V15 раскладывается от лёгкого к рискованному: Lite → обычный → Max.</summary>
+    [Fact]
+    public void V15_family_orders_lite_then_standard_then_max()
+    {
+        (string Name, string? Version)[] presets =
+        [
+            ("Universal V14", "2.29"),
+            ("Universal V15 Max", "2.30"),
+            ("Universal V15", "2.30"),
+            ("Universal V14 Lite", "2.29"),
+            ("Universal V15 Lite", "2.30"),
+        ];
+
+        Assert.Equal(
+            ["Universal V15 Lite", "Universal V15", "Universal V15 Max", "Universal V14 Lite", "Universal V14"],
+            PresetNewness.Order(presets, p => p.Name, p => p.Version).Select(p => p.Name));
+    }
+
     /// <summary>Без номера в имени решает версия шапки, как в макете владельца: Mega Lite 2.10 над Россией 2.03.</summary>
     [Fact]
     public void Without_a_number_the_header_version_decides()

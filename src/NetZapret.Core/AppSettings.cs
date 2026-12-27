@@ -132,8 +132,9 @@ public sealed record AppSettings
     /// <summary>Название пресета Zapret; <c>null</c> — не запускать десинк.</summary>
     /// <remarks>
     /// <para>
-    /// По умолчанию — Universal V14 Lite: он идёт в сборке и покрывает больше всего
-    /// случаев (включая YT FIX для зарубежных узлов YouTube и QUIC для Discord). Пустое значение означало бы, что при первом запуске десинк
+    /// По умолчанию — Universal V15 Lite: он идёт в сборке и покрывает больше всего
+    /// случаев (включая YT FIX для зарубежных узлов YouTube, QUIC для Discord и чистую
+    /// IP-секцию Cloudflare TCP с наложением 4pda). Пустое значение означало бы, что при первом запуске десинк
     /// молча не работает, а человек об этом узнаёт по неоткрывающимся сайтам.
     /// Если такого пресета нет, обзор состояния скажет об этом прямо.
     /// </para>
@@ -182,18 +183,27 @@ public sealed record AppSettings
     /// против 0/15). Полный V14 — те же правки поверх полного UDP от V13.
     /// </para>
     /// <para>
+    /// Был V14 Lite, стала тройка V15 (27.12): <c>Universal V15 Lite</c> (основной,
+    /// узкий UDP) и <c>Universal V15</c> (полный UDP) добавляют чистую IP-секцию
+    /// «Cloudflare TCP (IP)» (15 официальных IPv4 CIDR с <c>--filter-l7=tls,http</c>
+    /// и наложением 4pda: A/B/A 27.12 — 6/6 сломанных Cloudflare и 0/34 регрессий),
+    /// а <c>Universal V15 Max</c> добавляет рискованный широкий охват (<c>ipset-all</c>
+    /// с исключением РФ, DigitalOcean и OVH + подделка QUIC для Cloudflare и зарубежных сетей).
+    /// </para>
+    /// <para>
     /// Смена касается только новых установок. Настройки переживают обновление
     /// намеренно — в них работа человека, — поэтому у тех, кто уже запускался,
     /// останется прежний выбор, и меняется он в меню. Исключения — разовые
     /// переводы: всех на V11 Lite (<see cref="PresetOnce"/>, 03.10), с V11 Lite
     /// на V12 Lite (<see cref="LiteToV12Once"/>, 19.10), с V12 на V13
-    /// (<see cref="V12ToV13Once"/>, 10.11) и с V13 / V13 YT FIX на V14,
-    /// с V13 Lite на V14 Lite (<see cref="V13ToV14Once"/>, 07.12).
+    /// (<see cref="V12ToV13Once"/>, 10.11), с V13 / V13 YT FIX на V14 и с V13 Lite
+    /// на V14 Lite (<see cref="V13ToV14Once"/>, 07.12) и с V14 / V14 Lite на V15 / V15 Lite
+    /// (<see cref="V14ToV15Once"/>, 27.12).
     /// </para>
     /// </remarks>
     public string? PresetName { get; init; } = DefaultPresetName;
 
-    public const string DefaultPresetName = "Universal V14 Lite";
+    public const string DefaultPresetName = "Universal V15 Lite";
 
     /// <summary>Тег сервера либо <c>null</c> для автоподбора по задержке.</summary>
     public string? PreferredServer { get; init; }
@@ -1716,6 +1726,64 @@ public sealed record AppSettings
     }
 
     /// <summary>
+    /// Переведён ли пресет с V14 на V15 разовым переводом (27.12); <c>null</c> — настройки старше.
+    /// </summary>
+    public bool? PresetV15 { get; init; }
+
+    /// <summary>Пары разового перевода 27.12: с чего — на что (Max никому не навязывается).</summary>
+    private static readonly (string From, string To)[] V15Moves =
+    [
+        ("Universal V14 Lite", "Universal V15 Lite"),
+        ("Universal V14", "Universal V15"),
+    ];
+
+    /// <summary>
+    /// Разовый перевод с Universal V14 на V15 и с V14 Lite на V15 Lite (27.12).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// В V15 и V15 Lite добавлена чистая IP-секция «Cloudflare TCP (IP)» (15 официальных
+    /// IPv4 CIDR с <c>--filter-l7=tls,http</c> и наложением приветствия 4pda), которая
+    /// снимает заморозку 16–26 КБ на сайтах Cloudflare вне доменных списков пресета, не
+    /// трогая SYN и давая 0 регрессий на контрольных сайтах (живой A/B/A 27.12).
+    /// Подделки секций (<see cref="FakeSwaps"/>) копируются на целевой пресет; прежние
+    /// остаются. Прочие пресеты и выключенный десинк не трогаются; вернувшийся на V14
+    /// на нём и остаётся.
+    /// </para>
+    /// </remarks>
+    private static AppSettings V14ToV15Once(AppSettings read)
+    {
+        if (read.PresetV15 == true)
+            return read;
+
+        var name = read.PresetName;
+
+        foreach (var (from, to) in V15Moves)
+        {
+            if (string.Equals(read.PresetName, from, StringComparison.OrdinalIgnoreCase))
+                name = to;
+        }
+
+        var swaps = read.FakeSwaps.ToList();
+
+        foreach (var (from, to) in V15Moves)
+        {
+            foreach (var swap in read.FakeSwaps.Where(s => string.Equals(s.Preset, from, StringComparison.OrdinalIgnoreCase)))
+            {
+                bool taken = swaps.Any(s =>
+                    string.Equals(s.Preset, to, StringComparison.OrdinalIgnoreCase)
+                    && s.Section == swap.Section
+                    && s.Slot == swap.Slot);
+
+                if (!taken)
+                    swaps.Add(swap with { Preset = to });
+            }
+        }
+
+        return read with { PresetName = name, FakeSwaps = swaps, PresetV15 = true };
+    }
+
+    /// <summary>
     /// «Selective Routing» для настроек старше 21.10: включён, если пулы уже заведены.
     /// </summary>
     /// <remarks>
@@ -1823,7 +1891,7 @@ public sealed record AppSettings
     /// и следующее чтение перевело бы их ещё раз: включённый человеком game
     /// filter молча выключился бы.
     /// </remarks>
-    public static AppSettings Fresh => new() { WarpIsPath = true, GameFilterReset = true, PresetV11Lite = true, PresetV12Lite = true, PresetV13 = true, PresetV14 = true, RealityMlkemReset = true, DiscordVoiceDirectReset = true, ProgramRoutesV2Migrated = true };
+    public static AppSettings Fresh => new() { WarpIsPath = true, GameFilterReset = true, PresetV11Lite = true, PresetV12Lite = true, PresetV13 = true, PresetV14 = true, PresetV15 = true, RealityMlkemReset = true, DiscordVoiceDirectReset = true, ProgramRoutesV2Migrated = true };
 
     /// <summary>Есть ли выход кроме WARP: подписка или отдельные ключи.</summary>
     [JsonIgnore]
@@ -1898,7 +1966,7 @@ public sealed record AppSettings
                 SpareDnsServer = NormalizeOptionalDns(read.SpareDnsServer),
             };
 
-            return RealityMlkemOnce(WithoutServerDescriptions(SelectiveRoutingOnce(HomeWideOnce(V13ToV14Once(V12ToV13Once(LiteToV12Once(PresetOnce(GameFilterOnce(WarpAsPath(read))))))))));
+            return RealityMlkemOnce(WithoutServerDescriptions(SelectiveRoutingOnce(HomeWideOnce(V14ToV15Once(V13ToV14Once(V12ToV13Once(LiteToV12Once(PresetOnce(GameFilterOnce(WarpAsPath(read)))))))))));
         }
         catch (Exception)
         {

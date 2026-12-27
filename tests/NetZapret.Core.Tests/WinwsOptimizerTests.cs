@@ -440,11 +440,30 @@ public sealed class WinwsOptimizerTests : IDisposable
             Assert.Contains($"--hostlist={WinwsCommandLine.Forward(shield)}", built);
             Assert.Contains($"--hostlist-exclude={WinwsCommandLine.Forward(keep)}", built);
 
-            if (preset.Name.StartsWith("Universal V14", StringComparison.Ordinal))
+            if (preset.Name.StartsWith("Universal V14", StringComparison.Ordinal)
+                || preset.Name.StartsWith("Universal V15", StringComparison.Ordinal))
             {
-                // На Universal V14 статические мелкие списки переезжают в память, остаётся ≤ 5 файлов
-                // (щит ×2, russia-blacklist, ipset-ru, ipset-amazon), а лишние блобы и ramp сняты.
-                Assert.True(summary.FileListsAfter <= 5, $"{preset.Name}: осталось {summary.FileListsAfter} файлов");
+                bool isMax = preset.Name.EndsWith(" Max", StringComparison.Ordinal);
+
+                // На Universal V14/V15 статические мелкие списки переезжают в память даже в бюджете
+                // 30 800 знаков, остаётся ≤ 5 файлов (щит ×2, russia-blacklist, ipset-ru, ipset-amazon).
+                // У V15 Max больше адресных исключений (ipset-digitalocean, ipset-ru ×2), поэтому
+                // полный перенос в память проверяем и с реальным потолком @winws2-launch.args (≤ 7 файлов).
+                if (isMax)
+                {
+                    var builtRf = WinwsCommandLine.Build(preset, shield, own: [], keepList: keep).ToList();
+                    var rfSummary = WinwsOptimizer.Apply(
+                        builtRf,
+                        stagedRoot,
+                        [shield, keep],
+                        WinwsOptimizer.ResponseFileMaxCommandLineLength);
+                    Assert.True(rfSummary.FileListsAfter <= 7, $"{preset.Name} (@file): осталось {rfSummary.FileListsAfter} файлов");
+                }
+                else
+                {
+                    Assert.True(summary.FileListsAfter <= 5, $"{preset.Name}: осталось {summary.FileListsAfter} файлов");
+                }
+
                 Assert.True(summary.RemovedBlobs >= 50, $"{preset.Name}: убрано только {summary.RemovedBlobs} блобов");
                 Assert.True(summary.StrippedScaleRamps >= 5, $"{preset.Name}: снято только {summary.StrippedScaleRamps} ramp");
                 Assert.True(summary.AddedConntrackTimeouts);

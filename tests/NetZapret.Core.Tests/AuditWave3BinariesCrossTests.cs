@@ -756,6 +756,9 @@ public sealed class AuditWave3BinariesCrossTests : IDisposable
 
         var targetPresets = new[]
         {
+            "Universal V15.txt",
+            "Universal V15 Lite.txt",
+            "Universal V15 Max.txt",
             "Universal V14.txt",
             "Universal V14 Lite.txt",
             "Universal V13 Lite.txt",

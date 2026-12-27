@@ -880,7 +880,7 @@ public sealed class YoutubeTuneTests
             rules.Set(Core.Rules.MatchKind.HostList, "config/lists/i-ytimg.txt", Core.Rules.RoutingMode.Proxy);
             rules.Save();
 
-            var settings = new AppSettings
+            var settings = AppSettings.Fresh with
             {
                 PresetName = "Universal V14",
                 FakeSwaps = [new FakeSwap("Universal V14", "youtube.com (QUIC по имени)", 0, "fake_default_quic")],

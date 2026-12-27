@@ -5,8 +5,25 @@
 
 Пресеты и их формат — из [Zapret GUI](https://wiki.zapret.moe/), автор —
 loop-uh, лицензия MIT. Часть лежит здесь без изменений, часть изменена,
-Universal V8–V14, V11 Lite, V12 Lite, V13 Lite и V14 Lite собраны уже в этом проекте из тех же секций. Разбор —
+Universal V8–V15, V11–V15 Lite и V15 Max собраны уже в этом проекте из тех же секций. Разбор —
 в [docs/THIRD-PARTY.md](../docs/THIRD-PARTY.md).
+
+Universal V15 Lite, Universal V15 и Universal V15 Max (с 27.12) — линейка
+из трёх уровней поверх V14:
+- **Universal V15 Lite** (по умолчанию) и **Universal V15** — консервативные
+  пресеты (узкий и полный перехват UDP соответственно) с чистой IP-секцией
+  «Cloudflare TCP (IP)» (15 официальных IPv4 CIDR с `--filter-l7=tls,http` и
+  наложением приветствия `4pda.to`), которая снимает заморозку 16–26 КБ на
+  сайтах Cloudflare вне доменных списков пресета, не перехватывая `SYN` у
+  YouTube и `IP fallback` (живой A/B/A 27.12: 6/6 сломанных Cloudflare и 0/34
+  регрессий). Настройки с V14 и V14 Lite переводятся один раз на V15 и V15 Lite
+  (с выбранными подделками секций).
+- **Universal V15 Max** — рискованный вариант с максимальным охватом поверх
+  полного V15: широкий подвал TCP (`Cloudflare` 15 CIDR + `ipset-all.txt` с
+  наложением `4pda.to`, кроме РФ, DNS, локальных, DigitalOcean и OVH — по
+  замеру 27.12 `seqovl` ломает рабочие сайты на DigitalOcean и OVH), подделка
+  QUIC (`UDP 443`) для Cloudflare и `ipset-all`. Никому не навязывается —
+  выбирается вручную, если нужны сайты на Vercel/Netlify/Fastly без ручных правил.
 
 Universal V12 и V12 Lite (с 19.10) — V11 и V11 Lite с секцией «Hetzner TCP»
 над IP fallback: сетям Hetzner — наложение приветствия 4pda.to, рецепт

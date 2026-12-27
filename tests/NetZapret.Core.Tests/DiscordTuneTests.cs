@@ -1485,7 +1485,7 @@ public sealed class DiscordTuneTests
                 });
             userRules.Save();
 
-            var initialSettings = new AppSettings
+            var initialSettings = AppSettings.Fresh with
             {
                 Mode = OperatingMode.Selective,
                 DesyncEnabled = true,
