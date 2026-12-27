@@ -273,7 +273,7 @@ public partial class WatchView : UserControl
             }
 
             _detailsGen++;
-            CancelSafely(Interlocked.Exchange(ref _probe, null));
+            CancelProbe();
 
             lock (Gate)
             {
@@ -284,6 +284,9 @@ public partial class WatchView : UserControl
             }
         };
     }
+
+    private void CancelProbe() =>
+        CancelSafely(Interlocked.Exchange(ref _probe, null));
 
     private static void CancelSafely(CancellationTokenSource? cts)
     {
@@ -1485,15 +1488,18 @@ public partial class WatchView : UserControl
 
     private void OnDetailsClose(object sender, RoutedEventArgs e)
     {
-        _probe?.Cancel();
+        _detailsGen++;
+        CancelProbe();
         Details.Visibility = Visibility.Collapsed;
     }
+
+    internal void CloseDetailsForTest() => OnDetailsClose(this, new RoutedEventArgs());
 
     /// <summary>«Почему так» — то же объяснение, что nz where (RouteWhy).</summary>
     private async Task WhyAsync(string target)
     {
         int gen = ++_detailsGen;
-        _probe?.Cancel();
+        CancelProbe();
 
         ShowDetails($"Почему так: {target}", "Смотрю правила, hosts и DNS…");
 
@@ -1518,18 +1524,20 @@ public partial class WatchView : UserControl
     /// Через туннель — если соединение и ушло в туннель: вердикты про DPI
     /// к такому имени неприменимы (<c>throughTunnel</c>).
     /// </remarks>
+    internal Task CheckForTestAsync(WatchEntry entry) => CheckAsync(entry);
+
     private async Task CheckAsync(WatchEntry entry)
     {
         var target = entry.Host ?? entry.Ip;
         var title = $"Проверка: {target}";
 
         int gen = ++_detailsGen;
-        using var probe = new CancellationTokenSource();
-        Interlocked.Exchange(ref _probe, probe)?.Cancel();
-        var token = probe.Token;
+        CancelProbe();
 
         // Проверка блокировок умеет проверять только веб-порты (TCP 443/80 и QUIC UDP 443):
         // игровые UDP-порты (например Photon 5055) и нестандартные TCP-порты по 443 не проверишь.
+        // Отклоняем до создания CancellationTokenSource, чтобы ранний return не оставил
+        // в _probe уже освобождённый CTS (отчёт NZ-99E855, 27.12).
         int remotePort = RemotePortOf(entry.Address);
         bool isUdp = string.Equals(entry.Protocol, "udp", StringComparison.OrdinalIgnoreCase);
         if (remotePort > 0 && ((isUdp && remotePort != 443) || (!isUdp && remotePort is not (80 or 443))))
@@ -1550,6 +1558,10 @@ public partial class WatchView : UserControl
         }
 
         ShowDetails(title, "Проверяю — до полуминуты, если имя молчит…");
+
+        using var probe = new CancellationTokenSource();
+        CancelSafely(Interlocked.Exchange(ref _probe, probe));
+        var token = probe.Token;
 
         try
         {
