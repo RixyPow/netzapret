@@ -447,7 +447,7 @@ public partial class AppearanceView : UserControl
     /// <summary>Все системные шрифты Windows — общий ленивый кэш для «Оформления» и редактора тем.</summary>
     internal static readonly Lazy<IReadOnlyList<FontItem>> RawSystemFonts = new(() =>
         Fonts.SystemFontFamilies
-            .Where(f => !string.IsNullOrWhiteSpace(f.Source))
+            .Where(f => !string.IsNullOrWhiteSpace(f.Source) && !SystemFontGuard.IsUnsafeSystemFamily(f))
             .GroupBy(f => f.Source, StringComparer.OrdinalIgnoreCase)
             .Select(g => new FontItem(g.Key, g.First()))
             .OrderBy(f => f.Name, StringComparer.CurrentCultureIgnoreCase)

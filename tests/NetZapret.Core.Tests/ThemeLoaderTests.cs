@@ -81,6 +81,9 @@ public sealed class ThemeLoaderTests : IDisposable
             var colors = doc.Descendants(wpf + "Color")
                 .Where(e => e.Attribute(x + "Key") is not null)
                 .ToDictionary(e => e.Attribute(x + "Key")!.Value, e => e.Value.Trim(), StringComparer.Ordinal);
+            var fonts = doc.Descendants(wpf + "FontFamily")
+                .Where(e => e.Attribute(x + "Key") is not null)
+                .ToDictionary(e => e.Attribute(x + "Key")!.Value, e => e.Value.Trim(), StringComparer.Ordinal);
             var theme = ThemeLoader.Load(id, _root).Theme!;
 
             foreach (var slot in ThemeSlots.All.Concat(ThemeSlots.Logo))
@@ -92,6 +95,11 @@ public sealed class ThemeLoaderTests : IDisposable
                 var color = ThemeSlots.Logo.Contains(slot) ? theme.Logo(slot) : theme[slot];
                 Assert.Equal(color, ThemeColor.Parse(raw!));
             }
+
+            Assert.Equal(theme.Fonts.Ui, fonts["UiFont"]);
+            Assert.Equal(theme.Fonts.Mono, fonts["MonoFont"]);
+            Assert.Equal(theme.Fonts.Display, fonts["DisplayFont"]);
+            Assert.Equal(FontSafety.DefaultMonoFont, theme.Fonts.Mono);
         }
     }
 
@@ -388,6 +396,28 @@ public sealed class ThemeLoaderTests : IDisposable
     [InlineData("#800D1117", 0x80, 0x0D, 0x11, 0x17)]
     public void ColorsParse(string text, int a, int r, int g, int b) =>
         Assert.Equal(new ThemeColor((byte)a, (byte)r, (byte)g, (byte)b), ThemeColor.Parse(text));
+
+    [Theory]
+    [InlineData(@"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.25.3551.0_x64__8wekyb3d8bbwe\CascadiaMono.ttf", true)]
+    [InlineData("file:///C:/PROGRAM%20FILES/WINDOWSAPPS/MICROSOFT.WINDOWSTERMINAL_1.25/CASCADIAMONO.TTF", true)]
+    [InlineData(@"C:\Windows\Fonts\consola.ttf", false)]
+    [InlineData("pack://application:,,,/NetZapret;component/Assets/fonts/manrope/Manrope-Regular.ttf", false)]
+    [InlineData(@"C:\MyWindowsApps\custom.ttf", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void FontSafetyDetectsWindowsAppsPaths(string? pathOrUri, bool expected) =>
+        Assert.Equal(expected, FontSafety.IsWindowsAppsPath(pathOrUri));
+
+    [Fact]
+    public void FontSafetySanitizesFamilyNamesAndFallsBack()
+    {
+        bool IsStore(string name) => name.StartsWith("Cascadia", StringComparison.OrdinalIgnoreCase);
+
+        Assert.Equal("Consolas", FontSafety.SanitizeFamilyNames("Cascadia Mono, Consolas", "Consolas", IsStore));
+        Assert.Equal("Consolas", FontSafety.SanitizeFamilyNames("Cascadia Mono", "Consolas", IsStore));
+        Assert.Equal("Bahnschrift, Segoe UI", FontSafety.SanitizeFamilyNames(" , ", "Bahnschrift, Segoe UI", IsStore));
+        Assert.Equal("Manrope, Segoe UI", FontSafety.SanitizeFamilyNames("Manrope, Cascadia Code, Segoe UI", "Segoe UI", IsStore));
+    }
 
     private static void Copy(string from, string to)
     {

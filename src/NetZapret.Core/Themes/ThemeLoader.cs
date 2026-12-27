@@ -305,7 +305,7 @@ public static class ThemeLoader
         string Font(string key, string fallback) =>
             (fontsJson.ValueKind == JsonValueKind.Object ? Text(fontsJson, key) : null) ?? fallback;
 
-        var ui = Font("ui", basis?.Fonts.Ui ?? "Bahnschrift, Segoe UI");
+        var ui = Font("ui", basis?.Fonts.Ui ?? FontSafety.DefaultUiFont);
 
         var files = new List<string>();
 
@@ -323,7 +323,7 @@ public static class ThemeLoader
         var fonts = new ThemeFonts
         {
             Ui = ui,
-            Mono = Font("mono", basis?.Fonts.Mono ?? "Cascadia Mono, Consolas"),
+            Mono = Font("mono", basis?.Fonts.Mono ?? FontSafety.DefaultMonoFont),
             Display = Font("display", basis?.Fonts.Display ?? ui),
             Files = files,
         };

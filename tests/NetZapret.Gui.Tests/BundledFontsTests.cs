@@ -92,6 +92,61 @@ public sealed class BundledFontsTests
     public void AllSystemListIsLeftToWindows() =>
         Assert.Null(BundledFonts.Family("Cascadia Mono, Consolas"));
 
+    [Fact]
+    public void DefaultThemeUsesConsolasOutsideWindowsApps()
+    {
+        Sta.Run(() =>
+        {
+            var built = NetZapret.Gui.Themes.Build(Dark(), []);
+            var mono = (FontFamily)built["MonoFont"];
+            var typeface = new Typeface(mono, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+
+            Assert.True(typeface.TryGetGlyphTypeface(out var glyphs), mono.Source);
+            Assert.Equal("Consolas", glyphs.FamilyNames[CultureInfo.GetCultureInfo("en-US")]);
+            Assert.False(FontSafety.IsWindowsAppsPath(glyphs.FontUri.LocalPath));
+        });
+    }
+
+    /// <summary>
+    /// Отчёт NZ-9CEBEA (27.12): пользовательская тема или настройка с <c>Cascadia Mono</c>
+    /// не должна привязываться к версионному файлу из <c>C:\Program Files\WindowsApps\</c>,
+    /// а список шрифтов в «Оформлении» не должен предлагать шрифты из <c>WindowsApps</c>.
+    /// </summary>
+    [Fact]
+    public void ThemeAndAppearanceDropWindowsAppsFonts()
+    {
+        Sta.Run(() =>
+        {
+            var dark = Dark();
+            var withFallback = dark with { Fonts = dark.Fonts with { Mono = "Cascadia Mono, Consolas" } };
+            var onlyCascadia = dark with { Fonts = dark.Fonts with { Mono = "Cascadia Mono" } };
+
+            foreach (var candidate in new[]
+            {
+                (FontFamily)NetZapret.Gui.Themes.Build(withFallback, [])["MonoFont"],
+                (FontFamily)NetZapret.Gui.Themes.Build(onlyCascadia, [])["MonoFont"],
+                (FontFamily)NetZapret.Gui.Themes.Build(dark, [], new Appearance(false, false, 0, "Cascadia Mono"))["UiFont"],
+            })
+            {
+                var typeface = new Typeface(candidate, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+                Assert.True(typeface.TryGetGlyphTypeface(out var glyphs), candidate.Source);
+                Assert.False(FontSafety.IsWindowsAppsPath(glyphs.FontUri.LocalPath), glyphs.FontUri.LocalPath);
+            }
+
+            if (SystemFontGuard.IsUnsafeSystemFamilyName("Cascadia Mono"))
+            {
+                Assert.Equal("Consolas", Face((FontFamily)NetZapret.Gui.Themes.Build(onlyCascadia, [])["MonoFont"]));
+                Assert.DoesNotContain(NetZapret.Gui.Views.AppearanceView.RawSystemFonts.Value,
+                    f => string.Equals(f.Name, "Cascadia Mono", StringComparison.OrdinalIgnoreCase));
+            }
+
+            Assert.Contains(NetZapret.Gui.Views.AppearanceView.RawSystemFonts.Value,
+                f => string.Equals(f.Name, "Consolas", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(NetZapret.Gui.Views.AppearanceView.RawSystemFonts.Value,
+                f => string.Equals(f.Name, "Segoe UI", StringComparison.OrdinalIgnoreCase));
+        });
+    }
+
     /// <summary>Каким семейством WPF на деле нарисует обычный текст.</summary>
     private static string Face(FontFamily family)
     {

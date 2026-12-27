@@ -516,16 +516,18 @@ public static class Themes
         {
             // Встроенный (Manrope) — из ресурсов программы: в Windows его нет,
             // и new FontFamily по имени молча дал бы шрифт по умолчанию.
-            var family = BundledFonts.Find(font) ?? new FontFamily(font);
+            // Сторонний системный шрифт из WindowsApps отсекается (27.12, NZ-9CEBEA).
+            var family = BundledFonts.Find(font)
+                ?? new FontFamily(SystemFontGuard.Sanitize(font, FontSafety.DefaultUiFont));
             dictionary["UiFont"] = family;
             dictionary["MonoFont"] = family;
             dictionary["DisplayFont"] = family;
         }
         else
         {
-            dictionary["UiFont"] = Font(theme, theme.Fonts.Ui);
-            dictionary["MonoFont"] = Font(theme, theme.Fonts.Mono);
-            dictionary["DisplayFont"] = Font(theme, theme.Fonts.Display);
+            dictionary["UiFont"] = Font(theme, theme.Fonts.Ui, FontSafety.DefaultUiFont);
+            dictionary["MonoFont"] = Font(theme, theme.Fonts.Mono, FontSafety.DefaultMonoFont);
+            dictionary["DisplayFont"] = Font(theme, theme.Fonts.Display, FontSafety.DefaultUiFont);
         }
         dictionary["UiScaleTransform"] = Scale(look.Scale);
 
@@ -899,15 +901,17 @@ public static class Themes
         return (hover, pressed);
     }
 
-    private static FontFamily Font(Theme theme, string names)
+    private static FontFamily Font(Theme theme, string names, string safeFallback)
     {
+        var safeNames = SystemFontGuard.Sanitize(names, safeFallback);
+
         // Встроенный шрифт (Manrope) — из ресурсов программы: проверяем его всегда,
         // даже если в папке темы лежат .ttf-файлы для другого слота (например, display).
-        if (BundledFonts.Family(names) is { } bundled)
+        if (BundledFonts.Family(safeNames) is { } bundled)
             return bundled;
 
         if (theme.Fonts.Files.Count == 0)
-            return new FontFamily(names);
+            return new FontFamily(safeNames);
 
         var folder = new Uri(theme.Folder.TrimEnd('\\') + "\\");
 
@@ -916,7 +920,7 @@ public static class Themes
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .SelectMany(dir => names.Split(',').Select(n => $"./{(dir == "." ? string.Empty : dir + "/")}#{n.Trim()}"));
 
-        return new FontFamily(folder, string.Join(", ", local.Append(names).Append("Segoe UI")));
+        return new FontFamily(folder, string.Join(", ", local.Append(safeNames).Append("Segoe UI")));
     }
 
     internal static BitmapSource Load(string path, int decodeWidth)

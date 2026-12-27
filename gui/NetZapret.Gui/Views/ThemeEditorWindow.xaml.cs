@@ -179,7 +179,10 @@ public partial class ThemeEditorWindow : Window
         BlurChoice.SelectedIndex = Nearest(Blurs, background?.Blur ?? 24);
         AlphaChoice.SelectedIndex = Nearest(Alphas, from[ThemeSlots.Surface].A / 255.0);
 
-        var fonts = new List<AppearanceView.FontItem> { new(BaseFont, new FontFamily(from.Fonts.Ui)) };
+        var fonts = new List<AppearanceView.FontItem>
+        {
+            new(BaseFont, new FontFamily(SystemFontGuard.Sanitize(from.Fonts.Ui, FontSafety.DefaultUiFont))),
+        };
         fonts.AddRange(AppearanceView.AllFonts.Value);
 
         FontChoice.ItemsSource = fonts;

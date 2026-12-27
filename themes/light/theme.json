@@ -21,7 +21,7 @@
   },
   "fonts": {
     "ui": "Bahnschrift, Segoe UI",
-    "mono": "Cascadia Mono, Consolas",
+    "mono": "Consolas",
     "display": "Bahnschrift, Segoe UI"
   }
 }
