@@ -119,6 +119,37 @@ public abstract class SupervisedService : IDisposable
     /// <summary>Точка подмены запуска дочернего процесса для модульных тестов.</summary>
     internal Func<ProcessStartInfo, Process?> StartProcessFunc { get; init; } = static info => Process.Start(info);
 
+    /// <summary>Сколько ждать выхода процесса после принудительного <see cref="Process.Kill(bool)"/>.</summary>
+    internal TimeSpan KillWaitTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>Точка подмены принудительного завершения процесса в модульных тестах.</summary>
+    internal Action<Process>? KillProcessAction { get; init; }
+
+    /// <summary>Точка подмены проверки живости зависшего процесса по PID в модульных тестах.</summary>
+    internal Func<int, string, bool>? IsProcessAliveByIdFunc { get; init; }
+
+    private sealed record StuckProcessInfo(int Pid, string ProcessName);
+
+    private StuckProcessInfo? _stuckProcess;
+
+    /// <summary>
+    /// PID прежнего процесса этой службы, который пережил <see cref="Process.Kill(bool)"/>
+    /// (завис в ядерном вызове драйвера Wintun/WinDivert — отчёт NZ-9B362D, 27.12).
+    /// </summary>
+    public int? StuckProcessId => _stuckProcess?.Pid;
+
+    /// <summary>
+    /// Помечает неубиваемый процесс этой службы от прошлого запуска (например, сироту,
+    /// пережившего <c>Kill()</c> перед стартом надзора — отчёт NZ-9B362D, 27.12).
+    /// </summary>
+    public void MarkStuckProcess(int pid, string? processName = null)
+    {
+        if (pid <= 0)
+            return;
+
+        RecordStuckProcess(pid, processName ?? string.Empty);
+    }
+
     /// <summary>
     /// Временные Win32-коды отказа при старте процесса, когда антивирус/Defender на мгновение
     /// удерживает исполняемый файл: <c>ERROR_ACCESS_DENIED (5)</c>, <c>ERROR_SHARING_VIOLATION (32)</c>,
@@ -327,6 +358,25 @@ public abstract class SupervisedService : IDisposable
             LastErrorCode = EngineErrors.EngineMissing;
             LastExitCode = null;
             return (false, false);
+        }
+
+        // Если прежний экземпляр пережил Kill() (завис в ядре Wintun/WinDivert — отчёт NZ-9B362D, 27.12),
+        // сначала проверяем, отпустила ли его ОС за время backoff; пока он жив, новый процесс запускать
+        // бесполезно — он упрётся в блокировку engine-cache.db или адаптера TUN.
+        if (_stuckProcess is { } stuck)
+        {
+            if (IsStuckProcessAlive(stuck.Pid, stuck.ProcessName))
+            {
+                LastErrorCode = EngineErrors.ProcessStuckInKernel;
+                LastExitCode = null;
+                PermanentStartFailure = true;
+                LastError = FormatStuckProcessError(Name, stuck.Pid);
+                Note($"запуск пропущен: прежний процесс (PID {stuck.Pid}) всё ещё жив после принудительного завершения (Kill)");
+                return (false, false);
+            }
+
+            Note($"прежний зависший процесс (PID {stuck.Pid}) завершился — продолжаю запуск");
+            _stuckProcess = null;
         }
 
         // Новый процесс — новое положение. Всё, что служба помнит о прежнем
@@ -580,16 +630,56 @@ public abstract class SupervisedService : IDisposable
 
             if (!stoppedGently && !Process.HasExited)
             {
+                int pid = Process.Id;
+                string procName = TryGetProcessName(Process);
+
                 if (wasAlive && UsesGentleStop)
                 {
                     var why = string.IsNullOrWhiteSpace(gentle?.Reason) ? string.Empty : $" ({gentle.Reason})";
                     Note($"мягкая остановка (Ctrl+C) не сработала{why} — завершаю процесс принудительно (Kill)");
                 }
 
-                Process.Kill(entireProcessTree: true);
-                await Process.WaitForExitAsync(CancellationToken.None)
-                    .WaitAsync(TimeSpan.FromSeconds(5))
-                    .ConfigureAwait(false);
+                try
+                {
+                    if (KillProcessAction is { } killAction)
+                        killAction(Process);
+                    else
+                        Process.Kill(entireProcessTree: true);
+                }
+                catch (InvalidOperationException)
+                {
+                    // Процесс успел завершиться сам между проверкой и Kill.
+                }
+                catch (Win32Exception ex)
+                {
+                    // На Windows TerminateProcess по процессу, уже застрявшему в ядре при завершении,
+                    // может вернуть ERROR_ACCESS_DENIED (5) — не глотаем: проверяем выход ниже.
+                    Note($"принудительное завершение (Kill) для PID {pid} вернуло Win32 {ex.NativeErrorCode}: {ex.Message}");
+                }
+
+                if (!SafeHasExited(Process))
+                {
+                    try
+                    {
+                        await Process.WaitForExitAsync(CancellationToken.None)
+                            .WaitAsync(KillWaitTimeout)
+                            .ConfigureAwait(false);
+                    }
+                    catch (TimeoutException)
+                    {
+                        // Не глотаем таймаут после Kill: если процесс пережил Kill()
+                        // (завис в драйвере ядра Windows, например Wintun/PnP — отчёт NZ-9B362D, 27.12),
+                        // запоминаем его PID, чтобы супервизор не крутил холостые перезапуски
+                        // поверх заблокированного файла кэша и адаптера TUN.
+                        if (!SafeHasExited(Process))
+                            RecordStuckProcess(pid, procName);
+                    }
+                    catch (Win32Exception)
+                    {
+                        if (IsStuckProcessAlive(pid, procName))
+                            RecordStuckProcess(pid, procName);
+                    }
+                }
             }
         }
         catch (Exception)
@@ -676,6 +766,65 @@ public abstract class SupervisedService : IDisposable
         LastErrorCode = null;
         LastExitCode = null;
         PermanentStartFailure = false;
+        _stuckProcess = null;
+    }
+
+    private void RecordStuckProcess(int pid, string processName)
+    {
+        _stuckProcess = new StuckProcessInfo(pid, processName);
+        PermanentStartFailure = true;
+        LastErrorCode = EngineErrors.ProcessStuckInKernel;
+        LastExitCode = null;
+        LastError = FormatStuckProcessError(Name, pid);
+        Note($"[{EngineErrors.ProcessStuckInKernel}] процесс (PID {pid}) пережил принудительное завершение (Kill) "
+            + $"за {KillWaitTimeout.TotalSeconds:0.#} с — вероятно, застрял в драйвере ядра Windows; "
+            + "поможет полная перезагрузка компьютера");
+    }
+
+    internal static string FormatStuckProcessError(string serviceName, int pid) =>
+        $"процесс {serviceName} (PID {pid}) завис в ядре Windows и не завершился после Kill — "
+            + "пока он висит, адаптер TUN и файл кэша заблокированы. "
+            + "Поможет только полная перезагрузка компьютера (именно «Перезагрузка», не «Завершение работы»)";
+
+    private bool IsStuckProcessAlive(int pid, string expectedName)
+    {
+        if (IsProcessAliveByIdFunc is { } check)
+            return check(pid, expectedName);
+
+        try
+        {
+            using var proc = Process.GetProcessById(pid);
+            return !proc.HasExited
+                && (string.IsNullOrEmpty(expectedName)
+                    || string.Equals(proc.ProcessName, expectedName, StringComparison.OrdinalIgnoreCase));
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+        catch (Win32Exception)
+        {
+            // Процесс в состоянии зависания/завершения в ядре может отдавать AccessDenied:
+            // считаем его ещё не освобождённым системой.
+            return true;
+        }
+    }
+
+    private static string TryGetProcessName(Process process)
+    {
+        try { return process.ProcessName; }
+        catch (Exception) { return string.Empty; }
+    }
+
+    private static bool SafeHasExited(Process process)
+    {
+        try { return process.HasExited; }
+        catch (Win32Exception) { return false; }
+        catch (Exception) { return true; }
     }
 
     /// <summary>
@@ -2060,15 +2209,26 @@ public sealed class SingBoxService : SupervisedService
     }
 
     /// <summary>
-    /// Ctrl+C и до трёх секунд на выход: при штатном выходе движок дописывает
-    /// файл кэша, и память подставных адресов переживает перезапуск
-    /// (<see cref="ConsoleInterrupt"/>). Не вышел — <c>Kill</c>, как раньше.
+    /// Сколько ждать штатного выхода sing-box по Ctrl+C до принудительного <c>Kill</c>.
+    /// 8 с вместо 3 с (отчёт NZ-9B362D, 27.12): на медленных дисках и ПК сброс
+    /// <c>engine-cache.db</c> и удаление устройства Wintun (<c>Delete Device - SWD\WINTUN</c>)
+    /// занимают больше 3 с; принудительный <c>Kill</c> посреди PnP-удаления подвешивает
+    /// Wintun в ядре Windows. На быстрых ПК процесс по-прежнему выходит за доли секунды.
+    /// </summary>
+    internal static readonly TimeSpan DefaultGentleStopTimeout = TimeSpan.FromSeconds(8);
+
+    internal TimeSpan GentleStopTimeout { get; set; } = DefaultGentleStopTimeout;
+
+    /// <summary>
+    /// Ctrl+C и ожидание штатного выхода (<see cref="GentleStopTimeout"/>): при штатном
+    /// выходе движок дописывает файл кэша и корректно удаляет устройство Wintun
+    /// (<see cref="ConsoleInterrupt"/>). Не вышел — <c>Kill</c>.
     /// </summary>
     protected override Task<bool> StopGentlyAsync(Process process, CancellationToken cancellationToken) =>
-        ConsoleInterrupt.StopAsync(process, TimeSpan.FromSeconds(3), cancellationToken);
+        ConsoleInterrupt.StopAsync(process, GentleStopTimeout, cancellationToken);
 
     protected override Task<ConsoleInterrupt.StopResult> StopGentlyDetailedAsync(Process process, CancellationToken cancellationToken) =>
-        ConsoleInterrupt.StopDetailedAsync(process, TimeSpan.FromSeconds(3), cancellationToken);
+        ConsoleInterrupt.StopDetailedAsync(process, GentleStopTimeout, cancellationToken);
 
     /// <summary>
     /// Сбрасывает кэш DNS Windows — после подъёма движка и после остановки.
@@ -2164,6 +2324,7 @@ public sealed class SingBoxService : SupervisedService
         DnsNotice = null;
         DnsDown = false;
         _slowNetworkInit = false;
+        _slowTunOpen = false;
         Volatile.Write(ref _realityRefusedTicks, 0);
 
         foreach (var pool in _pools)
@@ -2187,6 +2348,12 @@ public sealed class SingBoxService : SupervisedService
     private volatile bool _slowNetworkInit;
 
     /// <summary>
+    /// Движок пожаловался на зависание открытия адаптера Wintun
+    /// (<c>inbound/tun[tun-in]: open interface take too much time to finish!</c> — отчёт NZ-9B362D, 27.12).
+    /// </summary>
+    private volatile bool _slowTunOpen;
+
+    /// <summary>
     /// Маркер в <see cref="SupervisedService.LastError"/> при <c>NZ-START-TIMEOUT</c>,
     /// когда рядом поднят чужой VPN-туннель (отчёт NZ-6AB1F0, 20.12).
     /// </summary>
@@ -2205,6 +2372,9 @@ public sealed class SingBoxService : SupervisedService
 
         if (!_slowNetworkInit && IsSlowNetworkInitLine(line))
             _slowNetworkInit = true;
+
+        if (!_slowTunOpen && IsSlowTunOpenLine(line))
+            _slowTunOpen = true;
     }
 
     internal void ObserveOutput(string line) => Observe(line);
@@ -2214,6 +2384,11 @@ public sealed class SingBoxService : SupervisedService
         && line.Contains("take too much time", StringComparison.OrdinalIgnoreCase)
         && (line.Contains("initialize interface monitor", StringComparison.OrdinalIgnoreCase)
             || line.Contains("initialize network", StringComparison.OrdinalIgnoreCase));
+
+    internal static bool IsSlowTunOpenLine(string? line) =>
+        line is not null
+        && line.Contains("take too much time", StringComparison.OrdinalIgnoreCase)
+        && line.Contains("open interface", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Сервер, на котором движок отказался подняться, убирается из конфига, и старт
@@ -2342,7 +2517,7 @@ public sealed class SingBoxService : SupervisedService
             }
         }
 
-        var (lastError, logNote) = DescribeReadinessTimeout(_healthPort, timeout, _slowNetworkInit, foreignTunnels);
+        var (lastError, logNote) = DescribeReadinessTimeout(_healthPort, timeout, _slowNetworkInit, foreignTunnels, _slowTunOpen);
         LastError = lastError;
         Note(logNote);
     }
@@ -2368,7 +2543,8 @@ public sealed class SingBoxService : SupervisedService
         int healthPort,
         TimeSpan timeout,
         bool slowNetworkInit,
-        IReadOnlyList<Core.Diagnostics.OtherTunnel> foreignTunnels)
+        IReadOnlyList<Core.Diagnostics.OtherTunnel> foreignTunnels,
+        bool slowTunOpen = false)
     {
         const string baseError = "функциональная проверка не прошла за отведённое время";
         var prefix = $"Clash API (127.0.0.1:{healthPort}) не ответил за {timeout.TotalSeconds:0} с";
@@ -2384,6 +2560,14 @@ public sealed class SingBoxService : SupervisedService
                     $"{prefix} — движок завис на инициализации сети/интерфейсов (initialize interface monitor), рядом {ForeignTunnelConflictMarker}: {tunnels}.");
             }
 
+            if (slowTunOpen)
+            {
+                return (
+                    $"{baseError} — sing-box завис при открытии адаптера TUN (Wintun: open interface), рядом {ForeignTunnelConflictMarker}: {tunnels}. "
+                        + "Отключите сторонний VPN-туннель и перезапустите движки; если не поможет, сделайте полную перезагрузку компьютера (именно «Перезагрузка», не «Завершение работы»)",
+                    $"{prefix} — движок завис при открытии адаптера TUN (Wintun: open interface), рядом {ForeignTunnelConflictMarker}: {tunnels}.");
+            }
+
             return (
                 $"{baseError} — рядом {ForeignTunnelConflictMarker}: {tunnels}. "
                     + "Отключите сторонний VPN-туннель и перезапустите движки",
@@ -2396,6 +2580,14 @@ public sealed class SingBoxService : SupervisedService
                 $"{baseError} — sing-box завис на инициализации сетевых интерфейсов Windows или драйвера Wintun (initialize interface monitor). "
                     + "Закройте другие VPN и неиспользуемые виртуальные адаптеры или сделайте полную перезагрузку компьютера (именно «Перезагрузка», не «Завершение работы»)",
                 $"{prefix} — движок завис на инициализации сети/интерфейсов (initialize interface monitor) и не успел поднять TUN или открыть порт управления.");
+        }
+
+        if (slowTunOpen)
+        {
+            return (
+                $"{baseError} — sing-box завис при открытии адаптера TUN (Wintun: open interface). "
+                    + "Попробуйте перезапустить движки; если повторится — сделайте полную перезагрузку компьютера (именно «Перезагрузка», не «Завершение работы»)",
+                $"{prefix} — движок завис при открытии адаптера TUN (Wintun: open interface) и не успел поднять порт управления.");
         }
 
         return (

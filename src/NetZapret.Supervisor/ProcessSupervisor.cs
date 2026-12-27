@@ -1056,10 +1056,15 @@ public sealed class ProcessSupervisor : IDisposable
         }
     }
 
-    private static string PermanentFailureLogMessage(SupervisedService service) =>
-        service.LastErrorCode is { } code && code.StartsWith("NZ-PORT-", StringComparison.OrdinalIgnoreCase)
-            ? $"{service.Name}: порт занят или недоступен ({code}) — повторные перезапуски не помогут, сдаюсь"
-            : $"{service.Name}: драйвер заблокирован системой — повторные перезапуски не помогут, сдаюсь";
+    private static string PermanentFailureLogMessage(SupervisedService service) => service.LastErrorCode switch
+    {
+        { } code when code.StartsWith("NZ-PORT-", StringComparison.OrdinalIgnoreCase) =>
+            $"{service.Name}: порт занят или недоступен ({code}) — повторные перезапуски не помогут, сдаюсь",
+        EngineErrors.ProcessStuckInKernel =>
+            $"{service.Name}: прежний процесс застрял в ядре Windows ({EngineErrors.ProcessStuckInKernel}) — повторные перезапуски не помогут, сдаюсь",
+        _ =>
+            $"{service.Name}: драйвер заблокирован системой — повторные перезапуски не помогут, сдаюсь",
+    };
 
     private const uint SemFailCriticalErrors = 0x0001;
     private const uint SemNoGpFaultErrorBox = 0x0002;

@@ -1236,4 +1236,84 @@ public sealed class EngineExitReasonTests
             1,
             "cannot bind 127.0.0.1:1443: The requested address is not valid in its context. (os error 10049)"));
     }
+
+    /// <summary>
+    /// Отчёт NZ-9B362D (27.12): <c>sing-box 1.14</c> при заблокированном <c>runtime\engine-cache.db</c>
+    /// падает с <c>start service: initialize cache-file: timeout</c>; также проверяем распознавание
+    /// <c>NZ-PROC-STUCK</c> в журналах и увеличение окна мягкой остановки Wintun.
+    /// </summary>
+    [Fact]
+    public void SingBoxCacheInitializeTimeoutAndKernelStuckProcessAreClassified()
+    {
+        var timeoutMatch = EngineErrors.DiagnoseSingBox(
+            1,
+            "FATAL[0009] start service: initialize cache-file: timeout");
+        Assert.NotNull(timeoutMatch);
+        Assert.Equal("NZ-SB-CACHE", timeoutMatch!.Code);
+        Assert.Contains("timeout", timeoutMatch.Title, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("engine-cache.db", timeoutMatch.Advice);
+        Assert.Contains("Перезагрузка", timeoutMatch.Advice);
+        Assert.False(timeoutMatch.Permanent);
+
+        var otherCacheMatch = EngineErrors.DiagnoseSingBox(
+            1,
+            "FATAL[0000] start service: initialize cache-file: invalid database");
+        Assert.NotNull(otherCacheMatch);
+        Assert.Equal("NZ-SB-CACHE", otherCacheMatch!.Code);
+
+        var (cacheTitle, cacheAdvice) = EngineErrors.DescribeKnownCode("NZ-SB-CACHE");
+        Assert.False(string.IsNullOrWhiteSpace(cacheTitle));
+        Assert.False(string.IsNullOrWhiteSpace(cacheAdvice));
+
+        var (stuckTitle, stuckAdvice) = EngineErrors.DescribeKnownCode(EngineErrors.ProcessStuckInKernel);
+        Assert.Contains("Kill", stuckTitle);
+        Assert.Contains("Перезагрузка", stuckAdvice);
+
+        var now = new DateTimeOffset(2026, 12, 27, 22, 5, 0, TimeSpan.FromHours(3));
+        const string sbLog =
+            "[супервизор] === запуск sing-box (PID 10316, 2026-12-27 21:59:28) ===\n"
+            + "[супервизор 2026-12-27 22:00:16] [NZ-PROC-STUCK] процесс (PID 10316) пережил принудительное завершение (Kill) за 5 с\n"
+            + "[супервизор] === запуск sing-box (PID 10292, 2026-12-27 22:00:19) ===\n"
+            + "FATAL[0009] start service: initialize cache-file: timeout\n";
+        const string supLog =
+            "2026-12-27 22:00:29 sing-box: не запустился — процесс завершился с кодом 1: start service: initialize cache-file: timeout\n";
+
+        var findings = EngineErrors.ScanReport(null, null, [("sing-box.log", sbLog), ("supervisor.log", supLog)], now);
+        Assert.Contains(findings, f => f.Code == "NZ-SB-CACHE" && f.Count == 2);
+        Assert.Contains(findings, f => f.Code == EngineErrors.ProcessStuckInKernel && f.Count == 1);
+
+        Assert.True(SingBoxService.DefaultGentleStopTimeout >= TimeSpan.FromSeconds(8));
+    }
+
+    /// <summary>
+    /// Отчёт NZ-9B362D (27.12): предупреждение <c>inbound/tun[tun-in]: open interface take too much time</c>
+    /// распознаётся и попадает в объяснение <c>NZ-START-TIMEOUT</c>.
+    /// </summary>
+    [Fact]
+    public void SingBoxSlowTunOpenReadinessTimeoutIsExplained()
+    {
+        Assert.True(SingBoxService.IsSlowTunOpenLine(
+            "WARN[0010] inbound/tun[tun-in]: open interface take too much time to finish!"));
+        Assert.False(SingBoxService.IsSlowTunOpenLine(
+            "INFO[0001] inbound/tun[tun-in]: started at netzapret0"));
+
+        var (alone, aloneLog) = SingBoxService.DescribeReadinessTimeout(
+            9090,
+            TimeSpan.FromSeconds(40),
+            slowNetworkInit: false,
+            foreignTunnels: [],
+            slowTunOpen: true);
+        Assert.Contains("Wintun: open interface", alone);
+        Assert.Contains("Перезагрузка", alone);
+        Assert.Contains("open interface", aloneLog);
+
+        var (withForeign, _) = SingBoxService.DescribeReadinessTimeout(
+            9090,
+            TimeSpan.FromSeconds(40),
+            slowNetworkInit: false,
+            foreignTunnels: [new Diagnostics.OtherTunnel("AmneziaWG", "AmneziaWG Tunnel")],
+            slowTunOpen: true);
+        Assert.Contains("Wintun: open interface", withForeign);
+        Assert.Contains("AmneziaWG", withForeign);
+    }
 }

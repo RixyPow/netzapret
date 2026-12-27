@@ -817,6 +817,132 @@ public sealed class ProcessSupervisorTests : IDisposable
         Assert.Equal(1, nonTransientAttempts);
         Assert.Equal(EngineErrors.StartFailed, nonTransient.LastErrorCode);
     }
+
+    /// <summary>
+    /// Отчёт NZ-9B362D (27.12): если процесс пережил <c>Process.Kill</c> (завис в ядре Wintun/PnP),
+    /// <see cref="SupervisedService.StopAsync"/> не глотает <c>TimeoutException</c>, а фиксирует
+    /// <c>NZ-PROC-STUCK</c> с его PID; супервизор не плодит новые процессы поверх заблокированного кэша
+    /// и сдаётся после одной проверки, не расходуя все 5 перезапусков.
+    /// </summary>
+    [Fact]
+    public async Task ProcessSurvivingKillRecordsStuckPidAndFaultsWithoutSpinningNewProcesses()
+    {
+        int startCount = 0;
+        int? leakedPid = null;
+        var serviceLogPath = Path.Combine(_dir, "stuck-service.log");
+        var service = new FakeService("sing-box")
+        {
+            Answer = ServiceCheck.Broken,
+            ReadinessPollInterval = TimeSpan.FromMilliseconds(30),
+            OutputLogPath = serviceLogPath,
+            KillWaitTimeout = TimeSpan.FromMilliseconds(150),
+            StartProcessFunc = info =>
+            {
+                Interlocked.Increment(ref startCount);
+                var p = Process.Start(info)!;
+                leakedPid = p.Id;
+                return p;
+            },
+            // Имитируем процесс, зависший в ядерном вызове драйвера и не реагирующий на Kill.
+            KillProcessAction = _ => { },
+        };
+
+        var options = new SupervisorOptions
+        {
+            CheckInterval = TimeSpan.FromMilliseconds(60),
+            ReadinessTimeout = TimeSpan.FromMilliseconds(250),
+            RestartBackoff = TimeSpan.FromMilliseconds(40),
+            MaxRestartBackoff = TimeSpan.FromMilliseconds(80),
+            MaxRestarts = 5,
+            RegisterPowerNotifications = false,
+            LogNetworkChanges = false,
+            StatePath = Path.Combine(_dir, "supervisor.state.json"),
+            LogPath = Path.Combine(_dir, "supervisor.log"),
+        };
+        using var cts = new CancellationTokenSource();
+        var run = new ProcessSupervisor([service], options).RunAsync(cts.Token);
+
+        try
+        {
+            var faulted = await WaitFor(options, s => s.Health == ServiceHealth.Faulted, "служба сдалась из-за зависшего в ядре PID");
+
+            Assert.NotNull(leakedPid);
+            Assert.Equal(leakedPid, service.StuckProcessId);
+            Assert.Equal(EngineErrors.ProcessStuckInKernel, faulted.LastErrorCode);
+            Assert.Contains(leakedPid!.Value.ToString(), faulted.LastError);
+            Assert.Contains("Перезагрузка", faulted.LastError);
+            Assert.Equal(ProcessSupervisor.PermanentFailureRetries, faulted.RestartCount);
+            Assert.Equal(1, Volatile.Read(ref startCount));
+
+            await Stop(cts, run);
+
+            var supervisorLog = File.ReadAllText(options.LogPath!);
+            Assert.Contains(EngineErrors.ProcessStuckInKernel, supervisorLog);
+
+            var serviceLog = File.ReadAllText(serviceLogPath);
+            Assert.Contains("пережил принудительное завершение (Kill)", serviceLog);
+        }
+        finally
+        {
+            if (!run.IsCompleted)
+                await Stop(cts, run);
+
+            if (leakedPid is { } pid)
+            {
+                try
+                {
+                    using var p = Process.GetProcessById(pid);
+                    if (!p.HasExited)
+                    {
+                        p.Kill(entireProcessTree: true);
+                        p.WaitForExit(3000);
+                    }
+                }
+                catch (Exception)
+                {
+                }
+            }
+
+            if (leakedPid is { } finalPid)
+                Assert.False(IsPingAlive(finalPid));
+        }
+    }
+
+    /// <summary>
+    /// Если помеченный неубиваемый PID успел освободиться к следующему перезапуску,
+    /// служба снимает блокировку и поднимается штатно без перезагрузки.
+    /// </summary>
+    [Fact]
+    public async Task StuckProcessThatFinallyExitsAllowsNextStartToRecover()
+    {
+        bool stillAlive = true;
+        var service = new FakeService("sing-box")
+        {
+            IsProcessAliveByIdFunc = (_, _) => stillAlive,
+        };
+        service.MarkStuckProcess(42424, "sing-box");
+
+        try
+        {
+            bool first = await service.StartAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            Assert.False(first);
+            Assert.Equal(EngineErrors.ProcessStuckInKernel, service.LastErrorCode);
+            Assert.True(service.PermanentStartFailure);
+            Assert.Equal(42424, service.StuckProcessId);
+
+            stillAlive = false;
+            bool second = await service.StartAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            Assert.True(second, $"Ожидали успешный старт после ухода старого PID, ошибка: {service.LastError}");
+            Assert.Null(service.StuckProcessId);
+            Assert.Null(service.LastErrorCode);
+            Assert.False(service.PermanentStartFailure);
+        }
+        finally
+        {
+            await service.StopAsync(CancellationToken.None);
+            service.Dispose();
+        }
+    }
 }
 
 /// <summary>Состояние службы словами — одно для окна, трея и nz status.</summary>

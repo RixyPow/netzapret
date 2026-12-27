@@ -44,6 +44,7 @@ public static class EngineErrors
     public const string EngineMissing = "NZ-ENGINE-MISSING";
     public const string StartFailed = "NZ-START-FAIL";
     public const string StartTimeout = "NZ-START-TIMEOUT";
+    public const string ProcessStuckInKernel = "NZ-PROC-STUCK";
 
     // Системные NTSTATUS-коды запуска/падения любого процесса Windows.
     public const int StatusDllNotFound = unchecked((int)0xC0000135);
@@ -314,7 +315,21 @@ public static class EngineErrors
         if (IsOutboundSocketError(fatal) && IsAddressNotAvailableMessage(fatal))
             return OutboundAddressErrorMatch("sing-box");
 
-        if (ContainsAny(fatal, "open cache", "engine-cache.db", "bbolt"))
+        // Отчёт NZ-9B362D (27.12): в sing-box 1.14 при заблокированном другом экземпляром
+        // runtime\engine-cache.db bbolt ждёт 10 с и падает с «initialize cache-file: timeout».
+        if (ContainsAny(fatal, "initialize cache-file")
+            && fatal.Contains("timeout", StringComparison.OrdinalIgnoreCase))
+        {
+            return new EngineErrorMatch(
+                "NZ-SB-CACHE",
+                "sing-box: файл кэша (engine-cache.db) занят другим процессом (timeout)",
+                "файл runtime\\engine-cache.db заблокирован прежним процессом sing-box — остановите движки и закройте "
+                    + "оставшийся sing-box.exe в диспетчере задач; если процесс не закрывается (застрял в драйвере Wintun), "
+                    + "поможет полная перезагрузка компьютера (именно «Перезагрузка», не «Завершение работы»)",
+                Permanent: false);
+        }
+
+        if (ContainsAny(fatal, "initialize cache-file", "open cache", "engine-cache.db", "bbolt"))
         {
             return new EngineErrorMatch(
                 "NZ-SB-CACHE",
@@ -438,6 +453,16 @@ public static class EngineErrors
         StartTimeout => (
             "Движок не прошёл проверку готовности за отведённое время",
             "служба запустилась, но не ответила вовремя — проверьте её журнал в отчёте"),
+        ProcessStuckInKernel => (
+            "Процесс движка застрял в ядре Windows и не завершился после Kill",
+            "прежний процесс движка завис в драйвере ядра Windows (Wintun / WinDivert) и пережил принудительное "
+                + "завершение — пока он висит, адаптер TUN и файл кэша заблокированы. Поможет только полная "
+                + "перезагрузка компьютера (именно «Перезагрузка», не «Завершение работы»)"),
+        "NZ-SB-CACHE" => (
+            "sing-box: ошибка или блокировка файла кэша подставных адресов (engine-cache.db)",
+            "файл runtime\\engine-cache.db занят прежним процессом sing-box или повреждён — остановите движки, "
+                + "закройте оставшийся sing-box.exe в диспетчере задач (если не закрывается — нужна полная перезагрузка) "
+                + "или удалите runtime\\engine-cache.db и запустите снова"),
         "NZ-UPD-LOCKED" => (
             "Обновление: файл занят другим процессом (ERROR 32)",
             "файл движка или драйвера удерживался во время подмены — остановите движки (или перезагрузите ПК) и обновите снова"),
@@ -948,6 +973,13 @@ public static class EngineErrors
             return null;
         }
 
+        // Процесс движка пережил Kill() (завис в драйвере ядра — отчёт NZ-9B362D, 27.12).
+        if (ContainsAny(line, ProcessStuckInKernel, "пережил принудительное завершение"))
+        {
+            var (t, a) = DescribeKnownCode(ProcessStuckInKernel);
+            return new EngineErrorMatch(ProcessStuckInKernel, t, a, Permanent: true);
+        }
+
         // Журнал winws2
         if (logNameLower.StartsWith("winws2", StringComparison.Ordinal))
         {
@@ -1216,7 +1248,9 @@ public static class EngineErrors
         || line.IndexOf("неверен", StringComparison.OrdinalIgnoreCase) >= 0
         || line.IndexOf("start service:", StringComparison.OrdinalIgnoreCase) >= 0
         || line.IndexOf("configure tun", StringComparison.OrdinalIgnoreCase) >= 0
-        || line.IndexOf("still in memory", StringComparison.OrdinalIgnoreCase) >= 0;
+        || line.IndexOf("still in memory", StringComparison.OrdinalIgnoreCase) >= 0
+        || line.IndexOf(ProcessStuckInKernel, StringComparison.OrdinalIgnoreCase) >= 0
+        || line.IndexOf("пережил принудительное завершение", StringComparison.OrdinalIgnoreCase) >= 0;
 
     private static bool TryParseBannerTimestamp(string line, out DateTime timestamp)
     {

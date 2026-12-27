@@ -635,14 +635,28 @@ internal static class SupervisorHost
             if (orphans.Count > 0)
             {
                 Console.WriteLine($"Движки от прошлого запуска без хозяина: {orphans.Count}, снимаю");
+                var stuckOrphans = new List<(string Name, int Pid)>();
 
                 foreach (var orphan in orphans)
                 {
+                    int orphanPid = 0;
+                    string orphanName = string.Empty;
                     try
                     {
-                        Console.WriteLine($"  {orphan.ProcessName} (PID {orphan.Id})");
+                        orphanPid = orphan.Id;
+                        orphanName = orphan.ProcessName;
+                        Console.WriteLine($"  {orphanName} (PID {orphanPid})");
                         orphan.Kill(entireProcessTree: true);
-                        orphan.WaitForExit(5000);
+                        if (!orphan.WaitForExit(5000) && !orphan.HasExited)
+                        {
+                            Console.WriteLine($"  [{EngineErrors.ProcessStuckInKernel}] {orphanName} (PID {orphanPid}) пережил принудительное завершение (Kill) — застрял в драйвере ядра Windows, поможет полная перезагрузка компьютера");
+                            stuckOrphans.Add((orphanName, orphanPid));
+                        }
+                    }
+                    catch (System.ComponentModel.Win32Exception ex) when (orphanPid > 0)
+                    {
+                        Console.WriteLine($"  [{EngineErrors.ProcessStuckInKernel}] {orphanName} (PID {orphanPid}) не снялся (Win32 {ex.NativeErrorCode}: {ex.Message}) — возможно, застрял в драйвере ядра Windows");
+                        stuckOrphans.Add((orphanName, orphanPid));
                     }
                     catch (Exception ex)
                     {
@@ -654,6 +668,15 @@ internal static class SupervisorHost
                     finally
                     {
                         orphan.Dispose();
+                    }
+                }
+
+                foreach (var (stuckName, stuckPid) in stuckOrphans)
+                {
+                    foreach (var service in services)
+                    {
+                        if (service.EngineProcessNames.Any(n => string.Equals(n, stuckName, StringComparison.OrdinalIgnoreCase)))
+                            service.MarkStuckProcess(stuckPid, stuckName);
                     }
                 }
 
@@ -962,13 +985,14 @@ internal static class SupervisorHost
             using var process = Process.GetProcessById(processId);
 
             // Сперва по-хорошему: супервизор гасит службы сам, sing-box — штатно,
-            // с файлом кэша (SupervisorStop). Срок — с запасом на три секунды
-            // sing-box и остановку остальных.
+            // с файлом кэша (SupervisorStop). Срок — с запасом на восемь секунд
+            // мягкой остановки sing-box (NZ-9B362D), принудительный Kill (до 5 с)
+            // и остановку остальных служб.
             if (SupervisorStop.Ask(processId))
             {
                 try
                 {
-                    await process.WaitForExitAsync(cancellationToken).WaitAsync(TimeSpan.FromSeconds(12), cancellationToken);
+                    await process.WaitForExitAsync(cancellationToken).WaitAsync(TimeSpan.FromSeconds(18), cancellationToken);
                     return;
                 }
                 catch (TimeoutException)
