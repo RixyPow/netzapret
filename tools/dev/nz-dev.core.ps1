@@ -387,10 +387,12 @@ function Resolve-ProdRoot {
     # 6. Ярлыки на Рабочем столе и в меню «Пуск» (учитывает перенос папок OneDrive)
     if (-not $foundPath) {
         $lnkDirs = @(
-            [Environment]::GetFolderPath('Desktop'),
-            [Environment]::GetFolderPath('Programs'),
-            [Environment]::GetFolderPath('CommonPrograms')
-        ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and (Test-Path -LiteralPath $_) }
+            @(
+                [Environment]::GetFolderPath('Desktop'),
+                [Environment]::GetFolderPath('Programs'),
+                [Environment]::GetFolderPath('CommonPrograms')
+            ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and (Test-Path -LiteralPath $_) }
+        )
 
         if ($lnkDirs.Count -gt 0) {
             $wsh = $null
@@ -1082,6 +1084,9 @@ function Sync-ProdToFork {
     }
 
     # 1. Движки: выбираем более свежий бинарник между tools\ форка и Prod\engines\, чтобы старая копия в tools\ не ломала запуск.
+    $forkToolsCanon = Get-CanonicalPath (Join-Path $ForkPath 'tools')
+    $forkRootCanon = Get-CanonicalPath $ForkPath
+    $prodEnginesCanon = Get-CanonicalPath $m.ProdEnginesSrc
     $engineSpecs = @(
         @{ Pick = $m.SingBoxPick;  Sub = 'sing-box' },
         @{ Pick = $m.TgWsPick;     Sub = 'tg-ws-proxy' },
@@ -1091,7 +1096,19 @@ function Sync-ProdToFork {
         if ($es.Pick.Path) {
             $dst = Join-Path $m.EnginesDst $es.Sub
             $srcDir = Split-Path -Path $es.Pick.Path -Parent
-            Invoke-RobocopyChecked -Source $srcDir -Destination $dst | Out-Null
+            $srcDirCanon = Get-CanonicalPath $srcDir
+            if ($srcDirCanon.Equals($forkToolsCanon, [System.StringComparison]::OrdinalIgnoreCase) -or
+                $srcDirCanon.Equals($forkRootCanon, [System.StringComparison]::OrdinalIgnoreCase) -or
+                $srcDirCanon.Equals($prodEnginesCanon, [System.StringComparison]::OrdinalIgnoreCase)) {
+                # Защита от бинарника, положенного прямо в корень tools\: копируем только exe, а не всю папку tools\.
+                if (-not (Test-Path -LiteralPath $dst)) {
+                    New-Item -ItemType Directory -Path $dst -Force | Out-Null
+                }
+                Copy-Item -LiteralPath $es.Pick.Path -Destination (Join-Path $dst (Split-Path -Path $es.Pick.Path -Leaf)) -Force
+            }
+            else {
+                Invoke-RobocopyChecked -Source $srcDir -Destination $dst | Out-Null
+            }
         }
     }
 
@@ -1309,7 +1326,7 @@ function Test-GitSecretsHygiene {
     $lines = New-Object System.Collections.Generic.HashSet[string] ([System.StringComparer]::OrdinalIgnoreCase)
 
     try {
-        foreach ($line in @(& git -C $ForkPath status --porcelain 2>$null)) {
+        foreach ($line in @(& git -c core.quotepath=false -C $ForkPath status --porcelain -uall 2>$null)) {
             if ([string]::IsNullOrWhiteSpace($line) -or $line.Length -lt 4) { continue }
             $pathPart = $line.Substring(3).Trim().Trim('"').Replace('\', '/')
             if ($pathPart -match ' -> (.+)$') {
@@ -1317,7 +1334,7 @@ function Test-GitSecretsHygiene {
             }
             [void]$lines.Add($pathPart)
         }
-        foreach ($staged in @(& git -C $ForkPath diff --cached --name-only 2>$null)) {
+        foreach ($staged in @(& git -c core.quotepath=false -C $ForkPath diff --cached --name-only 2>$null)) {
             if (-not [string]::IsNullOrWhiteSpace($staged)) {
                 [void]$lines.Add(([string]$staged).Trim().Replace('\', '/'))
             }
@@ -1325,7 +1342,7 @@ function Test-GitSecretsHygiene {
         # Проверяем и уже закоммиченные в ветке файлы, чтобы случайный секрет в раннем коммите не прошёл мимо check.
         $null = & git -C $ForkPath rev-parse --verify master 2>$null
         if ($LASTEXITCODE -eq 0) {
-            foreach ($committed in @(& git -C $ForkPath diff --name-only master...HEAD 2>$null)) {
+            foreach ($committed in @(& git -c core.quotepath=false -C $ForkPath diff --name-only master...HEAD 2>$null)) {
                 if (-not [string]::IsNullOrWhiteSpace($committed)) {
                     [void]$lines.Add(([string]$committed).Trim().Replace('\', '/'))
                 }
@@ -1347,6 +1364,10 @@ function Test-GitSecretsHygiene {
         '^config/lists/own(/|$)',
         '^config/mods\.json$',
         '^config/codeberg\.token$',
+        '^config/.*\.bak$',
+        '^AGENTS\.md$',
+        '^CLAUDE\.md$',
+        '^\.claude/rules(/|$)',
         '^runtime(/|$)',
         '^reports(/|$)',
         '^mods/(?!catalog\.json$|README\.md$).+'
@@ -1412,7 +1433,7 @@ function Invoke-PrDiffAudit {
         $null = & git -C $ForkPath rev-parse --verify master 2>$null
         $hasMaster = ($LASTEXITCODE -eq 0)
 
-        foreach ($line in @(& git -C $ForkPath status --porcelain 2>$null)) {
+        foreach ($line in @(& git -c core.quotepath=false -C $ForkPath status --porcelain -uall 2>$null)) {
             if ([string]::IsNullOrWhiteSpace($line) -or $line.Length -lt 4) { continue }
             $pathPart = $line.Substring(3).Trim().Trim('"').Replace('\', '/')
             if ($pathPart -match ' -> (.+)$') {
@@ -1432,13 +1453,13 @@ function Invoke-PrDiffAudit {
                 [void]$changedSet.Add($pathPart)
             }
         }
-        foreach ($staged in @(& git -C $ForkPath diff --cached --name-only 2>$null)) {
+        foreach ($staged in @(& git -c core.quotepath=false -C $ForkPath diff --cached --name-only 2>$null)) {
             if (-not [string]::IsNullOrWhiteSpace($staged)) {
                 [void]$changedSet.Add(([string]$staged).Trim().Replace('\', '/'))
             }
         }
         if ($hasMaster) {
-            foreach ($committed in @(& git -C $ForkPath diff --name-only master...HEAD 2>$null)) {
+            foreach ($committed in @(& git -c core.quotepath=false -C $ForkPath diff --name-only master...HEAD 2>$null)) {
                 if (-not [string]::IsNullOrWhiteSpace($committed)) {
                     [void]$changedSet.Add(([string]$committed).Trim().Replace('\', '/'))
                 }
@@ -1462,11 +1483,11 @@ function Invoke-PrDiffAudit {
     # 2. Просмотр добавленных строк диффа на опасные системные вызовы, ключи в коде и разрастание логики в GUI.
     $diffLines = New-Object System.Collections.Generic.List[string]
     try {
-        foreach ($dl in @(& git -C $ForkPath diff HEAD --unified=0 2>$null)) {
+        foreach ($dl in @(& git -c core.quotepath=false -C $ForkPath diff HEAD --unified=0 2>$null)) {
             $diffLines.Add([string]$dl)
         }
         if ($hasMaster) {
-            foreach ($dl in @(& git -C $ForkPath diff master...HEAD --unified=0 2>$null)) {
+            foreach ($dl in @(& git -c core.quotepath=false -C $ForkPath diff master...HEAD --unified=0 2>$null)) {
                 $diffLines.Add([string]$dl)
             }
         }
