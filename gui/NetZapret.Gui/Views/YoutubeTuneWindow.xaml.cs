@@ -969,12 +969,16 @@ public partial class YoutubeTuneWindow : Window
 
             var tcpTls = p.Healthy
                 ? $"ок ({p.TlsOk}/{p.Tries}, {p.BestTlsMs} мс)"
-                : p.HttpStalled
-                    ? "TLS ок, поток замер"
-                    : p.TcpOk > 0
-                        ? (p.TcpOk == p.Tries ? $"TCP ок, TLS {p.TlsOk}/{p.Tries}" : $"TCP {p.TcpOk}/{p.Tries}, TLS {p.TlsOk}/{p.Tries}")
-                        : "TCP нет";
-            var tcpBrush = p.Healthy ? "Accent" : p.HttpStalled || p.TcpOk > 0 ? "Warn" : "Danger";
+                : p.ServerError
+                    ? $"ошибка сервера ({p.ServerStatus})"
+                    : p.HttpThrottled
+                        ? "TLS ок, троттлинг"
+                        : p.HttpStalled
+                            ? "TLS ок, поток замер"
+                            : p.TcpOk > 0
+                                ? (p.TcpOk == p.Tries ? $"TCP ок, TLS {p.TlsOk}/{p.Tries}" : $"TCP {p.TcpOk}/{p.Tries}, TLS {p.TlsOk}/{p.Tries}")
+                                : "TCP нет";
+            var tcpBrush = p.Healthy ? "Accent" : p.ServerError || p.HttpStalled || p.TcpOk > 0 ? "Warn" : "Danger";
 
             rows.Add(
             [

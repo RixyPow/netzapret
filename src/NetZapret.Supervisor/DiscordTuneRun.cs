@@ -110,7 +110,7 @@ public static class DiscordTuneRun
 
         var context = BuildContext(settings);
         DiscordTrialResults trials;
-        if (report.InternetReachable == false || report.MeasuredCount == 0)
+        if (report.InternetReachable == false || report.CaptivePortalTarget is not null || report.MeasuredCount == 0)
         {
             trials = new DiscordTrialResults();
         }
@@ -728,6 +728,7 @@ public static class DiscordTuneRun
     {
         int brokenWorking = 0;
         int fixedBroken = 0;
+        int serverErrorsInAfter = 0;
 
         foreach (var prev in before.Targets.Where(t => t.Measured))
         {
@@ -735,10 +736,18 @@ public static class DiscordTuneRun
             if (next is not { Measured: true })
                 continue;
 
+            // Временная ошибка 5xx на стороне самого Discord/Cloudflare — не регрессия настройки.
             if (prev.Healthy && !next.Healthy)
-                brokenWorking++;
-            else if (!prev.Healthy && next.Healthy)
+            {
+                if (next.ServerError)
+                    serverErrorsInAfter++;
+                else
+                    brokenWorking++;
+            }
+            else if (!prev.Healthy && !prev.ServerError && next.Healthy)
+            {
                 fixedBroken++;
+            }
         }
 
         bool udpBroken = before.Udp is { Responded: true }
@@ -747,10 +756,11 @@ public static class DiscordTuneRun
         // Перезамер без десинка — голая сеть, откатывать по нему нельзя.
         // Если TCP-части не стали лучше, а работавшая до правки проба UDP перестала отвечать —
         // считаем правку регрессией и откатываем (отчёт NZ-8EA4C6, 24.12).
+        int effectiveAfterHealthy = after.HealthyCount + serverErrorsInAfter;
         bool worse = before.Desync && after.Desync
             && (brokenWorking > 0 && fixedBroken == 0
-                || after.HealthyCount < before.HealthyCount
-                || (udpBroken && after.HealthyCount <= before.HealthyCount));
+                || effectiveAfterHealthy < before.HealthyCount
+                || (udpBroken && effectiveAfterHealthy <= before.HealthyCount));
 
         var summary = $"TCP/TLS: было {before.HealthyCount} из {before.MeasuredCount}, стало {after.HealthyCount} из {after.MeasuredCount}";
         if (before.QuicTries > 0 || after.QuicTries > 0)
@@ -877,6 +887,7 @@ public static class DiscordTuneRun
                 .Where(t => t.Measured
                     && !t.Healthy
                     && !t.BlockedByIp
+                    && !t.ServerError
                     && IPAddress.TryParse(t.Address, out _)
                     && (foreignSet is null
                         || (!foreignSet.Contains(t.DnsHost) && !foreignSet.Contains(t.Sni))))
@@ -1108,12 +1119,19 @@ public static class DiscordTuneRun
 
         bool hasForeignHosts = report.ForeignHosts.Count > 0;
 
+        // Если все оставшиеся цели упали на заморозке/троттлинге после TLS — поднимаем рецепты для белых списков вперёд.
+        var orderedCandidates = remaining.Count > 0 && remaining.All(k => groups[k].All(t => t.HttpStalled))
+            ? SiteFixer.PrioritizeForStall(candidates)
+            : candidates.ToList();
+        bool prioritizedPlain = false;
+
         int step = 0;
-        foreach (var recipe in candidates)
+        for (int idx = 0; idx < orderedCandidates.Count; idx++)
         {
             if (remaining.Count == 0)
                 break;
 
+            var recipe = orderedCandidates[idx];
             cancellationToken.ThrowIfCancellationRequested();
 
             // Пропускаем холостой запуск winws2, только если IP fallback уже выключен,
@@ -1124,7 +1142,7 @@ public static class DiscordTuneRun
 
             step++;
 
-            progress?.Report($"Подбираю TCP-рецепт ({step} из {candidates.Count}): «{recipe.Title}»…");
+            progress?.Report($"Подбираю TCP-рецепт ({step} из {orderedCandidates.Count}): «{recipe.Title}»…");
 
             var hosts = remaining
                 .SelectMany(k => groups[k])
@@ -1173,7 +1191,8 @@ public static class DiscordTuneRun
                 foreach (var key in remaining)
                     triedCount[key] = triedCount.GetValueOrDefault(key) + 1;
 
-                var opened = await ProbeRemainingGroupsAsync(groups, remaining, cancellationToken).ConfigureAwait(false);
+                var (opened, fakeReached, syndataBroke) = await ProbeRemainingGroupsDetailedAsync(
+                    groups, remaining, recipe, cancellationToken).ConfigureAwait(false);
                 foreach (var key in opened)
                 {
                     var sample = string.Join(", ", groups[key].Select(t => $"{t.Sni}:{t.Port}"));
@@ -1189,6 +1208,17 @@ public static class DiscordTuneRun
                         ipFallbackBrokeTls = true;
                         ipFallbackOpenedLabels.AddRange(groups[key].Select(t => t.Label));
                     }
+                }
+
+                if (syndataBroke)
+                    DiscordTuneLog.Note($"рецепт «{recipe.Title}» (syndata) сломал SYN на живом адресе Discord", who);
+
+                if (remaining.Count > 0 && fakeReached && !prioritizedPlain
+                    && SiteFixer.PrioritizePlainRecipes(orderedCandidates, idx + 1))
+                {
+                    prioritizedPlain = true;
+                    DiscordTuneLog.Note($"подделка «{recipe.Title}» дошла до сервера Discord — поднимаю чистые разрезы без подделок вперёд", who);
+                    progress?.Report("Подделка дошла до сервера — пробую чистые разрезы без подделок…");
                 }
             }
         }
@@ -1285,6 +1315,17 @@ public static class DiscordTuneRun
         HashSet<string> remaining,
         CancellationToken cancellationToken)
     {
+        var (opened, _, _) = await ProbeRemainingGroupsDetailedAsync(groups, remaining, recipe: null, cancellationToken)
+            .ConfigureAwait(false);
+        return opened;
+    }
+
+    private static async Task<(List<string> Opened, bool FakeReached, bool SyndataBroke)> ProbeRemainingGroupsDetailedAsync(
+        Dictionary<string, List<DiscordTargetResult>> groups,
+        HashSet<string> remaining,
+        CatalogRecipe? recipe,
+        CancellationToken cancellationToken)
+    {
         using var adapter = ProbePorts.Through(PhysicalNetwork.Interface());
         using var ports = ProbePorts.Use();
 
@@ -1295,16 +1336,21 @@ public static class DiscordTuneRun
         var results = await Task.WhenAll(targets.Select(async item =>
         {
             var ip = IPAddress.Parse(item.Target.Address!);
-            var res = await DiscordNodes.ProbeTcpTlsAsync(ip, item.Target.Port, item.Target.Sni, TrialTimeout, cancellationToken).ConfigureAwait(false);
+            var res = await DiscordNodes.ProbeTcpTlsDetailedAsync(ip, item.Target.Port, item.Target.Sni, TrialTimeout, cancellationToken).ConfigureAwait(false);
             if (!res.TlsOk)
-                return (item.Key, item.Target.Kind, Ok: false);
+            {
+                bool syndataBroke = recipe is not null && SiteFixer.SyndataBrokeTcp(recipe, res.TcpOk, item.Target.TcpOk > 0);
+                bool fakeReached = !syndataBroke && recipe is not null
+                    && SiteFixer.FakeLikelyReachedServer(recipe, res.TcpOk, res.TlsOk, res.Answer, res.TlsMs);
+                return (item.Key, item.Target.Kind, Ok: false, FakeReached: fakeReached, SyndataBroke: syndataBroke);
+            }
 
-            // Если исходная цель замирала после TLS или имеет проверку HTTPS-потока (манифест/файл обновлений/сайт),
-            // принимаем только тот рецепт, с которым реально проходит тело ответа без заморозки (NZ-2DCFFF, 13.12).
+            // Если исходная цель замирала/троттлилась после TLS или имеет проверку HTTPS-потока
+            // (манифест/файл обновлений/сайт/CDN), принимаем только рецепт с чистым потоком (48 КБ, без троттлинга).
             if (item.Target.HttpStalled || !string.IsNullOrEmpty(item.Target.HttpProbePath))
             {
                 var path = item.Target.HttpProbePath ?? "/";
-                var http = await DiscordNodes.ProbeHttpsAsync(
+                var http = await DiscordNodes.ProbeHttpsDetailedAsync(
                     ip,
                     item.Target.Port,
                     item.Target.Sni,
@@ -1312,10 +1358,12 @@ public static class DiscordTuneRun
                     TrialTimeout,
                     cancellationToken,
                     rangeHeader: item.Target.HttpProbeRange).ConfigureAwait(false);
-                return (item.Key, item.Target.Kind, Ok: http.Ok);
+                bool fakeOnHttp = !http.Ok && recipe is not null
+                    && SiteFixer.FakeLikelyReachedServer(recipe, res.TcpOk, tlsOk: false, res.Answer, res.TlsMs);
+                return (item.Key, item.Target.Kind, Ok: http.Ok, FakeReached: fakeOnHttp, SyndataBroke: false);
             }
 
-            return (item.Key, item.Target.Kind, Ok: true);
+            return (item.Key, item.Target.Kind, Ok: true, FakeReached: false, SyndataBroke: false);
         })).ConfigureAwait(false);
 
         var opened = new List<string>();
@@ -1326,7 +1374,11 @@ public static class DiscordTuneRun
                 opened.Add(key);
         }
 
-        return opened;
+        var openedSet = opened.ToHashSet(StringComparer.Ordinal);
+        bool anyFakeReached = results.Any(r => !openedSet.Contains(r.Key) && !r.Ok && r.FakeReached);
+        bool anySyndataBroke = results.Any(r => !openedSet.Contains(r.Key) && !r.Ok && r.SyndataBroke);
+
+        return (opened, anyFakeReached, anySyndataBroke);
     }
 
     internal sealed record ServicePinCandidate(
@@ -1353,7 +1405,7 @@ public static class DiscordTuneRun
 
         bool IsGroupUnsolved(string groupKey, IReadOnlyList<DiscordTargetResult> targets, DiscordRecipePick? pick)
         {
-            var failed = targets.Where(t => t.Measured && !t.Healthy).ToList();
+            var failed = targets.Where(t => t.Measured && !t.Healthy && !t.ServerError).ToList();
             if (failed.Count == 0)
                 return false;
 
@@ -1405,7 +1457,7 @@ public static class DiscordTuneRun
             && !HasProxyRule("config/lists/discord-images.txt", "config/lists/discord.txt")
             && IsGroupUnsolved("images", imagesGroup, trials.Images))
         {
-            var failedImg = imagesGroup.Where(t => t.Measured && !t.Healthy).ToList();
+            var failedImg = imagesGroup.Where(t => t.Measured && !t.Healthy && !t.ServerError).ToList();
             if (failedImg.Count > 0)
             {
                 candidates.Add(new ServicePinCandidate("discord-images", "config/lists/discord-images.txt", failedImg, 443));
@@ -1423,13 +1475,13 @@ public static class DiscordTuneRun
 
             var updatesGroup = updates is null ? new List<DiscordTargetResult>() : [updates];
             if (IsGroupUnsolved("updates", updatesGroup, trials.Updates))
-                failedDiscord.AddRange(updatesGroup.Where(t => t.Measured && !t.Healthy));
+                failedDiscord.AddRange(updatesGroup.Where(t => t.Measured && !t.Healthy && !t.ServerError));
 
             var mainGroup = new[] { main, gateway }.OfType<DiscordTargetResult>().ToList();
             if (IsGroupUnsolved("main", mainGroup, trials.Main))
-                failedDiscord.AddRange(mainGroup.Where(t => t.Measured && !t.Healthy));
+                failedDiscord.AddRange(mainGroup.Where(t => t.Measured && !t.Healthy && !t.ServerError));
 
-            if (!imagesPinAdded && cdn is { Measured: true, Healthy: false } && IsGroupUnsolved("images", imagesGroup, trials.Images))
+            if (!imagesPinAdded && cdn is { Measured: true, Healthy: false, ServerError: false } && IsGroupUnsolved("images", imagesGroup, trials.Images))
                 failedDiscord.Add(cdn);
 
             if (failedDiscord.Count > 0)
@@ -1443,7 +1495,7 @@ public static class DiscordTuneRun
             && !HasProxyRule("config/lists/discord-media.txt")
             && IsGroupUnsolved("voice", voiceGroup, trials.VoiceControl))
         {
-            var failedVoice = voiceGroup.Where(t => t.Measured && !t.Healthy).ToList();
+            var failedVoice = voiceGroup.Where(t => t.Measured && !t.Healthy && !t.ServerError).ToList();
             if (failedVoice.Count > 0)
                 candidates.Add(new ServicePinCandidate("discord-voice", "config/lists/discord-media.txt", failedVoice, 443));
         }

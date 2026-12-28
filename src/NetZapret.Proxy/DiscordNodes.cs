@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
@@ -73,10 +74,33 @@ public sealed record DiscordTargetResult
     public bool FromLog { get; init; }
 
     /// <summary>
-    /// TLS-рукопожатие (<c>ServerHello</c>) прошло, но реальная загрузка HTTPS-ответа замерла или оборвалась
-    /// после рукопожатия (например, заморозка ТСПУ на 5–16 КБ, отчёт NZ-2DCFFF, 13.12).
+    /// TLS-рукопожатие (<c>ServerHello</c>) прошло, но реальная загрузка HTTPS-ответа замерла,
+    /// оборвалась или была замедлена ТСПУ после 16 КБ (отчёт NZ-2DCFFF, 13.12; блок А, 28.12).
     /// </summary>
     public bool HttpStalled { get; init; }
+
+    /// <summary>Поток не встал наглухо, но был замедлен ТСПУ после 16 КБ (ниже 24 КБ/с).</summary>
+    public bool HttpThrottled { get; init; }
+
+    /// <summary>Код ответа <c>5xx</c> без проверки на робота (сбой на стороне самого сервера, не блокировка).</summary>
+    public int? ServerStatus { get; init; }
+
+    /// <summary>Сервер сам ответил ошибкой <c>5xx</c> — десинк и VPN здесь не помогут.</summary>
+    public bool ServerError => ServerStatus is >= 500 and < 600;
+
+    /// <summary>
+    /// Контрольная проба QUIC к тому же IP с <c>example.com</c> при молчащем QUIC:
+    /// <c>true</c> — <c>example.com</c> ответил (режут QUIC по имени),
+    /// <c>false</c> — <c>example.com</c> тоже молчит (закрыт UDP 443 или узел без QUIC),
+    /// <c>null</c> — не проверялось.
+    /// </summary>
+    public bool? QuicBlockedByName { get; init; }
+
+    /// <summary>Честный DoH-резолвер, который отдал рабочий IP при отказе системного DNS / блоке по IP.</summary>
+    public string? WorkingDohResolver { get; init; }
+
+    /// <summary>Рабочий IP от честного DoH (<see cref="WorkingDohResolver"/>).</summary>
+    public string? WorkingDohAddress { get; init; }
 
     /// <summary>Сколько различных IPv4-адресов из DNS проверено для этого имени (1+, если имя разрешилось).</summary>
     public int PoolTotal { get; init; }
@@ -96,19 +120,19 @@ public sealed record DiscordTargetResult
     public bool Measured => Address is not null && !Tunnelled && Tries > 0;
 
     /// <summary>Первый адрес ответил по TLS, но часть остальных адресов этого имени из DNS закрыта по IP.</summary>
-    public bool PartialIpBlock => Measured && TlsOk > 0 && !HttpStalled && PoolBlockedByIp.Count > 0;
+    public bool PartialIpBlock => Measured && TlsOk > 0 && !HttpStalled && !ServerError && PoolBlockedByIp.Count > 0;
 
-    /// <summary>Цель считается рабочей по TCP/TLS, если прошёл TLS, поток HTTPS не замер и пул DNS не закрыт частично по IP.</summary>
-    public bool Healthy => Measured && TlsOk > 0 && !HttpStalled && PoolBlockedByIp.Count == 0;
+    /// <summary>Цель считается рабочей по TCP/TLS, если прошёл TLS, поток HTTPS не замер, нет 5xx и пул DNS не закрыт частично по IP.</summary>
+    public bool Healthy => Measured && TlsOk > 0 && !HttpStalled && !ServerError && PoolBlockedByIp.Count == 0;
 
     /// <summary>TCP через десинк не встал, а мимо десинка встал — мешает подделка SYN.</summary>
     public bool BlockedBySynDesync => Measured && TcpOk == 0 && AsideTcpOk == true;
 
     /// <summary>TCP не встал даже мимо десинка (или часть пула DNS закрыта по IP).</summary>
-    public bool BlockedByIp => Measured && ((TcpOk == 0 && AsideTcpOk == false) || PartialIpBlock);
+    public bool BlockedByIp => Measured && !ServerError && ((TcpOk == 0 && AsideTcpOk == false) || PartialIpBlock);
 
     /// <summary>TCP встал, а TLS-рукопожатие или загрузка после TLS не прошли — нужен другой TCP-рецепт.</summary>
-    public bool TlsBlocked => Measured && ((TcpOk > 0 && TlsOk == 0) || HttpStalled);
+    public bool TlsBlocked => Measured && !ServerError && ((TcpOk > 0 && TlsOk == 0) || HttpStalled);
 }
 
 /// <summary>Факты из журнала самого клиента Discord (<c>renderer_js.log</c>).</summary>
@@ -161,9 +185,12 @@ public sealed record DiscordProbeReport
 
     /// <summary>
     /// Есть ли вообще выход в интернет мимо десинка; <c>null</c> — не проверялось (узлы Discord и так отвечали),
-    /// <c>false</c> — контрольные серверы (Яндекс, 1.1.1.1, 8.8.8.8) не ответили по TCP (обрыв сети).
+    /// <c>false</c> — контрольные серверы (Яндекс, ВК, Дзен) не ответили по TCP (обрыв сети) либо сработал captive portal.
     /// </summary>
     public bool? InternetReachable { get; init; }
+
+    /// <summary>Страница входа или оплаты (captive portal), перехватившая контрольный запрос сети; <c>null</c> — не обнаружен.</summary>
+    public string? CaptivePortalTarget { get; init; }
 
     public int HealthyCount => Targets.Count(t => t.Healthy);
 
@@ -187,7 +214,9 @@ public sealed record DiscordProbeReport
                 parts.Add($"QUIC {QuicOk} из {QuicTries}");
             if (Udp is not null)
                 parts.Add(Udp.Responded ? $"UDP ок ({Udp.ElapsedMs} мс)" : Udp.RouteReachable ? "UDP порт закрыт" : "UDP молчит");
-            if (InternetReachable == false)
+            if (CaptivePortalTarget is not null)
+                parts.Add("captive portal");
+            else if (InternetReachable == false)
                 parts.Add("нет интернета");
             return string.Join(", ", parts);
         }
@@ -205,12 +234,19 @@ public sealed record DiscordProbeReport
                     ? $"через VPN ({t.Address})"
                     : t.Address is null
                         ? "не разрешилось по DNS"
+                          + (t.WorkingDohResolver is not null ? $" (через {t.WorkingDohResolver}: {t.WorkingDohAddress})" : string.Empty)
                         : $"({t.Address}) TCP {t.TcpOk}/{t.Tries}, TLS {t.TlsOk}/{t.Tries}"
                           + (t.BestTlsMs is { } ms ? $" ({ms} мс)" : string.Empty)
-                          + (t.HttpStalled ? ", HTTP заморозка" : string.Empty)
+                          + (t.ServerError ? $", ошибка сервера HTTP {t.ServerStatus}" : string.Empty)
+                          + (t.HttpThrottled ? ", HTTP троттлинг" : t.HttpStalled ? ", HTTP заморозка" : string.Empty)
                           + (t.PartialIpBlock ? $", пул {t.PoolHealthy}/{t.PoolTotal} (закрыты: {string.Join(", ", t.PoolBlockedByIp)})" : string.Empty)
                           + (t.AsideTcpOk is { } asideOk ? $", мимо десинка TCP {(asideOk ? "ок" : "нет")}" : string.Empty)
-                          + (t.QuicTries > 0 ? $", QUIC {t.QuicOk}/{t.QuicTries}" : string.Empty)
+                          + (t.QuicTries > 0
+                              ? $", QUIC {t.QuicOk}/{t.QuicTries}"
+                                + (t.QuicOk == 0 && t.QuicBlockedByName == true ? " (по имени)"
+                                    : t.QuicOk == 0 && t.QuicBlockedByName == false ? " (UDP 443 молчит)" : string.Empty)
+                              : string.Empty)
+                          + (t.WorkingDohResolver is not null ? $", рабочий DNS {t.WorkingDohResolver} ({t.WorkingDohAddress})" : string.Empty)
                           + (t.Detail.Length > 0 ? $" — {t.Detail}" : string.Empty);
 
                 lines.Add($"{t.Label} ({t.Sni}:{t.Port}): {status}");
@@ -221,8 +257,10 @@ public sealed record DiscordProbeReport
             else
                 lines.Add("UDP звука: не проверялся (в журнале Discord нет недавнего звонка)");
 
-            if (InternetReachable == false)
-                lines.Add("Проверка интернета: контрольные узлы (Яндекс, 1.1.1.1, 8.8.8.8) не ответили по TCP — сеть недоступна");
+            if (CaptivePortalTarget is not null)
+                lines.Add($"Проверка сети: перехват на страницу входа или оплаты (captive portal): {CaptivePortalTarget}");
+            else if (InternetReachable == false)
+                lines.Add("Проверка интернета: контрольные узлы (ya.ru, vk.com, dzen.ru) не ответили по TCP — сеть недоступна");
 
             if (ForeignHosts.Count > 0)
             {
@@ -260,26 +298,26 @@ public static class DiscordNodes
     /// <summary>Хост раздачи файлов обновлений Discord (Google Edge Cache, указан внутри манифеста).</summary>
     public const string UpdateDownloadHost = "stable.dl2.discordapp.net";
 
-    /// <summary>Диапазон байт для пробы скачивания файла обновления (36 КБ — выше порога 16–32 КБ заморозки ТСПУ).</summary>
-    public const string UpdateDownloadRange = "bytes=0-36863";
+    /// <summary>Диапазон байт для пробы скачивания файла обновления (48 КБ — перекрывает позднюю заморозку ТСПУ до 40 КБ).</summary>
+    public const string UpdateDownloadRange = "bytes=0-49151";
 
     /// <summary>
     /// Путь официального ассета Discord (~890 КБ, ссылка со страницы <c>discord.com/login</c>) для проверки
-    /// реальной загрузки > 32 КБ на <c>cdn.discordapp.com</c> и <c>media.discordapp.net</c> (замер 20.12:
-    /// оба отдают <c>206 Partial Content</c>, 36 864 Б за 110–145 мс). Ловит заморозку ТСПУ на 16–27 КБ
-    /// после успешного TLS-рукопожатия (отчёт NZ-185557, МТС AS8359, 20.12).
+    /// реальной загрузки 48 КБ на <c>cdn.discordapp.com</c> и <c>media.discordapp.net</c> (замер 28.12:
+    /// оба отдают <c>206 Partial Content</c>, 49 152 Б за 141–184 мс). Ловит заморозку ТСПУ на 16–40 КБ
+    /// и троттлинг после 16 КБ после успешного TLS-рукопожатия (отчёт NZ-185557, 20.12; блок А, 28.12).
     /// </summary>
     public const string CdnProbePath = "/assets/og_img_discord_home.png";
 
-    /// <summary>Диапазон байт для пробы CDN и медиа (36 КБ — выше порога заморозки 16–32 КБ).</summary>
-    public const string CdnProbeRange = "bytes=0-36863";
+    /// <summary>Диапазон байт для пробы CDN и медиа (48 КБ — перекрывает позднюю заморозку до 40 КБ и троттлинг).</summary>
+    public const string CdnProbeRange = "bytes=0-49151";
 
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan QuicTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan HttpStallWindow = TimeSpan.FromSeconds(3);
-    // 36 КБ выше потолка 16–32 КБ заморозки ТСПУ после TLS-рукопожатия.
-    private const int HttpEnoughBodyBytes = 36 * 1024;
-    private const int HttpMaxReadBytes = 48 * 1024;
+    // 48 КБ перекрывает позднюю заморозку ТСПУ до 40 КБ и даёт достаточный хвост после 16 КБ для замера троттлинга.
+    private const int HttpEnoughBodyBytes = 48 * 1024;
+    private const int HttpMaxReadBytes = 64 * 1024;
 
     public sealed record TargetSpec(
         DiscordPartKind Kind,
@@ -343,22 +381,25 @@ public static class DiscordNodes
         using var adapter = ProbePorts.Through(PhysicalNetwork.Interface());
 
         // Манифест обновлений отдаёт свежую ссылку на stable.dl2.discordapp.net — если успеет
-        // прийти за 2 с, цель «Файлы обновлений» проверит 24 КБ реального файла (Range), иначе GET /.
+        // прийти за 4 с, цель «Файлы обновлений» проверит 48 КБ реального файла (Range), иначе GET /.
         var manifestPathReady = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         bool effectiveAside = desync && aside;
+        var quicNeutralCache = new ConcurrentDictionary<IPAddress, Task<bool?>>();
 
         var targetTasks = specs.Select(spec =>
-            MeasureTargetAsync(spec, desync, effectiveAside, manifestPathReady, cancellationToken)).ToArray();
+            MeasureTargetAsync(spec, desync, effectiveAside, manifestPathReady, quicNeutralCache, cancellationToken)).ToArray();
         Task<VoiceUdpResult>? udpTask = log.LatestEndpoint is { } ep
             ? DiscordVoiceProbe.ProbeUdpAsync(ep.Address, ep.Port, cancellationToken)
             : null;
 
-        var targets = await Task.WhenAll(targetTasks).ConfigureAwait(false);
+        var targets = (await Task.WhenAll(targetTasks).ConfigureAwait(false)).ToList();
         var udp = udpTask is not null ? await udpTask.ConfigureAwait(false) : null;
 
         // Если ни одна цель мимо VPN не встала даже по TCP (или ни одно имя не разрешилось) и UDP молчит —
-        // проверяем контрольные серверы, чтобы отличить обрыв интернета (13.12 01:03) от блокировки Discord.
+        // опрашиваем свидетелей сети и captive portal (NetworkWitness), чтобы отличить перехват оплаты
+        // или обрыв провайдера от блокировки Discord.
         bool? internetReachable = null;
+        string? captivePortalTarget = null;
         var measured = targets.Where(t => t.Measured).ToList();
         bool allMeasuredDead = measured.Count > 0
             && measured.All(t => t.TcpOk == 0 && t.AsideTcpOk != true)
@@ -368,7 +409,62 @@ public static class DiscordNodes
             && udp is not { Responded: true };
 
         if (allMeasuredDead || allDnsDead)
-            internetReachable = await ProbeInternetAsync(cancellationToken).ConfigureAwait(false);
+        {
+            var witness = await NetworkWitness.CheckAsync(cancellationToken).ConfigureAwait(false);
+            if (witness.CaptivePortal.Detected)
+            {
+                captivePortalTarget = witness.CaptivePortal.RedirectHost
+                    ?? witness.CaptivePortal.Detail
+                    ?? "страница входа или оплаты провайдера";
+                internetReachable = false;
+            }
+            else
+            {
+                internetReachable = !witness.LooksLikeProviderOutage;
+            }
+        }
+
+        // Если сеть жива, а часть целей не разрешилась системным DNS или закрыта по IP — сверяемся с
+        // тремя независимыми честными DoH, чтобы подсказать рабочий резолвер вместо слепого совета VPN.
+        if (internetReachable != false && captivePortalTarget is null)
+        {
+            var dohTargets = targets
+                .Select((t, idx) => (Target: t, Index: idx))
+                .Where(x => !x.Target.Tunnelled
+                    && !x.Target.ServerError
+                    && (x.Target.Address is null || (x.Target.BlockedByIp && !x.Target.PartialIpBlock)))
+                .ToList();
+
+            if (dohTargets.Count > 0)
+            {
+                var dohChecks = await Task.WhenAll(dohTargets.Select(async item =>
+                {
+                    var dead = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    if (item.Target.Address is not null)
+                        dead.Add(item.Target.Address);
+                    foreach (var ip in item.Target.PoolBlockedByIp)
+                        dead.Add(ip);
+
+                    var alt = await BlockCheck.FindWorkingAlternativeAsync(item.Target.DnsHost, dead, cancellationToken).ConfigureAwait(false);
+                    return (item.Index, Alt: alt);
+                })).ConfigureAwait(false);
+
+                foreach (var (idx, alt) in dohChecks)
+                {
+                    if (alt is not { } found)
+                        continue;
+
+                    var t = targets[idx];
+                    var suffix = $"через {found.Provider} DNS отвечает {found.Address}";
+                    targets[idx] = t with
+                    {
+                        WorkingDohResolver = found.Provider,
+                        WorkingDohAddress = found.Address,
+                        Detail = string.IsNullOrEmpty(t.Detail) ? suffix : $"{t.Detail}; {suffix}",
+                    };
+                }
+            }
+        }
 
         return new DiscordProbeReport
         {
@@ -381,7 +477,29 @@ public static class DiscordNodes
             Aside = aside,
             PresetName = presetName,
             InternetReachable = internetReachable,
+            CaptivePortalTarget = captivePortalTarget,
         };
+    }
+
+    /// <summary>Подробный итог однократной пробы TCP + TLS с исходным <see cref="HelloAnswer"/> (для детекции дошедшей подделки).</summary>
+    public sealed record TcpTlsProbeResult(
+        bool TcpOk,
+        bool TlsOk,
+        int TcpMs,
+        int TlsMs,
+        HelloAnswer Answer,
+        string Detail);
+
+    /// <summary>Подробный итог пробы HTTPS GET с разделением троттлинга после 16 КБ и серверной ошибки <c>5xx</c>.</summary>
+    public sealed record HttpsProbeResult(
+        bool Ok,
+        int Bytes,
+        string? Body,
+        string Detail,
+        bool Throttled = false,
+        int? ServerStatus = null)
+    {
+        public bool ServerError => ServerStatus is >= 500 and < 600;
     }
 
     /// <summary>
@@ -389,6 +507,18 @@ public static class DiscordNodes
     /// Используется и основным замером, и подбором рецептов через пробный <c>RecipeTrial</c>.
     /// </summary>
     public static async Task<(bool TcpOk, bool TlsOk, int TcpMs, int TlsMs, string Detail)> ProbeTcpTlsAsync(
+        IPAddress address,
+        int port,
+        string sni,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        var r = await ProbeTcpTlsDetailedAsync(address, port, sni, timeout, cancellationToken).ConfigureAwait(false);
+        return (r.TcpOk, r.TlsOk, r.TcpMs, r.TlsMs, r.Detail);
+    }
+
+    /// <summary>Вариант <see cref="ProbeTcpTlsAsync"/>, сохраняющий <see cref="HelloAnswer"/> для распознавания дошедшей подделки.</summary>
+    public static async Task<TcpTlsProbeResult> ProbeTcpTlsDetailedAsync(
         IPAddress address,
         int port,
         string sni,
@@ -416,27 +546,50 @@ public static class DiscordNodes
             bool tlsOk = BlockCheck.Reached(answer);
             int tlsMs = Math.Max(1, (int)answer.Elapsed.TotalMilliseconds);
 
-            return (true, tlsOk, tcpMs, tlsMs, answer.Detail);
+            return new TcpTlsProbeResult(true, tlsOk, tcpMs, tlsMs, answer.Answer, answer.Detail);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return (tcpOk, false, tcpMs, (int)sw.ElapsedMilliseconds, tcpOk ? "TLS таймаут" : "TCP таймаут");
+            return new TcpTlsProbeResult(tcpOk, false, tcpMs, (int)sw.ElapsedMilliseconds, HelloAnswer.Silence, tcpOk ? "TLS таймаут" : "TCP таймаут");
         }
         catch (SocketException ex)
         {
-            return (tcpOk, false, tcpMs, (int)sw.ElapsedMilliseconds, tcpOk ? $"TLS обрыв ({ex.SocketErrorCode})" : $"TCP отказ ({ex.SocketErrorCode})");
+            var ans = ex.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted
+                ? HelloAnswer.Reset
+                : HelloAnswer.NoRoute;
+            return new TcpTlsProbeResult(tcpOk, false, tcpMs, (int)sw.ElapsedMilliseconds, ans, tcpOk ? $"TLS обрыв ({ex.SocketErrorCode})" : $"TCP отказ ({ex.SocketErrorCode})");
         }
         catch (IOException ex)
         {
-            return (tcpOk, false, tcpMs, (int)sw.ElapsedMilliseconds, $"обрыв ({ex.GetBaseException().GetType().Name})");
+            var ans = ex.InnerException is SocketException se && se.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted
+                ? HelloAnswer.Reset
+                : HelloAnswer.NoRoute;
+            return new TcpTlsProbeResult(tcpOk, false, tcpMs, (int)sw.ElapsedMilliseconds, ans, $"обрыв ({ex.GetBaseException().GetType().Name})");
         }
     }
 
     /// <summary>
-    /// Реальная проба HTTPS GET на конкретный IP и порт: ловит заморозку или обрыв потока после TLS
-    /// (на Ростелекоме в NZ-2DCFFF поток замирал на 5 476 Б при успешном ServerHello).
+    /// Реальная проба HTTPS GET на конкретный IP и порт: ловит заморозку, троттлинг после 16 КБ
+    /// или обрыв потока после TLS (на Ростелекоме в NZ-2DCFFF поток замирал на 5 476 Б при успешном ServerHello).
     /// </summary>
     public static async Task<(bool Ok, int Bytes, string? Body, string Detail)> ProbeHttpsAsync(
+        IPAddress address,
+        int port,
+        string sni,
+        string path,
+        TimeSpan connectTimeout,
+        CancellationToken cancellationToken,
+        string? rangeHeader = null,
+        int maxBytes = HttpMaxReadBytes,
+        bool captureBody = false)
+    {
+        var r = await ProbeHttpsDetailedAsync(
+            address, port, sni, path, connectTimeout, cancellationToken, rangeHeader, maxBytes, captureBody)
+            .ConfigureAwait(false);
+        return (r.Ok, r.Bytes, r.Body, r.Detail);
+    }
+
+    public static async Task<HttpsProbeResult> ProbeHttpsDetailedAsync(
         IPAddress address,
         int port,
         string sni,
@@ -485,24 +638,36 @@ public static class DiscordNodes
                 await ssl.WriteAsync(reqBytes, writeLimit.Token).ConfigureAwait(false);
             }
 
-            return await ReadHttpResponseAsync(ssl, rangeHeader, maxBytes, captureBody, cancellationToken)
+            return await ReadHttpResponseDetailedAsync(ssl, rangeHeader, maxBytes, captureBody, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return (false, 0, null, "таймаут HTTPS");
+            return new HttpsProbeResult(false, 0, null, "таймаут HTTPS");
         }
         catch (AuthenticationException ex)
         {
-            return (false, 0, null, $"ошибка сертификата/TLS ({ex.Message})");
+            return new HttpsProbeResult(false, 0, null, $"ошибка сертификата/TLS ({ex.Message})");
         }
         catch (Exception ex) when (ex is IOException or SocketException)
         {
-            return (false, 0, null, $"обрыв HTTPS ({ex.GetBaseException().GetType().Name})");
+            return new HttpsProbeResult(false, 0, null, $"обрыв HTTPS ({ex.GetBaseException().GetType().Name})");
         }
     }
 
     internal static async Task<(bool Ok, int Bytes, string? Body, string Detail)> ReadHttpResponseAsync(
+        Stream stream,
+        string? rangeHeader,
+        int maxBytes,
+        bool captureBody,
+        CancellationToken cancellationToken)
+    {
+        var r = await ReadHttpResponseDetailedAsync(stream, rangeHeader, maxBytes, captureBody, cancellationToken)
+            .ConfigureAwait(false);
+        return (r.Ok, r.Bytes, r.Body, r.Detail);
+    }
+
+    internal static async Task<HttpsProbeResult> ReadHttpResponseDetailedAsync(
         Stream stream,
         string? rangeHeader,
         int maxBytes,
@@ -514,6 +679,11 @@ public static class DiscordNodes
 
         try
         {
+            var sw = Stopwatch.StartNew();
+            TimeSpan? at16Kb = null;
+            int bytesAt16Kb = 0;
+            int tailReads = 0;
+
             var buffer = new byte[8 * 1024];
             var headerAcc = new MemoryStream(2048);
             var bodyAcc = captureBody ? new MemoryStream(Math.Min(maxBytes, 16 * 1024)) : null;
@@ -524,6 +694,7 @@ public static class DiscordNodes
             int headerLen = 0;
             long? contentLength = null;
             bool chunked = false;
+            bool hasCfChallenge = false;
             int bodyBytes = 0;
             var tail = new byte[5];
             int tailLen = 0;
@@ -531,6 +702,27 @@ public static class DiscordNodes
             int enoughBodyBytes = !string.IsNullOrWhiteSpace(rangeHeader)
                 ? Math.Min(maxBytes, TryParseRangeLength(rangeHeader) ?? maxBytes)
                 : Math.Min(maxBytes, HttpEnoughBodyBytes);
+
+            HttpsProbeResult FinishParsed()
+            {
+                // Ошибка 5xx на стороне самого сервера (кроме 503 с cf-mitigated: challenge) —
+                // отделяем от блокировок, чтобы не гонять подбор рецептов против упавшего сервера.
+                if (status is >= 500 and < 600 && !hasCfChallenge)
+                    return new HttpsProbeResult(false, total, null, $"ошибка сервера (HTTP {status})", ServerStatus: status);
+
+                if (at16Kb is { } t16)
+                {
+                    var (throttled, kbps) = BlockCheck.EvaluateTailThrottle(total, bytesAt16Kb, sw.Elapsed - t16, tailReads);
+                    if (throttled)
+                    {
+                        var rate = kbps is { } k ? $"~{k:0.#} КБ/с, " : string.Empty;
+                        return new HttpsProbeResult(false, total, null, $"троттлинг после 16 КБ ({rate}{total} Б)", Throttled: true);
+                    }
+                }
+
+                var text = DecodeCapturedBody(bodyAcc, chunked);
+                return new HttpsProbeResult(true, total, text, $"HTTP {status}, {total} Б");
+            }
 
             while (bodyBytes < maxBytes)
             {
@@ -544,13 +736,36 @@ public static class DiscordNodes
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {
-                    return (false, total, null, $"поток замер на {total} Б после TLS");
+                    return new HttpsProbeResult(false, total, null, $"поток замер на {total} Б после TLS");
                 }
 
                 if (read == 0)
                     break;
 
                 total += read;
+
+                if (at16Kb is null)
+                {
+                    if (total >= BlockCheck.ThrottleThresholdBytes)
+                    {
+                        at16Kb = sw.Elapsed;
+                        bytesAt16Kb = total;
+                    }
+                }
+                else
+                {
+                    tailReads++;
+                    var tailElapsed = sw.Elapsed - at16Kb.Value;
+                    if (tailElapsed >= BlockCheck.ThrottleEarlyStopTime)
+                    {
+                        var (slow, kbps) = BlockCheck.EvaluateTailThrottle(total, bytesAt16Kb, tailElapsed, tailReads);
+                        if (slow)
+                        {
+                            var rate = kbps is { } k ? $"~{k:0.#} КБ/с, " : string.Empty;
+                            return new HttpsProbeResult(false, total, null, $"троттлинг после 16 КБ ({rate}{total} Б)", Throttled: true);
+                        }
+                    }
+                }
 
                 if (!headersParsed)
                 {
@@ -569,11 +784,11 @@ public static class DiscordNodes
                         if (endIdx < 0)
                         {
                             if (rawLen >= HeaderCap)
-                                return (false, total, null, "некорректные заголовки HTTP после TLS");
+                                return new HttpsProbeResult(false, total, null, "некорректные заголовки HTTP после TLS");
                             break;
                         }
 
-                        ParseHttpHeaders(raw.AsSpan(0, endIdx), out status, out contentLength, out chunked);
+                        ParseHttpHeaders(raw.AsSpan(0, endIdx), out status, out contentLength, out chunked, out hasCfChallenge);
 
                         // Пропускаем промежуточные ответы 1xx (например 103 Early Hints / 100 Continue от Cloudflare),
                         // кроме 101 Switching Protocols (после него поток переходит в другой протокол).
@@ -588,6 +803,7 @@ public static class DiscordNodes
                             status = 0;
                             contentLength = null;
                             chunked = false;
+                            hasCfChallenge = false;
 
                             // Если текущий read переполнил 16 КБ headerAcc, добираем остаток buffer[toHeader..read]
                             // в освободившееся место, иначе следующий ReadAsync затрёт начало финальных заголовков/тела.
@@ -650,33 +866,27 @@ public static class DiscordNodes
                 }
 
                 if (headersParsed && IsHttpResponseComplete(status, contentLength, chunked, bodyBytes, tail, tailLen, enoughBodyBytes))
-                {
-                    var text = DecodeCapturedBody(bodyAcc, chunked);
-                    return (true, total, text, $"HTTP {status}, {total} Б");
-                }
+                    return FinishParsed();
             }
 
             if (headersParsed && status is >= 200 and < 600)
             {
                 bool completeOnEof = contentLength is null || bodyBytes >= contentLength.Value || bodyBytes >= enoughBodyBytes;
                 if (completeOnEof)
-                {
-                    var text = DecodeCapturedBody(bodyAcc, chunked);
-                    return (true, total, text, $"HTTP {status}, {total} Б");
-                }
+                    return FinishParsed();
 
-                return (false, total, null, $"обрыв после TLS на {bodyBytes} из {contentLength} Б");
+                return new HttpsProbeResult(false, total, null, $"обрыв после TLS на {bodyBytes} из {contentLength} Б");
             }
 
-            return (false, total, null, total == 0 ? "пустой ответ после TLS" : $"обрыв после TLS ({total} Б)");
+            return new HttpsProbeResult(false, total, null, total == 0 ? "пустой ответ после TLS" : $"обрыв после TLS ({total} Б)");
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return (false, total, null, total > 0 ? $"поток замер на {total} Б после TLS" : "таймаут HTTPS");
+            return new HttpsProbeResult(false, total, null, total > 0 ? $"поток замер на {total} Б после TLS" : "таймаут HTTPS");
         }
         catch (Exception ex) when (ex is IOException or SocketException)
         {
-            return (false, total, null, total > 0 ? $"обрыв после TLS на {total} Б" : $"обрыв HTTPS ({ex.GetBaseException().GetType().Name})");
+            return new HttpsProbeResult(false, total, null, total > 0 ? $"обрыв после TLS на {total} Б" : $"обрыв HTTPS ({ex.GetBaseException().GetType().Name})");
         }
     }
 
@@ -723,11 +933,12 @@ public static class DiscordNodes
         return -1;
     }
 
-    private static void ParseHttpHeaders(ReadOnlySpan<byte> headerBytes, out int status, out long? contentLength, out bool chunked)
+    private static void ParseHttpHeaders(ReadOnlySpan<byte> headerBytes, out int status, out long? contentLength, out bool chunked, out bool hasCfChallenge)
     {
         status = 0;
         contentLength = null;
         chunked = false;
+        hasCfChallenge = false;
 
         var text = Encoding.ASCII.GetString(headerBytes);
         var lines = text.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
@@ -753,6 +964,9 @@ public static class DiscordNodes
             else if (name.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase)
                      && value.Contains("chunked", StringComparison.OrdinalIgnoreCase))
                 chunked = true;
+            else if (name.Equals("cf-mitigated", StringComparison.OrdinalIgnoreCase)
+                     && value.Contains("challenge", StringComparison.OrdinalIgnoreCase))
+                hasCfChallenge = true;
         }
 
         // По RFC 9112 §6.3 при Transfer-Encoding: chunked заголовок Content-Length игнорируется.
@@ -1036,6 +1250,7 @@ public static class DiscordNodes
         bool desync,
         bool effectiveAside,
         TaskCompletionSource<string?> manifestPathReady,
+        ConcurrentDictionary<IPAddress, Task<bool?>> quicNeutralCache,
         CancellationToken cancellationToken)
     {
         var dnsHost = spec.DnsHost;
@@ -1129,8 +1344,11 @@ public static class DiscordNodes
             asideTcpOk = await ProbeTcpConnectAsideAsync(primary, spec.Port, cancellationToken).ConfigureAwait(false);
         }
 
-        // 1. Проверка HTTPS-ответа после TLS: ловит заморозку потока на 5–32 КБ (NZ-2DCFFF, 13.12; NZ-185557, 20.12).
+        // 1. Проверка HTTPS-ответа после TLS: ловит заморозку потока на 5–40 КБ, троттлинг после 16 КБ
+        //    и серверные ошибки 5xx (NZ-2DCFFF, 13.12; NZ-185557, 20.12; блок А, 28.12).
         bool httpStalled = false;
+        bool httpThrottled = false;
+        int? serverStatus = null;
         string? httpDetail = null;
         string? usedHttpPath = spec.HttpPath;
         string? usedHttpRange = spec.HttpRange;
@@ -1162,13 +1380,14 @@ public static class DiscordNodes
             bool wantManifestBody = spec.Kind == DiscordPartKind.Updates;
             bool httpOk = false;
             string? capturedBody = null;
+            HttpsProbeResult? lastHttps = null;
 
             try
             {
                 for (int attempt = 0; attempt < 2 && !httpOk; attempt++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var res = await ProbeHttpsAsync(
+                    var res = await ProbeHttpsDetailedAsync(
                         primary,
                         spec.Port,
                         sni,
@@ -1178,10 +1397,13 @@ public static class DiscordNodes
                         rangeHeader: usedHttpRange,
                         captureBody: wantManifestBody).ConfigureAwait(false);
 
+                    lastHttps = res;
                     httpOk = res.Ok;
                     httpDetail = res.Detail;
                     if (res.Ok)
                         capturedBody = res.Body;
+                    else if (res.ServerError)
+                        break;
                 }
             }
             finally
@@ -1192,7 +1414,17 @@ public static class DiscordNodes
             }
 
             if (!httpOk)
-                httpStalled = true;
+            {
+                if (lastHttps is { ServerError: true })
+                {
+                    serverStatus = lastHttps.ServerStatus;
+                }
+                else
+                {
+                    httpStalled = true;
+                    httpThrottled = lastHttps?.Throttled == true;
+                }
+            }
         }
         else if (spec.Kind == DiscordPartKind.Updates)
         {
@@ -1203,10 +1435,10 @@ public static class DiscordNodes
         //    часть адресов закрыта по IP (162.159.130.233), а часть открыта (162.159.133.233) —
         //    проба одного случайного адреса зависела от рулетки DNS (отчёт NZ-2DCFFF, 13.12).
         int poolTotal = addresses.Count;
-        int poolHealthy = tlsOk > 0 && !httpStalled ? 1 : 0;
+        int poolHealthy = tlsOk > 0 && !httpStalled && serverStatus is null ? 1 : 0;
         var poolBlockedByIp = new List<string>();
 
-        if (tlsOk > 0 && !httpStalled && addresses.Count > 1 && !fromLog)
+        if (tlsOk > 0 && !httpStalled && serverStatus is null && addresses.Count > 1 && !fromLog)
         {
             var extraResults = await Task.WhenAll(addresses.Skip(1).Select(async extraIp =>
             {
@@ -1243,6 +1475,7 @@ public static class DiscordNodes
         }
 
         int quicOk = 0, quicTries = 0;
+        bool? quicBlockedByName = null;
         if (spec.MeasureQuic)
         {
             for (int i = 0; i < QuicTries; i++)
@@ -1256,10 +1489,17 @@ public static class DiscordNodes
                 if (quic.Ok)
                     quicOk++;
             }
+
+            if (quicTries > 0 && quicOk == 0)
+                quicBlockedByName = await ProbeQuicNeutralAsync(primary, quicNeutralCache, QuicTimeout, cancellationToken).ConfigureAwait(false);
         }
 
         string coreDetail;
-        if (httpStalled)
+        if (serverStatus is { } s5xx)
+        {
+            coreDetail = $"TLS ок ({bestTls} мс), но сервер вернул ошибку HTTP {s5xx}";
+        }
+        else if (httpStalled)
         {
             coreDetail = $"TLS ок ({bestTls} мс), но {httpDetail ?? "поток замер после TLS"}";
         }
@@ -1302,8 +1542,11 @@ public static class DiscordNodes
             AsideTcpOk = asideTcpOk,
             QuicTries = quicTries,
             QuicOk = quicOk,
+            QuicBlockedByName = quicBlockedByName,
             FromLog = fromLog,
             HttpStalled = httpStalled,
+            HttpThrottled = httpThrottled,
+            ServerStatus = serverStatus,
             PoolTotal = poolTotal,
             PoolHealthy = poolHealthy,
             PoolBlockedByIp = poolBlockedByIp,
@@ -1311,6 +1554,24 @@ public static class DiscordNodes
             HttpProbeRange = usedHttpRange,
             Detail = fromLog ? $"{sni} — {coreDetail}" : coreDetail,
         };
+    }
+
+    /// <summary>
+    /// Контрольная проба QUIC к тому же IP с <c>example.com</c> (кэшируется по IP):
+    /// <c>true</c> — UDP 443 отвечает на чужое имя (режут QUIC по SNI),
+    /// <c>false</c> — молчит и на чужое имя (закрыт UDP 443 или узел без QUIC).
+    /// </summary>
+    internal static Task<bool?> ProbeQuicNeutralAsync(
+        IPAddress ip,
+        ConcurrentDictionary<IPAddress, Task<bool?>> cache,
+        TimeSpan timeout,
+        CancellationToken cancellationToken) =>
+        cache.GetOrAdd(ip, static (addr, state) => AskNeutralAsync(addr, state.timeout, state.ct), (timeout, ct: cancellationToken));
+
+    private static async Task<bool?> AskNeutralAsync(IPAddress ip, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var answer = await QuicProbe.AskAsync(ip, BlockCheck.NameProbeNeutral, timeout, cancellationToken).ConfigureAwait(false);
+        return answer is null ? null : answer.Ok;
     }
 
     private static async Task<IReadOnlyList<IPAddress>> ResolveIpv4AllAsync(string host, CancellationToken cancellationToken)

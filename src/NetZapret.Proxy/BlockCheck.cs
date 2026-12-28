@@ -5652,7 +5652,7 @@ public static class BlockCheck
         }
     }
 
-    private static Task<(string Provider, string Address, IReadOnlyList<string> Addresses)?> FindWorkingAlternativeAsync(
+    internal static Task<(string Provider, string Address, IReadOnlyList<string> Addresses)?> FindWorkingAlternativeAsync(
         string host,
         IReadOnlySet<string> dead,
         CancellationToken cancellationToken)

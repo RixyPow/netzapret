@@ -230,8 +230,25 @@ public static class DiscordTuner
         var ctx = context ?? new DiscordTunerContext();
         var tr = trials ?? new DiscordTrialResults();
 
-        // 0. Защита от обрыва интернета / сбоя DNS (поймано вживую 13.12 01:03–01:05):
-        // пока сети нет, нельзя предлагать выбрасывать QUIC или менять голосовые подделки.
+        // 0. Защита от captive portal и обрыва интернета / сбоя DNS (поймано вживую 13.12 01:03–01:05):
+        // пока сети нет или стоит страница входа провайдера, нельзя менять десинк или выбрасывать QUIC.
+        if (report.CaptivePortalTarget is not null)
+        {
+            return new DiscordDecision
+            {
+                Reasons = [$"перехват сети на страницу входа или оплаты (captive portal): {report.CaptivePortalTarget} — откройте браузер, завершите вход и повторите замер"],
+                Choices =
+                [
+                    new DiscordChoice(
+                        "Перехват сети (captive portal)",
+                        "нужен вход в браузере",
+                        $"сеть перенаправляет запросы на страницу входа или оплаты ({report.CaptivePortalTarget}) — откройте браузер, завершите авторизацию и повторите замер; менять десинк не нужно",
+                        On: false,
+                        Tone: DiscordChoiceTone.Danger),
+                ],
+            };
+        }
+
         if (report.InternetReachable == false)
         {
             return new DiscordDecision
@@ -242,7 +259,7 @@ public static class DiscordTuner
                     new DiscordChoice(
                         "Интернет и сеть",
                         "нет связи",
-                        "ни один узел Discord и контрольные серверы (Яндекс, 1.1.1.1, 8.8.8.8) не ответили даже по TCP мимо десинка — проверьте подключение к интернету (баланс, роутер, кабель) и повторите замер",
+                        "ни один узел Discord и контрольные серверы (ya.ru, vk.com, dzen.ru) не ответили даже по TCP мимо десинка — проверьте подключение к интернету (баланс, роутер, кабель) и повторите замер",
                         On: false,
                         Tone: DiscordChoiceTone.Danger),
                 ],
@@ -665,6 +682,15 @@ public static class DiscordTuner
             int qOk = quicTargets.Sum(t => t.QuicOk);
             int qTries = quicTargets.Sum(t => t.QuicTries);
             bool hasQuicRule = ctx.PresetHasQuic || ctx.CurrentTune?.QuicMode == DiscordQuicMode.EnsureFake;
+            bool quicByName = quicTargets.Any(t => t.QuicBlockedByName == true);
+            bool quicAllUdpDead = qOk == 0
+                && quicTargets.Any(t => t.QuicBlockedByName.HasValue)
+                && quicTargets.All(t => t.QuicBlockedByName == false);
+            var quicProbeNote = quicByName
+                ? " (с example.com QUIC отвечает — режут по имени)"
+                : quicAllUdpDead
+                    ? " (даже с example.com UDP 443 молчит — закрыт порт)"
+                    : string.Empty;
 
             if (ctx.CurrentTune?.QuicMode == DiscordQuicMode.Drop && qOk == 0)
             {
@@ -683,18 +709,27 @@ public static class DiscordTuner
                     quicWaitWhy,
                     On: false, Tone: DiscordChoiceTone.Warn);
             }
+            else if (!hasQuicRule && quicAllUdpDead)
+            {
+                // UDP 443 молчит даже на контрольном example.com: подделка SNI (EnsureFake) не откроет
+                // закрытый порт, поэтому сразу выбрасываем QUIC, чтобы клиент не ждал 5–6 с.
+                quicMode = DiscordQuicMode.Drop;
+                Say("QUIC к Discord", "выбросить",
+                    $"проходит 0 из {qTries} и даже с example.com UDP 443 молчит — подделка имени не поможет, выброс уберёт 5–6 с ожидания перед переходом на TCP",
+                    On: true);
+            }
             else if (!hasQuicRule && qOk < qTries)
             {
                 quicMode = DiscordQuicMode.EnsureFake;
                 Say("QUIC к Discord", "добавить секцию QUIC",
-                    $"проходит {qOk} из {qTries}, в этом пресете нет секции QUIC по имени (как в V14) — добавляем подделку QUIC выше Discord UDP",
+                    $"проходит {qOk} из {qTries}{quicProbeNote}, в этом пресете нет секции QUIC по имени (как в V14) — добавляем подделку QUIC выше Discord UDP",
                     On: true);
             }
             else if (hasQuicRule && qOk < qTries * QuicDropFloor && (qOk == 0 || symptoms.HasFlag(DiscordSymptoms.MediaOrImages)))
             {
                 quicMode = DiscordQuicMode.Drop;
                 Say("QUIC к Discord", "выбросить",
-                    $"проходит только {qOk} из {qTries} даже с секцией QUIC — выброс уберёт 5–6 с ожидания перед переходом на TCP",
+                    $"проходит только {qOk} из {qTries}{quicProbeNote} даже с секцией QUIC — выброс уберёт 5–6 с ожидания перед переходом на TCP",
                     On: true);
             }
             else if (ctx.CurrentTune?.QuicMode == DiscordQuicMode.EnsureFake && !ctx.PresetHasQuic && qOk >= qTries * QuicDropFloor)
@@ -1087,7 +1122,11 @@ public static class DiscordTuner
         var measured = targets.Where(t => t.Measured).ToList();
         if (measured.Count == 0)
         {
-            say(what, "нет DNS-адреса", "имя не разрешилось системным DNS — проверьте вкладку «DNS»", false, DiscordChoiceTone.Warn);
+            var dohHit = targets.FirstOrDefault(t => t.WorkingDohResolver is not null);
+            var dnsWhy = dohHit is not null
+                ? $"имя не разрешилось системным DNS, но {dohHit.WorkingDohResolver} DNS отдаёт рабочий адрес {dohHit.WorkingDohAddress} — смените резолвер на вкладке «DNS»"
+                : "имя не разрешилось системным DNS — проверьте вкладку «DNS»";
+            say(what, "нет DNS-адреса", dnsWhy, false, DiscordChoiceTone.Warn);
             return currentRecipeId;
         }
 
@@ -1111,6 +1150,18 @@ public static class DiscordTuner
                 symptomHint ?? $"{timing} — рецепт пресета справляется",
                 false, DiscordChoiceTone.Muted);
             return null;
+        }
+
+        // Если все упавшие цели ответили 5xx на стороне самого Discord/Cloudflare —
+        // смена рецепта или перевод на VPN не помогут (аналог ServerUnresponsive в BlockCheck).
+        if (failed.All(t => t.ServerError))
+        {
+            var codes = string.Join(", ", failed.Select(t => $"HTTP {t.ServerStatus}").Distinct());
+            var names = string.Join(", ", failed.Select(t => $"{t.Sni}:{t.Port}"));
+            say(what, $"ошибка сервера ({codes})",
+                $"TLS прошёл, но сервер вернул {codes} ({names}) — похоже, сбой на стороне Discord/Cloudflare; менять десинк не нужно",
+                false, DiscordChoiceTone.Warn);
+            return currentRecipeId;
         }
 
         // Если SYN глушился IP fallback (случай №52), рецепт нужен, только если подбор его всё же нашёл.
@@ -1238,7 +1289,16 @@ public static class DiscordTuner
                 return currentRecipeId;
             }
 
+            var dohWorking = failed.FirstOrDefault(t => t.WorkingDohResolver is not null);
             var names = string.Join(", ", failed.Select(t => $"{t.Sni}:{t.Port}"));
+            if (dohWorking is not null)
+            {
+                say(what, $"нужен другой DNS ({dohWorking.WorkingDohResolver})",
+                    $"TCP не встаёт даже мимо десинка ({names}), но {dohWorking.WorkingDohResolver} DNS отдаёт рабочий адрес {dohWorking.WorkingDohAddress} — смените резолвер на вкладке «DNS» либо переведите часть на «через VPN»",
+                    false, DiscordChoiceTone.Warn);
+                return currentRecipeId;
+            }
+
             say(what, "закрыт по IP — нужен VPN",
                 $"TCP не встаёт даже мимо десинка ({names}); переведите часть в «Маршрутах» → Discord на «через VPN»",
                 false, DiscordChoiceTone.Danger);
@@ -1254,9 +1314,11 @@ public static class DiscordTuner
         }
 
         nothingLeft = true;
-        var stallNote = failed.Any(t => t.HttpStalled)
-            ? "поток замирает или рвётся после TLS-рукопожатия; "
-            : string.Empty;
+        var stallNote = failed.Any(t => t.HttpThrottled)
+            ? "скорость замедлена после 16 КБ (троттлинг ТСПУ); "
+            : failed.Any(t => t.HttpStalled)
+                ? "поток замирает или рвётся после TLS-рукопожатия; "
+                : string.Empty;
         var triedNote = pick is { TriedCount: > 0 }
             ? $"{stallNote}перебрано {pick.TriedCount} рецептов каталога — ни один не открыл; переведите часть в «Маршрутах» → Discord на «через VPN»"
             : $"{stallNote}десинк не открыл эту часть — переведите её в «Маршрутах» → Discord на «через VPN»";

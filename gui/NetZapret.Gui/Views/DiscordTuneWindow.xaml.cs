@@ -1034,21 +1034,27 @@ public partial class DiscordTuneWindow : Window
                 continue;
             }
 
-            string tcpTls = t.HttpStalled
-                ? "TLS ок, заморозка"
-                : t.PartialIpBlock
-                    ? $"пул {t.PoolHealthy}/{t.PoolTotal} (часть IP)"
-                    : t.TlsOk > 0
-                        ? $"ок ({t.TlsOk}/{t.Tries}, {t.BestTlsMs} мс)"
-                        : t.TcpOk > 0
-                            ? (t.TcpOk == t.Tries ? $"TCP ок, TLS 0/{t.Tries}" : $"TCP {t.TcpOk}/{t.Tries}, TLS 0/{t.Tries}")
-                            : $"TCP 0/{t.Tries}";
+            string tcpTls = t.ServerError
+                ? $"ошибка сервера ({t.ServerStatus})"
+                : t.HttpThrottled
+                    ? "TLS ок, троттлинг"
+                    : t.HttpStalled
+                        ? "TLS ок, заморозка"
+                        : t.PartialIpBlock
+                            ? $"пул {t.PoolHealthy}/{t.PoolTotal} (часть IP)"
+                            : t.TlsOk > 0
+                                ? $"ок ({t.TlsOk}/{t.Tries}, {t.BestTlsMs} мс)"
+                                : t.TcpOk > 0
+                                    ? (t.TcpOk == t.Tries ? $"TCP ок, TLS 0/{t.Tries}" : $"TCP {t.TcpOk}/{t.Tries}, TLS 0/{t.Tries}")
+                                    : $"TCP 0/{t.Tries}";
 
-            string? tcpBrush = t.HttpStalled
-                ? "Danger"
-                : t.PartialIpBlock
-                    ? "Warn"
-                    : t.TlsOk == t.Tries ? "Accent" : t.TlsOk > 0 ? "Warn" : "Danger";
+            string? tcpBrush = t.ServerError
+                ? "Warn"
+                : t.HttpStalled
+                    ? "Danger"
+                    : t.PartialIpBlock
+                        ? "Warn"
+                        : t.TlsOk == t.Tries ? "Accent" : t.TlsOk > 0 ? "Warn" : "Danger";
 
             string quicText = t.QuicTries > 0 ? $"{t.QuicOk} из {t.QuicTries}" : "—";
             string? quicBrush = t.QuicTries == 0 ? "Muted" : t.QuicOk == t.QuicTries ? "Accent" : t.QuicOk == 0 ? "Danger" : "Warn";

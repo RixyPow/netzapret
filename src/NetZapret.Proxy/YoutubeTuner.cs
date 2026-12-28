@@ -54,8 +54,14 @@ public sealed record YoutubeTrialResults
 
     public YoutubeRecipePick? Video { get; init; }
 
+    /// <summary>Подсеть <c>/16</c> Google для <c>www.youtube.com</c>, подтверждённая пробным десинком с <c>nz_first2</c>.</summary>
+    public string? SiteExtraCidr { get; init; }
+
     /// <summary>Подсеть <c>/16</c> Google для <c>i.ytimg.com</c>, подтверждённая пробным десинком с <c>nz_first2</c>.</summary>
     public string? ThumbnailsExtraCidr { get; init; }
+
+    /// <summary>Подсеть <c>/16</c> Google для <c>yt3.ggpht.com</c>, подтверждённая пробным десинком с <c>nz_first2</c>.</summary>
+    public string? AvatarsExtraCidr { get; init; }
 
     public YoutubeServicePinPick? SitePin { get; init; }
 }
@@ -224,13 +230,29 @@ public static class YoutubeTuner
             reasons.Add($"{what.ToLowerInvariant()} — {verdict}: {why}");
         }
 
-        // 0. Аварийные защиты: нет интернета или весь YouTube уже в VPN.
+        // 0. Аварийные защиты: captive portal, нет интернета или весь YouTube уже в VPN.
+        if (report.CaptivePortalTarget is not null)
+        {
+            Say(
+                "Перехват сети (captive portal)",
+                "нужен вход в браузере",
+                $"сеть перенаправляет запросы на страницу входа или оплаты ({report.CaptivePortalTarget}) — откройте браузер, завершите вход и повторите замер; менять десинк не нужно",
+                false,
+                YoutubeChoiceTone.Danger);
+
+            return new YoutubeDecision
+            {
+                Reasons = reasons,
+                Choices = choices,
+            };
+        }
+
         if (report.InternetReachable == false)
         {
             Say(
                 "Интернет",
                 "нет ответа",
-                "контрольные серверы (Яндекс, 1.1.1.1, 8.8.8.8) не ответили мимо десинка — проверьте подключение к сети или оплату провайдера",
+                "контрольные серверы (ya.ru, vk.com, dzen.ru) не ответили мимо десинка — проверьте подключение к сети или оплату провайдера",
                 false,
                 YoutubeChoiceTone.Danger);
 
@@ -386,7 +408,19 @@ public static class YoutubeTuner
             }
             else if (site.Address is null)
             {
-                Say("Страница YouTube", "нет DNS-адреса", "www.youtube.com не разрешилось системным DNS — проверьте вкладку «DNS»", false, YoutubeChoiceTone.Danger);
+                var dnsWhy = site.WorkingDohResolver is not null
+                    ? $"www.youtube.com не разрешилось системным DNS, но {site.WorkingDohResolver} DNS отдаёт рабочий адрес {site.WorkingDohAddress} — смените резолвер на вкладке «DNS»"
+                    : "www.youtube.com не разрешилось системным DNS — проверьте вкладку «DNS»";
+                Say("Страница YouTube", "нет DNS-адреса", dnsWhy, false, YoutubeChoiceTone.Danger);
+            }
+            else if (site.ServerError)
+            {
+                Say(
+                    "Страница YouTube",
+                    $"ошибка сервера (HTTP {site.ServerStatus})",
+                    $"www.youtube.com ({site.Address}) прошёл TLS, но сам сервер ответил ошибкой HTTP {site.ServerStatus} — сбой на стороне YouTube, менять десинк или уходить в VPN не нужно",
+                    false,
+                    YoutubeChoiceTone.Warn);
             }
             else if (site.Healthy)
             {
@@ -407,6 +441,16 @@ public static class YoutubeTuner
                     "Страница YouTube",
                     sitePick.RecipeTitle!,
                     $"пробный десинк {sitePick.Detail} (проверено рецептов: {sitePick.TriedCount})",
+                    true,
+                    YoutubeChoiceTone.Accent);
+            }
+            else if (!string.IsNullOrWhiteSpace(trials?.SiteExtraCidr))
+            {
+                extraWindowCidrs.Add(trials.SiteExtraCidr);
+                Say(
+                    "Страница YouTube",
+                    $"малое окно на {trials.SiteExtraCidr}",
+                    $"адрес {site.Address} вне базовых сетей nz_first2 — пробный десинк с малым окном открыл www.youtube.com",
                     true,
                     YoutubeChoiceTone.Accent);
             }
@@ -436,13 +480,25 @@ public static class YoutubeTuner
             else if (site.BlockedByIp)
             {
                 siteUnfixed = true;
-                siteExhausted = true;
-                Say(
-                    "Страница YouTube",
-                    "закрыта по IP — нужен VPN",
-                    $"TCP на {site.Address} не встаёт даже мимо десинка — переведите «Страницу и поиск» YouTube в «Маршрутах» на «через VPN»",
-                    false,
-                    YoutubeChoiceTone.Danger);
+                if (site.WorkingDohResolver is not null)
+                {
+                    Say(
+                        "Страница YouTube",
+                        $"нужен другой DNS ({site.WorkingDohResolver})",
+                        $"TCP на {site.Address} не встаёт даже мимо десинка, но {site.WorkingDohResolver} DNS отдаёт рабочий адрес {site.WorkingDohAddress} — смените резолвер на вкладке «DNS»",
+                        false,
+                        YoutubeChoiceTone.Warn);
+                }
+                else
+                {
+                    siteExhausted = true;
+                    Say(
+                        "Страница YouTube",
+                        "закрыта по IP — нужен VPN",
+                        $"TCP на {site.Address} не встаёт даже мимо десинка — переведите «Страницу и поиск» YouTube в «Маршрутах» на «через VPN»",
+                        false,
+                        YoutubeChoiceTone.Danger);
+                }
             }
             else
             {
@@ -468,7 +524,19 @@ public static class YoutubeTuner
             }
             else if (thumbs.Address is null)
             {
-                Say("Превью роликов", "нет DNS-адреса", "i.ytimg.com не разрешилось системным DNS — проверьте вкладку «DNS»", false, YoutubeChoiceTone.Danger);
+                var dnsWhy = thumbs.WorkingDohResolver is not null
+                    ? $"i.ytimg.com не разрешилось системным DNS, но {thumbs.WorkingDohResolver} DNS отдаёт рабочий адрес {thumbs.WorkingDohAddress} — смените резолвер на вкладке «DNS»"
+                    : "i.ytimg.com не разрешилось системным DNS — проверьте вкладку «DNS»";
+                Say("Превью роликов", "нет DNS-адреса", dnsWhy, false, YoutubeChoiceTone.Danger);
+            }
+            else if (thumbs.ServerError)
+            {
+                Say(
+                    "Превью роликов (i.ytimg.com)",
+                    $"ошибка сервера (HTTP {thumbs.ServerStatus})",
+                    $"i.ytimg.com ({thumbs.Address}) прошёл TLS, но сервер ответил ошибкой HTTP {thumbs.ServerStatus} — сбой на стороне Google, менять десинк не нужно",
+                    false,
+                    YoutubeChoiceTone.Warn);
             }
             else if (thumbs.Healthy)
             {
@@ -529,6 +597,15 @@ public static class YoutubeTuner
                     false,
                     YoutubeChoiceTone.Danger);
             }
+            else if (thumbs.BlockedByIp && thumbs.WorkingDohResolver is not null)
+            {
+                Say(
+                    "Превью роликов (i.ytimg.com)",
+                    $"нужен другой DNS ({thumbs.WorkingDohResolver})",
+                    $"TCP на {thumbs.Address} не встаёт даже мимо десинка, но {thumbs.WorkingDohResolver} DNS отдаёт рабочий адрес {thumbs.WorkingDohAddress} — смените резолвер на вкладке «DNS»",
+                    false,
+                    YoutubeChoiceTone.Warn);
+            }
             else
             {
                 suggestThumbnailsVpn = true;
@@ -544,7 +621,26 @@ public static class YoutubeTuner
 
         if (avatars is { Measured: true, Healthy: false })
         {
-            if (siteRecipeId is not null)
+            if (avatars.ServerError)
+            {
+                Say(
+                    "Аватарки (yt3.ggpht.com)",
+                    $"ошибка сервера (HTTP {avatars.ServerStatus})",
+                    $"{avatars.Address}: сервер вернул HTTP {avatars.ServerStatus} — менять десинк не нужно",
+                    false,
+                    YoutubeChoiceTone.Warn);
+            }
+            else if (!string.IsNullOrWhiteSpace(trials?.AvatarsExtraCidr))
+            {
+                extraWindowCidrs.Add(trials.AvatarsExtraCidr);
+                Say(
+                    "Аватарки (yt3.ggpht.com)",
+                    $"малое окно на {trials.AvatarsExtraCidr}",
+                    $"адрес {avatars.Address} вне базовых сетей nz_first2 — пробный десинк с малым окном открыл yt3.ggpht.com",
+                    true,
+                    YoutubeChoiceTone.Accent);
+            }
+            else if (siteRecipeId is not null)
             {
                 Say(
                     "Аватарки (yt3.ggpht.com)",
@@ -606,10 +702,15 @@ public static class YoutubeTuner
                                  || symptoms.HasFlag(YoutubeSymptoms.StreamsFreeze)))))
             {
                 dropCacheQuicIp = cache.Address;
+                var cacheQuicNote = cache.QuicBlockedByName == true
+                    ? " (с example.com QUIC отвечает — режут по имени)"
+                    : cache.QuicBlockedByName == false
+                        ? " (даже с example.com UDP 443 молчит)"
+                        : string.Empty;
                 Say(
                     "Кэш провайдера (QUIC)",
                     $"выбросить на {cache.Address}",
-                    $"кэш {cache.Short} отвечает по TCP ({cache.Tcp} из {cache.Tries}), но молчит по QUIC (0 из {cache.QuicTries}) — выброс QUIC уберёт паузу плеера на популярных видео и стримах",
+                    $"кэш {cache.Short} отвечает по TCP ({cache.Tcp} из {cache.Tries}), но молчит по QUIC (0 из {cache.QuicTries}){cacheQuicNote} — выброс QUIC уберёт паузу плеера на популярных видео и стримах",
                     true,
                     YoutubeChoiceTone.Accent);
             }
@@ -858,7 +959,12 @@ public static class YoutubeTuner
                     else
                     {
                         dropQuic = true;
-                        Say("QUIC к узлам видео", "выбросить", $"проходит {quic} из {quicTries}, плеер ждал бы его и потом шёл по TCP", true, YoutubeChoiceTone.Accent);
+                        var quicProbeNote = quicNodes.Any(n => n.QuicBlockedByName == true)
+                            ? " (с example.com QUIC отвечает — режут по имени)"
+                            : quicNodes.Any(n => n.QuicBlockedByName.HasValue) && quicNodes.Where(n => n.Quic == 0 && n.QuicBlockedByName.HasValue).All(n => n.QuicBlockedByName == false)
+                                ? " (с example.com UDP 443 тоже молчит — закрыт порт)"
+                                : string.Empty;
+                        Say("QUIC к узлам видео", "выбросить", $"проходит {quic} из {quicTries}{quicProbeNote}, плеер ждал бы его и потом шёл по TCP", true, YoutubeChoiceTone.Accent);
                     }
                 }
                 else if (quic < quicTries)

@@ -1833,6 +1833,53 @@ public static class SiteFixer
     }
 
     /// <summary>
+    /// Облегчённая проверка дошедшей подделки для проб <c>BrowserHello</c> в автонастройках YouTube и Discord:
+    /// сервер ответил TLS-alert либо быстрым RST (&lt; 500 мс) на рецепт с подделками (<see cref="CatalogRecipe.Fakes"/>).
+    /// </summary>
+    internal static bool FakeLikelyReachedServer(
+        CatalogRecipe recipe,
+        bool tcpOk,
+        bool tlsOk,
+        HelloAnswer answer,
+        int tlsMs)
+    {
+        if (!recipe.Fakes || !tcpOk)
+            return false;
+
+        if (answer == HelloAnswer.Refused)
+            return true;
+
+        return !tlsOk && answer == HelloAnswer.Reset && tlsMs < 500;
+    }
+
+    /// <summary>
+    /// При заморозке или троттлинге после TLS поднимает в начало очереди рецепты для белых списков
+    /// (<see cref="RoutePlan.WhiteNameOrder"/>: <c>seqovl-4pda</c>, <c>hostfakesplit</c> и др.),
+    /// сохраняя относительный порядок остальных рецептов.
+    /// </summary>
+    internal static List<CatalogRecipe> PrioritizeForStall(IReadOnlyList<CatalogRecipe> candidates)
+    {
+        if (candidates.Count <= 1)
+            return candidates.ToList();
+
+        var whiteOrder = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < RoutePlan.WhiteNameOrder.Count; i++)
+            whiteOrder.TryAdd(RoutePlan.WhiteNameOrder[i], i);
+
+        var preferred = candidates
+            .Where(r => whiteOrder.ContainsKey(r.Id))
+            .OrderBy(r => whiteOrder[r.Id])
+            .ToList();
+
+        if (preferred.Count == 0 || preferred.Count == candidates.Count)
+            return preferred.Count > 0 ? preferred : candidates.ToList();
+
+        var rest = candidates.Where(r => !whiteOrder.ContainsKey(r.Id)).ToList();
+        preferred.AddRange(rest);
+        return preferred;
+    }
+
+    /// <summary>
     /// Признак того, что рецепт с <c>syndata</c> сломал само TCP-соединение (SYN) на живом адресе.
     /// </summary>
     internal static bool SyndataBrokeTcp(
@@ -1841,6 +1888,12 @@ public static class SiteFixer
         TargetReport? baseline) =>
         trial is { Tcp.Ok: false }
         && baseline is { Tcp.Ok: true }
+        && recipe.Functions.Any(f => f.Contains("syndata", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Облегчённая проверка поломки TCP рецептом <c>syndata</c> на живом по TCP адресе.</summary>
+    internal static bool SyndataBrokeTcp(CatalogRecipe recipe, bool trialTcpOk, bool baselineTcpOk) =>
+        !trialTcpOk
+        && baselineTcpOk
         && recipe.Functions.Any(f => f.Contains("syndata", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>

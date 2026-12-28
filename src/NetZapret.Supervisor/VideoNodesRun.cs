@@ -284,7 +284,7 @@ public static class VideoNodesRun
 
         var context = BuildContext(settings);
         YoutubeTrialResults trials;
-        if (report.InternetReachable == false)
+        if (report.InternetReachable == false || report.CaptivePortalTarget is not null)
         {
             trials = new YoutubeTrialResults();
         }
@@ -457,9 +457,10 @@ public static class VideoNodesRun
             if (next is not { Measured: true })
                 continue;
 
-            if (prev.Healthy && !next.Healthy)
+            // Временная ошибка 5xx на стороне самого сервера — не регрессия нашей настройки.
+            if (prev.Healthy && !next.Healthy && !next.ServerError)
                 brokenParts++;
-            else if (!prev.Healthy && next.Healthy)
+            else if (!prev.Healthy && !prev.ServerError && next.Healthy)
                 fixedParts++;
         }
 
@@ -558,8 +559,12 @@ public static class VideoNodesRun
     {
         var site = report.Parts.FirstOrDefault(p => p.Kind == YoutubePartKind.Site);
         var thumbs = report.Parts.FirstOrDefault(p => p.Kind == YoutubePartKind.Thumbnails);
+        var avatars = report.Parts.FirstOrDefault(p => p.Kind == YoutubePartKind.Avatars);
 
         var (needSite, needThumbs) = SelectPartsForRecipeTrial(report, Environment.IsPrivilegedProcess);
+        bool needAvatarsExtraWindow = !IsPartCoveredByRemovableForeignHost(avatars, report.ForeignHosts, Environment.IsPrivilegedProcess)
+            && avatars is { Measured: true, Healthy: false, BlockedByIp: false, ServerError: false }
+            && VideoNodes.ExtraWindowCidrFor(avatars.Address) is not null;
 
         var videoSamples = SelectBrokenVideoSamples(report);
         bool needVideo = videoSamples.Count > 0;
@@ -567,9 +572,11 @@ public static class VideoNodesRun
         YoutubeRecipePick? sitePick = null;
         YoutubeRecipePick? thumbsPick = null;
         YoutubeRecipePick? videoPick = null;
+        string? siteExtraCidr = null;
         string? thumbsExtraCidr = null;
+        string? avatarsExtraCidr = null;
 
-        if (needSite || needThumbs || needVideo)
+        if (needSite || needThumbs || needAvatarsExtraWindow || needVideo)
         {
             var state = SupervisorState.Load(SupervisorState.DefaultPath);
             string? skipReason = state is null
@@ -640,17 +647,22 @@ public static class VideoNodesRun
                         if (needThumbs)
                             remainingParts.Add(thumbs!);
 
-                        int triedSite = 0, triedThumbs = 0;
-                        int step = 0;
+                        // При заморозке/троттлинге после TLS поднимаем вперёд рецепты для белых списков (seqovl-4pda и др.).
+                        var partCandidates = remainingParts.All(p => p.HttpStalled)
+                            ? SiteFixer.PrioritizeForStall(candidates)
+                            : candidates.ToList();
+                        bool prioritizedPlainParts = false;
 
-                        foreach (var recipe in candidates)
+                        int triedSite = 0, triedThumbs = 0;
+
+                        for (int idx = 0; idx < partCandidates.Count; idx++)
                         {
                             if (remainingParts.Count == 0)
                                 break;
 
+                            var recipe = partCandidates[idx];
                             cancellationToken.ThrowIfCancellationRequested();
-                            step++;
-                            progress?.Report($"Подбираю TCP-рецепт для страницы и превью ({step} из {candidates.Count}): «{recipe.Title}»…");
+                            progress?.Report($"Подбираю TCP-рецепт для страницы и превью ({idx + 1} из {partCandidates.Count}): «{recipe.Title}»…");
 
                             var hosts = remainingParts
                                 .Select(p => p.Host)
@@ -704,7 +716,9 @@ public static class VideoNodesRun
                                         triedThumbs++;
                                 }
 
-                                var opened = await ProbePartsThroughTrialAsync(remainingParts, cancellationToken).ConfigureAwait(false);
+                                var (opened, fakeReached, syndataBroke) = await ProbePartsThroughTrialDetailedAsync(
+                                    remainingParts, recipe, cancellationToken).ConfigureAwait(false);
+
                                 foreach (var kind in opened)
                                 {
                                     var target = remainingParts.First(p => p.Kind == kind);
@@ -713,6 +727,17 @@ public static class VideoNodesRun
                                     else if (kind == YoutubePartKind.Thumbnails)
                                         thumbsPick = new YoutubeRecipePick(recipe.Id, recipe.Title, $"открыл {target.Host}", triedThumbs);
                                     remainingParts.RemoveAll(p => p.Kind == kind);
+                                }
+
+                                if (syndataBroke)
+                                    YoutubeTuneLog.Note($"рецепт «{recipe.Title}» (syndata) сломал SYN на живом адресе YouTube", who);
+
+                                if (remainingParts.Count > 0 && fakeReached && !prioritizedPlainParts
+                                    && SiteFixer.PrioritizePlainRecipes(partCandidates, idx + 1))
+                                {
+                                    prioritizedPlainParts = true;
+                                    YoutubeTuneLog.Note($"подделка «{recipe.Title}» дошла до сервера YouTube — поднимаю чистые разрезы без подделок вперёд", who);
+                                    progress?.Report("Подделка дошла до сервера — пробую чистые разрезы без подделок…");
                                 }
                             }
                         }
@@ -723,24 +748,33 @@ public static class VideoNodesRun
                             thumbsPick = new YoutubeRecipePick(null, null, "ни один из проверенных рецептов не открыл", triedThumbs);
                     }
 
-                    // 2. Если превью i.ytimg.com всё ещё не открылись и их адрес лежит в сети Google вне nz_first2
-                    //    (например 192.178.41.6 на тульском Ростелекоме 10.12) — пробуем добавить /16 в малое окно.
-                    //    Проверяем с тем же AlwaysSmallWindow, что будет сохранён, и 2 попытками (1-я может
-                    //    запустить nz_first2:reset, 2-я сразу пойдёт малым окном — как в живом браузере).
+                    // 2. Если страница www.youtube.com, превью i.ytimg.com или аватарки yt3.ggpht.com всё ещё
+                    //    не открылись, а их адреса лежат в сети Google вне базовых сетей nz_first2 (например
+                    //    192.178.41.6 на тульском Ростелекоме 10.12 или 142.250/251.x) — пробуем малое окно
+                    //    nz_first2 для всех таких /16 за один запуск пробного winws2 (аналог A3).
                     bool presetHasRecipe = basePreset.GlobalArguments
                         .Concat(basePreset.Sections.SelectMany(s => s.RawArguments))
                         .Any(a => a.StartsWith("--lua-desync=nz_first2", StringComparison.Ordinal));
 
-                    if (trialStartFailure is null
-                        && needThumbs && thumbsPick is not { Found: true }
-                        && VideoNodes.ExtraWindowCidrFor(thumbs!.Address) is { } extraCidr)
+                    var extraWindowTargets = SelectExtraWindowParts(
+                        site, thumbs, avatars,
+                        sitePick, thumbsPick,
+                        report.ForeignHosts,
+                        Environment.IsPrivilegedProcess);
+
+                    if (trialStartFailure is null && extraWindowTargets.Count > 0)
                     {
+                        var extraCidrs = extraWindowTargets
+                            .Select(x => x.Cidr)
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .ToList();
+
                         cancellationToken.ThrowIfCancellationRequested();
-                        progress?.Report($"Проверяю малое окно nz_first2 для подсети превью {extraCidr}…");
+                        progress?.Report($"Проверяю малое окно nz_first2 для подсети {string.Join(", ", extraCidrs)}…");
 
                         var extraTune = (settings.Youtube ?? new YoutubeTune()) with
                         {
-                            ExtraWindowCidrs = [extraCidr],
+                            ExtraWindowCidrs = extraCidrs,
                             AlwaysSmallWindow = settings.Youtube?.AlwaysSmallWindow ?? false,
                         };
                         var extraPreset = YoutubeAddon.Apply(basePreset, extraTune, paths!.Root, providers);
@@ -749,9 +783,23 @@ public static class VideoNodesRun
                         {
                             await using (extraTrial)
                             {
-                                var opened = await ProbePartsThroughTrialAsync([thumbs], cancellationToken, maxAttempts: 2).ConfigureAwait(false);
-                                if (opened.Contains(YoutubePartKind.Thumbnails))
-                                    thumbsExtraCidr = extraCidr;
+                                var opened = await ProbePartsThroughTrialAsync(
+                                    extraWindowTargets.Select(x => x.Part).ToList(),
+                                    cancellationToken,
+                                    maxAttempts: 2).ConfigureAwait(false);
+
+                                foreach (var (part, cidr) in extraWindowTargets)
+                                {
+                                    if (!opened.Contains(part.Kind))
+                                        continue;
+
+                                    if (part.Kind == YoutubePartKind.Site)
+                                        siteExtraCidr = cidr;
+                                    else if (part.Kind == YoutubePartKind.Thumbnails)
+                                        thumbsExtraCidr = cidr;
+                                    else if (part.Kind == YoutubePartKind.Avatars)
+                                        avatarsExtraCidr = cidr;
+                                }
                             }
                         }
                         else
@@ -767,13 +815,17 @@ public static class VideoNodesRun
                     }
                     else if (needVideo && candidates.Count > 0)
                     {
+                        var videoCandidates = report.ForeignHttpOk == false
+                            ? SiteFixer.PrioritizeForStall(candidates)
+                            : candidates.ToList();
+                        bool prioritizedPlainVideo = false;
+
                         int triedVideo = 0;
-                        int step = 0;
-                        foreach (var recipe in candidates)
+                        for (int idx = 0; idx < videoCandidates.Count; idx++)
                         {
+                            var recipe = videoCandidates[idx];
                             cancellationToken.ThrowIfCancellationRequested();
-                            step++;
-                            progress?.Report($"Подбираю TCP-рецепт для узлов видео ({step} из {candidates.Count}): «{recipe.Title}»…");
+                            progress?.Report($"Подбираю TCP-рецепт для узлов видео ({idx + 1} из {videoCandidates.Count}): «{recipe.Title}»…");
 
                             // На пресете без встроенного nz_first2 YoutubeTuner сохранит Nodes = true —
                             // тестируем рецепт ровно в той же сборке (с nz_first2:reset + syn).
@@ -793,7 +845,7 @@ public static class VideoNodesRun
                             await using (trial)
                             {
                                 triedVideo++;
-                                int okCount = await ProbeVideoSamplesThroughTrialAsync(videoSamples, cancellationToken).ConfigureAwait(false);
+                                var (okCount, fakeReached) = await ProbeVideoSamplesThroughTrialAsync(videoSamples, recipe, cancellationToken).ConfigureAwait(false);
                                 int needCount = videoSamples.Count >= 3 ? 2 : videoSamples.Count;
                                 if (okCount >= needCount)
                                 {
@@ -803,6 +855,14 @@ public static class VideoNodesRun
                                         $"открыл {okCount} из {videoSamples.Count} проблемных узлов видео (TLS + HTTPS)",
                                         triedVideo);
                                     break;
+                                }
+
+                                if (fakeReached && !prioritizedPlainVideo
+                                    && SiteFixer.PrioritizePlainRecipes(videoCandidates, idx + 1))
+                                {
+                                    prioritizedPlainVideo = true;
+                                    YoutubeTuneLog.Note($"подделка «{recipe.Title}» дошла до узла видео — поднимаю чистые разрезы без подделок вперёд", who);
+                                    progress?.Report("Подделка дошла до узла видео — пробую чистые разрезы без подделок…");
                                 }
                             }
                         }
@@ -819,12 +879,15 @@ public static class VideoNodesRun
             }
         }
 
-        // 4. Если страница www.youtube.com не открылась (закрыта по IP или не пробита рецептами) —
+        // 4. Если страница www.youtube.com не открылась (закрыта по IP или не пробита рецептами / малым окном) —
         //    проверяем готовый пин сервиса «YouTube» из pin-solutions.yaml под живым десинком
-        //    (но не пинаем поверх чужой строки hosts для www.youtube.com, которую сейчас снимем).
+        //    (но не пинаем поверх чужой строки hosts для www.youtube.com, которую сейчас снимем, и не при ошибке сервера 5xx).
         YoutubeServicePinPick? sitePin = null;
         bool siteCoveredByRemovableForeign = IsPartCoveredByRemovableForeignHost(site, report.ForeignHosts, Environment.IsPrivilegedProcess);
-        if (site is { Measured: true, Healthy: false } && sitePick is not { Found: true } && !siteCoveredByRemovableForeign)
+        if (site is { Measured: true, Healthy: false, ServerError: false }
+            && sitePick is not { Found: true }
+            && siteExtraCidr is null
+            && !siteCoveredByRemovableForeign)
         {
             sitePin = await TryYoutubeServicePinAsync(site, progress, cancellationToken).ConfigureAwait(false);
         }
@@ -834,9 +897,42 @@ public static class VideoNodesRun
             Site = sitePick,
             Thumbnails = thumbsPick,
             Video = videoPick,
+            SiteExtraCidr = siteExtraCidr,
             ThumbnailsExtraCidr = thumbsExtraCidr,
+            AvatarsExtraCidr = avatarsExtraCidr,
             SitePin = sitePin,
         };
+    }
+
+    /// <summary>Выбирает не открытые рецептами части YouTube на доп. Google <c>/16</c> для пробы малого окна <c>nz_first2</c>.</summary>
+    internal static IReadOnlyList<(YoutubePartResult Part, string Cidr)> SelectExtraWindowParts(
+        YoutubePartResult? site,
+        YoutubePartResult? thumbs,
+        YoutubePartResult? avatars,
+        YoutubeRecipePick? sitePick,
+        YoutubeRecipePick? thumbsPick,
+        IReadOnlyList<string> foreignHosts,
+        bool canWriteHosts)
+    {
+        var result = new List<(YoutubePartResult, string)>();
+
+        void Consider(YoutubePartResult? part, bool solvedByRecipe)
+        {
+            if (solvedByRecipe
+                || IsPartCoveredByRemovableForeignHost(part, foreignHosts, canWriteHosts)
+                || part is not { Measured: true, Healthy: false, BlockedByIp: false, ServerError: false })
+            {
+                return;
+            }
+
+            if (VideoNodes.ExtraWindowCidrFor(part.Address) is { } cidr)
+                result.Add((part, cidr));
+        }
+
+        Consider(site, sitePick is { Found: true });
+        Consider(thumbs, thumbsPick is { Found: true });
+        Consider(avatars, sitePick is { Found: true });
+        return result;
     }
 
     /// <summary>Покрыта ли часть YouTube чужой строкой <c>hosts</c>, которую автонастройка сейчас сама снимет.</summary>
@@ -860,10 +956,10 @@ public static class VideoNodesRun
         var thumbs = report.Parts.FirstOrDefault(p => p.Kind == YoutubePartKind.Thumbnails);
 
         bool needSite = !IsPartCoveredByRemovableForeignHost(site, report.ForeignHosts, canWriteHosts)
-            && site is { Measured: true, Healthy: false, BlockedByIp: false }
+            && site is { Measured: true, Healthy: false, BlockedByIp: false, ServerError: false }
             && IPAddress.TryParse(site.Address, out _);
         bool needThumbs = !IsPartCoveredByRemovableForeignHost(thumbs, report.ForeignHosts, canWriteHosts)
-            && thumbs is { Measured: true, Healthy: false, BlockedByIp: false }
+            && thumbs is { Measured: true, Healthy: false, BlockedByIp: false, ServerError: false }
             && IPAddress.TryParse(thumbs.Address, out _);
 
         return (needSite, needThumbs);
@@ -895,38 +991,67 @@ public static class VideoNodesRun
         CancellationToken cancellationToken,
         int maxAttempts = 1)
     {
+        var (opened, _, _) = await ProbePartsThroughTrialDetailedAsync(parts, recipe: null, cancellationToken, maxAttempts)
+            .ConfigureAwait(false);
+        return opened;
+    }
+
+    private static async Task<(List<YoutubePartKind> Opened, bool FakeReached, bool SyndataBroke)> ProbePartsThroughTrialDetailedAsync(
+        IReadOnlyList<YoutubePartResult> parts,
+        CatalogRecipe? recipe,
+        CancellationToken cancellationToken,
+        int maxAttempts = 1)
+    {
         using var adapter = ProbePorts.Through(PhysicalNetwork.Interface());
         using var ports = ProbePorts.Use();
 
         var results = await Task.WhenAll(parts.Select(async part =>
         {
             var ip = IPAddress.Parse(part.Address!);
+            bool fakeReached = false;
+            bool syndataBroke = false;
+
             for (int attempt = 0; attempt < maxAttempts; attempt++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var tls = await DiscordNodes.ProbeTcpTlsAsync(ip, 443, part.Host, TrialTimeout, cancellationToken).ConfigureAwait(false);
+                var tls = await DiscordNodes.ProbeTcpTlsDetailedAsync(ip, 443, part.Host, TrialTimeout, cancellationToken).ConfigureAwait(false);
                 if (!tls.TlsOk)
-                    continue;
-
-                if (part.HttpStalled || !string.IsNullOrEmpty(part.HttpProbePath))
                 {
-                    var http = await DiscordNodes.ProbeHttpsAsync(ip, 443, part.Host, part.HttpProbePath ?? "/", TrialTimeout, cancellationToken).ConfigureAwait(false);
-                    if (http.Ok)
-                        return (part.Kind, Ok: true);
+                    if (recipe is not null)
+                    {
+                        if (SiteFixer.SyndataBrokeTcp(recipe, tls.TcpOk, part.TcpOk > 0))
+                            syndataBroke = true;
+                        else if (SiteFixer.FakeLikelyReachedServer(recipe, tls.TcpOk, tls.TlsOk, tls.Answer, tls.TlsMs))
+                            fakeReached = true;
+                    }
                     continue;
                 }
 
-                return (part.Kind, Ok: true);
+                if (part.HttpStalled || !string.IsNullOrEmpty(part.HttpProbePath))
+                {
+                    var http = await DiscordNodes.ProbeHttpsDetailedAsync(ip, 443, part.Host, part.HttpProbePath ?? "/", TrialTimeout, cancellationToken).ConfigureAwait(false);
+                    if (http.Ok)
+                        return (part.Kind, Ok: true, FakeReached: false, SyndataBroke: false);
+                    if (recipe is not null && SiteFixer.FakeLikelyReachedServer(recipe, tls.TcpOk, tlsOk: false, tls.Answer, tls.TlsMs))
+                        fakeReached = true;
+                    continue;
+                }
+
+                return (part.Kind, Ok: true, FakeReached: false, SyndataBroke: false);
             }
 
-            return (part.Kind, Ok: false);
+            return (part.Kind, Ok: false, FakeReached: fakeReached, SyndataBroke: syndataBroke);
         })).ConfigureAwait(false);
 
-        return results.Where(r => r.Ok).Select(r => r.Kind).ToList();
+        return (
+            results.Where(r => r.Ok).Select(r => r.Kind).ToList(),
+            results.Any(r => !r.Ok && r.FakeReached),
+            results.Any(r => !r.Ok && r.SyndataBroke));
     }
 
-    private static async Task<int> ProbeVideoSamplesThroughTrialAsync(
+    private static async Task<(int OkCount, bool FakeReached)> ProbeVideoSamplesThroughTrialAsync(
         IReadOnlyList<VideoNode> nodes,
+        CatalogRecipe recipe,
         CancellationToken cancellationToken)
     {
         using var adapter = ProbePorts.Through(PhysicalNetwork.Interface());
@@ -939,21 +1064,24 @@ public static class VideoNodesRun
             // До двух попыток: первая на помеченной группе сбрасывается nz_first2:reset за ~1 с,
             // вторая идёт уже с малым окном.
             bool tlsOk = false;
+            bool fakeReached = false;
             for (int attempt = 0; attempt < 2 && !tlsOk; attempt++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var hello = await BrowserHello.AskAsync(ip, node.Host, TrialTimeout, cancellationToken).ConfigureAwait(false);
                 tlsOk = hello.Answer == HelloAnswer.Accepted;
+                if (!tlsOk && SiteFixer.FakeLikelyReachedServer(recipe, tcpOk: true, tlsOk: false, hello.Answer, (int)hello.Elapsed.TotalMilliseconds))
+                    fakeReached = true;
             }
 
             if (!tlsOk)
-                return false;
+                return (Ok: false, FakeReached: fakeReached);
 
-            var http = await DiscordNodes.ProbeHttpsAsync(ip, 443, node.Host, VideoNodes.VideoHttpProbePath, TrialTimeout, cancellationToken).ConfigureAwait(false);
-            return http.Ok;
+            var http = await DiscordNodes.ProbeHttpsDetailedAsync(ip, 443, node.Host, VideoNodes.VideoHttpProbePath, TrialTimeout, cancellationToken).ConfigureAwait(false);
+            return (Ok: http.Ok, FakeReached: false);
         })).ConfigureAwait(false);
 
-        return results.Count(ok => ok);
+        return (results.Count(r => r.Ok), results.Any(r => !r.Ok && r.FakeReached));
     }
 
     private static async Task<YoutubeServicePinPick?> TryYoutubeServicePinAsync(
