@@ -21,7 +21,7 @@ public sealed record ReportSubmission(
     string? ErrorCodes = null);
 
 /// <summary>Итог отправки отчёта разработчику.</summary>
-public sealed record ReportSendResult(bool Sent, bool ViaTunnel, string Message, string? TicketId = null);
+public sealed record ReportSendResult(bool Sent, bool ViaTunnel, string Message, string? TicketId = null, string? ReplyToken = null);
 
 /// <summary>
 /// Отправляет собранный архив отчёта (<see cref="SupportReport"/>) и описание проблемы
@@ -210,7 +210,7 @@ public static partial class ReportSender
             .ConfigureAwait(false);
 
         if (direct.Ok)
-            return Success(viaTunnel: false, direct.TicketId);
+            return Success(viaTunnel: false, direct.TicketId, direct.ReplyToken);
 
         // Приёмник ответил осознанным отказом клиента (4xx: лимит, размер, неверный запрос) —
         // повтор через туннель ничего не изменит.
@@ -231,7 +231,7 @@ public static partial class ReportSender
             .ConfigureAwait(false);
 
         if (viaTunnel.Ok)
-            return Success(viaTunnel: true, viaTunnel.TicketId);
+            return Success(viaTunnel: true, viaTunnel.TicketId, viaTunnel.ReplyToken);
 
         return new ReportSendResult(
             Sent: false,
@@ -239,18 +239,22 @@ public static partial class ReportSender
             Message: $"Не удалось отправить отчёт ни напрямую ({direct.Error}), ни через туннель ({viaTunnel.Error}). Архив сохранён в папке reports — отправьте его в чат вручную.");
     }
 
-    private static ReportSendResult Success(bool viaTunnel, string? ticketId)
+    private static ReportSendResult Success(bool viaTunnel, string? ticketId, string? replyToken)
     {
         var route = viaTunnel ? " (через туннель)" : string.Empty;
         var number = string.IsNullOrWhiteSpace(ticketId) ? string.Empty : $" Номер обращения: {ticketId}.";
+        var replyHint = !string.IsNullOrWhiteSpace(ticketId) && !string.IsNullOrWhiteSpace(replyToken)
+            ? " Ответ разработчика придёт в колокольчик «Уведомления»."
+            : string.Empty;
         return new ReportSendResult(
             Sent: true,
             ViaTunnel: viaTunnel,
-            Message: $"Отчёт отправлен разработчику{route}.{number} Копия архива также сохранена в папке reports.",
-            TicketId: ticketId);
+            Message: $"Отчёт отправлен разработчику{route}.{number}{replyHint} Копия архива также сохранена в папке reports.",
+            TicketId: ticketId,
+            ReplyToken: replyToken);
     }
 
-    private readonly record struct PostOutcome(bool Ok, bool ShouldRetryViaTunnel, string Error, string? TicketId);
+    private readonly record struct PostOutcome(bool Ok, bool ShouldRetryViaTunnel, string Error, string? TicketId, string? ReplyToken = null);
 
     private static async Task<PostOutcome> TryPostAsync(
         string endpoint,
@@ -314,14 +318,14 @@ public static partial class ReportSender
 
             if (response.IsSuccessStatusCode)
             {
-                if (!TryParseAccepted(body, out var ticketId, out var acceptedError))
+                if (!TryParseAccepted(body, out var ticketId, out var replyToken, out var acceptedError))
                 {
                     // HTTP 200 без JSON {"ok": true} приходит от captive-порталов и провайдерских заглушек —
                     // пробуем отправить через туннель, а не рапортуем ложный успех.
                     return new PostOutcome(false, true, acceptedError ?? "неожиданный ответ приёмника (не JSON)", null);
                 }
 
-                return new PostOutcome(true, false, string.Empty, ticketId);
+                return new PostOutcome(true, false, string.Empty, ticketId, replyToken);
             }
 
             int code = (int)response.StatusCode;
@@ -376,9 +380,10 @@ public static partial class ReportSender
         return sb.Length == 0 ? "report.zip" : sb.ToString();
     }
 
-    private static bool TryParseAccepted(string body, out string? ticketId, out string? error)
+    private static bool TryParseAccepted(string body, out string? ticketId, out string? replyToken, out string? error)
     {
         ticketId = null;
+        replyToken = null;
         error = null;
 
         if (string.IsNullOrWhiteSpace(body))
@@ -407,6 +412,13 @@ public static partial class ReportSender
                 var id = idProp.GetString()?.Trim();
                 if (!string.IsNullOrEmpty(id))
                     ticketId = Clamp(id, 40);
+            }
+
+            if (doc.RootElement.TryGetProperty("replyToken", out var tokProp) && tokProp.ValueKind == JsonValueKind.String)
+            {
+                var tok = tokProp.GetString()?.Trim();
+                if (!string.IsNullOrEmpty(tok) && tok.Length >= 8)
+                    replyToken = Clamp(tok, 128);
             }
 
             return true;

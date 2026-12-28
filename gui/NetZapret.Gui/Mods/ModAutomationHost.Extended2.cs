@@ -1103,6 +1103,23 @@ internal sealed partial class ModAutomationHost
                 cancellationToken: cancellationToken,
                 endpoint: ReportEndpointOverride).ConfigureAwait(false);
 
+            if (sent.Sent
+                && !string.IsNullOrWhiteSpace(sent.TicketId)
+                && !string.IsNullOrWhiteSpace(sent.ReplyToken))
+            {
+                try
+                {
+                    NetZapret.Core.Notifications.NotificationHub.Default.RegisterTicket(
+                        sent.TicketId,
+                        sent.ReplyToken,
+                        cleanDesc);
+                }
+                catch (Exception)
+                {
+                    // Не ломаем ответ инструмента при сбое записи локального кэша обращений.
+                }
+            }
+
             _log(sent.Sent
                 ? $"отчёт поддержки отправлен разработчику ({Path.GetFileName(targetArchive)}, ticket={sent.TicketId ?? "нет"}, viaTunnel={sent.ViaTunnel})"
                 : $"отправка отчёта поддержки не удалась ({Path.GetFileName(targetArchive)}): {LogSecrets.Scrub(sent.Message)}");

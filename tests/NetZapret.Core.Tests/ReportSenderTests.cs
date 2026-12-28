@@ -118,6 +118,31 @@ public sealed class ReportSenderTests : IDisposable
     }
 
     [Fact]
+    public async Task SendAsync_parses_replyToken_and_mentions_notification_bell()
+    {
+        var zip = CreateReportZip(summary: "NetZapret 1.15.0\nРежим: «Гибрид»\n");
+
+        await using var server = StartStubServer(async ctx =>
+        {
+            var reply = Encoding.UTF8.GetBytes("""{"ok":true,"id":"NZ-99CC11","replyToken":"0123456789abcdef0123456789abcdef"}""");
+            ctx.Response.StatusCode = 200;
+            ctx.Response.ContentType = "application/json";
+            await ctx.Response.OutputStream.WriteAsync(reply);
+            ctx.Response.Close();
+        });
+
+        var result = await ReportSender.SendAsync(
+            new ReportSubmission(zip, "Проверка replyToken"),
+            tunnelProxy: null,
+            endpoint: server.Url);
+
+        Assert.True(result.Sent);
+        Assert.Equal("NZ-99CC11", result.TicketId);
+        Assert.Equal("0123456789abcdef0123456789abcdef", result.ReplyToken);
+        Assert.Contains("колокольчик", result.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task SendAsync_reports_error_when_direct_fails_and_no_tunnel_is_running()
     {
         var zip = CreateReportZip("NetZapret 1.8.0");

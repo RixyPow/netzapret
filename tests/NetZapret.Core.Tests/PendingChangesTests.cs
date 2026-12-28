@@ -36,6 +36,7 @@ public sealed class PendingChangesTests
             AutoInstallUpdates = true,
             DismissedUpdate = "9.9.9",
             OfferReportSend = false,
+            CheckNotices = false,
             Window = new WindowPlace { Left = 10, Top = 20, Right = 900, Bottom = 700 },
             RouteFolders = new Dictionary<string, string> { ["k"] = "folder" },
             RouteOrder = ["a", "b"],

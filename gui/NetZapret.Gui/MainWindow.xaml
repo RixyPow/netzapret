@@ -331,6 +331,48 @@
             </Grid>
 
             <!--
+                Однократное всплывающее уведомление: только для срочных объявлений
+                разработчика (Urgent) и личных ответов по отправленным отчётам (1.15.0).
+            -->
+            <Grid x:Name="NoticeToast" Visibility="Collapsed" MaxWidth="460" Margin="0,0,0,12">
+                <Border CornerRadius="14" Background="{DynamicResource Backdrop}" Margin="2" CacheMode="BitmapCache">
+                    <Border.Effect>
+                        <DropShadowEffect po:Freeze="True" BlurRadius="24" ShadowDepth="6" Direction="270" Opacity="0.38" Color="Black" />
+                    </Border.Effect>
+                </Border>
+                <Border CornerRadius="14" Background="{DynamicResource Backdrop}" />
+                <Border x:Name="NoticeToastCard" Background="{DynamicResource Surface}"
+                        BorderBrush="{DynamicResource Accent}" BorderThickness="1.5"
+                        CornerRadius="14" Padding="18,16">
+                    <StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="NoticeToastIcon" Style="{StaticResource LineGlyph}" Text="&#xEA8F;" FontSize="16"
+                                       Foreground="{DynamicResource Accent}" VerticalAlignment="Center" Margin="0,0,10,0" />
+                            <TextBlock Grid.Column="1" x:Name="NoticeToastTitle" FontWeight="SemiBold"
+                                       TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <Button Grid.Column="2" Style="{StaticResource IconGhost}" Content="&#xE711;"
+                                    Margin="10,-4,-6,0" Padding="6,4" MinWidth="0" VerticalAlignment="Top"
+                                    Click="OnNoticeToastClose" ToolTip="Закрыть" />
+                        </Grid>
+                        <TextBlock x:Name="NoticeToastBody" Style="{StaticResource Caption}"
+                                   Margin="0,6,0,0" TextWrapping="Wrap" MaxHeight="72" TextTrimming="CharacterEllipsis" />
+
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+                            <Button Style="{StaticResource Ghost}" Content="Позже"
+                                    Padding="16,8" Margin="0,0,8,0" Click="OnNoticeToastClose" />
+                            <Button Style="{StaticResource Primary}" Content="Открыть"
+                                    Padding="18,8" Click="OnNoticeToastOpen" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!--
                 Предложение перезапустить движки. Внизу справа и само уходит:
                 почти всё, что меняется в окне, применяется перезапуском,
                 и говорить об этом строкой в глубине раздела значит не сказать
@@ -471,6 +513,111 @@
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
+                    </DockPanel>
+                </Border>
+            </Grid>
+        </Grid>
+
+        <!--
+            Панель «Уведомления» (1.15.0): объявления разработчика и анонимные ответы
+            по отправленным с этого ПК отчётам. Своя непрозрачная подложка и отдельная тень,
+            чтобы не терять ClearType и читаемость на темах со стеклом.
+        -->
+        <Grid x:Name="InboxLayer" Grid.ColumnSpan="2" Panel.ZIndex="11" Visibility="Collapsed"
+              Background="#55000000" MouseLeftButtonDown="OnInboxBackdrop">
+            <Grid x:Name="InboxBox" HorizontalAlignment="Right" VerticalAlignment="Stretch"
+                  Width="468" Margin="16">
+                <Grid.RenderTransform>
+                    <TranslateTransform x:Name="InboxSlide" X="0" />
+                </Grid.RenderTransform>
+
+                <Border CornerRadius="16" Background="{DynamicResource Backdrop}" Margin="2" CacheMode="BitmapCache">
+                    <Border.Effect>
+                        <DropShadowEffect po:Freeze="True" BlurRadius="30" ShadowDepth="8" Direction="270" Opacity="0.45" Color="Black" />
+                    </Border.Effect>
+                </Border>
+
+                <Border CornerRadius="16" Background="{DynamicResource Backdrop}" />
+
+                <Border CornerRadius="16" BorderThickness="1.5" BorderBrush="{DynamicResource Border}"
+                        Background="{DynamicResource Surface}">
+                    <DockPanel LastChildFill="True">
+                        <Grid DockPanel.Dock="Top" Margin="20,16,16,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="&#xEA8F;" FontFamily="{DynamicResource IconFont}" FontSize="17"
+                                           Foreground="{DynamicResource Accent}" VerticalAlignment="Center" Margin="0,0,10,0" />
+                                <TextBlock Text="Уведомления" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <Border x:Name="InboxUnreadPill" Margin="10,0,0,0" CornerRadius="8" Padding="8,2"
+                                        BorderThickness="0" Background="{DynamicResource AccentFill}"
+                                        VerticalAlignment="Center" Visibility="Collapsed">
+                                    <TextBlock x:Name="InboxUnreadText" FontSize="11" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource OnAccent}" />
+                                </Border>
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="InboxRefreshButton" Style="{StaticResource IconGhost}" Content="&#xE72C;"
+                                        Padding="8,6" MinWidth="0" Click="OnInboxRefresh"
+                                        ToolTip="Проверить объявления и ответы сейчас" />
+                                <Button x:Name="InboxReadAllButton" Style="{StaticResource IconGhost}" Content="&#xE73E;"
+                                        Padding="8,6" MinWidth="0" Margin="4,0,0,0" Click="OnInboxReadAll"
+                                        ToolTip="Отметить всё прочитанным" />
+                                <Button x:Name="InboxCloseButton" Style="{StaticResource IconGhost}" Content="&#xE711;"
+                                        Padding="8,6" MinWidth="0" Margin="4,0,0,0" Click="OnInboxClose"
+                                        ToolTip="Закрыть (Esc)" />
+                            </StackPanel>
+                        </Grid>
+
+                        <Border DockPanel.Dock="Top" Margin="20,0,20,12" CornerRadius="11" Padding="4"
+                                Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Border}" BorderThickness="1.5">
+                            <UniformGrid Columns="3">
+                                <RadioButton x:Name="InboxFilterAll" Style="{StaticResource Segment}" GroupName="InboxFilter"
+                                             Content="Все" IsChecked="True" Click="OnInboxFilter" />
+                                <RadioButton x:Name="InboxFilterNews" Style="{StaticResource Segment}" GroupName="InboxFilter"
+                                             Content="Объявления" Click="OnInboxFilter" />
+                                <RadioButton x:Name="InboxFilterReplies" Style="{StaticResource Segment}" GroupName="InboxFilter"
+                                             Content="Мои отчёты" Click="OnInboxFilter" />
+                            </UniformGrid>
+                        </Border>
+
+                        <Border DockPanel.Dock="Top" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Border}" />
+
+                        <Border DockPanel.Dock="Bottom" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Border}"
+                                Padding="20,12">
+                            <TextBlock x:Name="InboxFooterStatus" Style="{StaticResource Caption}" TextWrapping="Wrap" />
+                        </Border>
+
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                      Padding="16,12">
+                            <StackPanel>
+                                <Border x:Name="InboxTicketsBanner" Margin="0,0,0,12" Padding="14,10" CornerRadius="12"
+                                        BorderThickness="1.5" BorderBrush="{DynamicResource Border}"
+                                        Background="{DynamicResource Raised}" Visibility="Collapsed">
+                                    <StackPanel>
+                                        <TextBlock Text="Отслеживаются ответы по вашим отчётам" FontWeight="SemiBold" FontSize="12.5" />
+                                        <WrapPanel x:Name="InboxTicketsList" Margin="0,8,0,0" />
+                                    </StackPanel>
+                                </Border>
+
+                                <StackPanel x:Name="InboxItemsPanel" />
+
+                                <StackPanel x:Name="InboxEmpty" Visibility="Collapsed" Margin="16,44"
+                                            HorizontalAlignment="Center">
+                                    <TextBlock Text="&#xEA8F;" FontFamily="{DynamicResource IconFont}" FontSize="28"
+                                               Foreground="{DynamicResource Faint}" HorizontalAlignment="Center" />
+                                    <TextBlock x:Name="InboxEmptyTitle" Text="Пока уведомлений нет"
+                                               FontWeight="SemiBold" FontSize="15" HorizontalAlignment="Center" Margin="0,12,0,0" />
+                                    <TextBlock x:Name="InboxEmptyBody" Style="{StaticResource Caption}"
+                                               Text="Здесь появятся важные объявления разработчика и ответы на отправленные вами отчёты."
+                                               TextAlignment="Center" TextWrapping="Wrap" MaxWidth="320" Margin="0,6,0,0" />
+                                </StackPanel>
+                            </StackPanel>
+                        </ScrollViewer>
                     </DockPanel>
                 </Border>
             </Grid>

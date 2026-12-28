@@ -86,6 +86,7 @@ public partial class MoreView : UserControl
         ShowRoutes();
 
         ShowUpdates(settings);
+        ShowCheckNotices(settings);
         ShowUiAutomation(settings);
         ShowOfferReportSend(settings);
 
@@ -348,6 +349,39 @@ public partial class MoreView : UserControl
         UpdatesSwitch.IsChecked = settings.CheckForUpdates;
         UpdatesWord.Text = settings.CheckForUpdates ? "вкл." : "выкл.";
         VersionTitle.Text = "Версия " + UpdateCheck.Current;
+    }
+
+    /// <summary>«Проверять объявления разработчика» — тумблер и слово рядом.</summary>
+    private void ShowCheckNotices(AppSettings settings)
+    {
+        CheckNoticesSwitch.IsChecked = settings.CheckNotices;
+        CheckNoticesWord.Text = settings.CheckNotices ? "вкл." : "выкл.";
+    }
+
+    private void OnCheckNoticesSwitch(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var next = AppSettings.Load(AppSettings.DefaultPath) with
+            {
+                CheckNotices = CheckNoticesSwitch.IsChecked == true,
+            };
+
+            next.Save(AppSettings.DefaultPath);
+            ShowCheckNotices(next);
+
+            Status.Text = next.CheckNotices
+                ? "Записано: объявления разработчика будут проверяться раз в 4 часа и показываться в колокольчике."
+                : "Записано: загрузка общих объявлений отключена. Ответы по открытым отчётам продолжат проверяться.";
+
+            if (next.CheckNotices)
+                _ = NotificationsWatch.RefreshAsync(force: true);
+        }
+        catch (Exception ex)
+        {
+            Status.Text = "Не удалось записать: " + ex.GetBaseException().Message;
+            ShowCheckNotices(AppSettings.Load(AppSettings.DefaultPath));
+        }
     }
 
     /// <summary>«Поддержка экранного диктора (UI Automation)» — тумблер, слово рядом и авто-подпись при дикторе.</summary>
@@ -758,14 +792,19 @@ public partial class MoreView : UserControl
                 if (!Directory.Exists(runtime))
                     return (false, 0, 0);
 
-                var keep = Path.GetFullPath(Path.Combine(runtime, "singbox.json"));
+                var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    Path.GetFullPath(Path.Combine(runtime, "singbox.json")),
+                    Path.GetFullPath(Core.Notifications.NotificationStore.DefaultNotificationsPath),
+                    Path.GetFullPath(Core.Notifications.NotificationStore.DefaultTicketsPath),
+                };
 
                 var removed = 0;
                 long freed = 0;
 
                 foreach (var file in Directory.EnumerateFiles(runtime, "*", SearchOption.AllDirectories))
                 {
-                    if (string.Equals(Path.GetFullPath(file), keep, StringComparison.OrdinalIgnoreCase))
+                    if (keep.Contains(Path.GetFullPath(file)))
                         continue;
 
                     var extension = Path.GetExtension(file);

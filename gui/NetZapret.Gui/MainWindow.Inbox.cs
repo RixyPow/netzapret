@@ -1,0 +1,597 @@
+using System.Globalization;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Shapes;
+using NetZapret.Core;
+using NetZapret.Core.Notifications;
+
+namespace NetZapret.Gui;
+
+/// <summary>
+/// Панель «Уведомления» (колокольчик) и однократный тост для срочных объявлений
+/// и личных ответов разработчика по отправленным отчётам (1.15.0).
+/// </summary>
+public partial class MainWindow
+{
+    private NotificationHub _notifications = NotificationHub.Default;
+    private NoticeItem? _toastNotice;
+
+    /// <summary>Подменяет источник уведомлений в тестах и снимках интерфейса.</summary>
+    internal void BindNotificationsForTest(NotificationHub hub)
+    {
+        _notifications.Changed -= _onNotifications;
+        _notifications = hub;
+        _notifications.Changed += _onNotifications;
+
+        if (Section.Content is Views.StatusView status)
+            status.BindNotificationsForTest(hub);
+
+        ShowUpdateBadge();
+        if (InboxLayer.Visibility == Visibility.Visible)
+            RefreshInboxView();
+    }
+
+    /// <summary>Открывает выдвижную панель «Уведомления».</summary>
+    public void OpenInbox()
+    {
+        if (RailBorder.Visibility != Visibility.Visible)
+            return;
+
+        PendingBar.ClosePopover();
+        if (PaletteLayer.Visibility == Visibility.Visible)
+            ClosePalette();
+
+        if (NoticeToast.Visibility == Visibility.Visible)
+        {
+            _toastNotice = null;
+            NoticeToast.BeginAnimation(OpacityProperty, null);
+            NoticeToast.Opacity = 1;
+            NoticeToast.Visibility = Visibility.Collapsed;
+        }
+
+        InboxBox.Width = Math.Max(340, Math.Min(468, Root.ActualWidth > 0 ? Root.ActualWidth - 32 : 468));
+        RefreshInboxView();
+        InboxLayer.Visibility = Visibility.Visible;
+
+        InboxSlide.BeginAnimation(TranslateTransform.XProperty, null);
+        InboxBox.BeginAnimation(OpacityProperty, null);
+        InboxSlide.X = 0;
+        InboxBox.Opacity = 1;
+
+        if (Motion.Enabled && IsLoaded)
+        {
+            var dur = Motion.ScaleDuration(180);
+            var slide = new System.Windows.Media.Animation.DoubleAnimation(28, 0, dur)
+            {
+                EasingFunction = Motion.EaseOut,
+                FillBehavior = System.Windows.Media.Animation.FillBehavior.Stop,
+            };
+            var fade = new System.Windows.Media.Animation.DoubleAnimation(0, 1, dur)
+            {
+                EasingFunction = Motion.EaseOut,
+                FillBehavior = System.Windows.Media.Animation.FillBehavior.Stop,
+            };
+            slide.Freeze();
+            fade.Freeze();
+            InboxSlide.BeginAnimation(TranslateTransform.XProperty, slide);
+            InboxBox.BeginAnimation(OpacityProperty, fade);
+        }
+
+        // Если давно не проверяли — мягко подгружаем свежее в фоне (не чаще AutoRefreshInterval).
+        if (ReferenceEquals(_notifications, NotificationHub.Default))
+            _ = NotificationsWatch.RefreshAsync(force: false);
+    }
+
+    /// <summary>Закрывает панель «Уведомления».</summary>
+    public void CloseInbox()
+    {
+        InboxSlide.BeginAnimation(TranslateTransform.XProperty, null);
+        InboxBox.BeginAnimation(OpacityProperty, null);
+        InboxSlide.X = 0;
+        InboxBox.Opacity = 1;
+        InboxLayer.Visibility = Visibility.Collapsed;
+    }
+
+    private void OnInboxClose(object sender, RoutedEventArgs e) => CloseInbox();
+
+    private void OnInboxBackdrop(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource == InboxLayer)
+            CloseInbox();
+    }
+
+    private async void OnInboxRefresh(object sender, RoutedEventArgs e)
+    {
+        if (!ReferenceEquals(_notifications, NotificationHub.Default))
+        {
+            RefreshInboxView();
+            return;
+        }
+
+        InboxRefreshButton.IsEnabled = false;
+        InboxFooterStatus.Text = "Проверяю объявления и ответы…";
+
+        try
+        {
+            await NotificationsWatch.RefreshAsync(force: true);
+        }
+        catch (Exception)
+        {
+            // Ошибка уже записана в _notifications.LastError.
+        }
+        finally
+        {
+            if (IsLoaded)
+            {
+                InboxRefreshButton.IsEnabled = true;
+                RefreshInboxView();
+            }
+        }
+    }
+
+    private void OnInboxReadAll(object sender, RoutedEventArgs e)
+    {
+        _notifications.MarkAllRead();
+        RefreshInboxView();
+        ShowUpdateBadge();
+    }
+
+    private void OnInboxFilter(object sender, RoutedEventArgs e) => RefreshInboxView();
+
+    /// <summary>
+    /// Однократно показывает всплывающую карточку, если пришло срочное объявление
+    /// или личный ответ по отправленному с этого ПК отчёту.
+    /// </summary>
+    private void OfferNoticeToastOnce()
+    {
+        if (!IsLoaded || !IsVisible || WindowState == WindowState.Minimized)
+            return;
+
+        if (RailBorder.Visibility != Visibility.Visible || InboxLayer.Visibility == Visibility.Visible)
+            return;
+
+        if (NoticeToast.Visibility == Visibility.Visible)
+            return;
+
+        var pending = _notifications.TakePendingToast();
+        if (pending is null)
+            return;
+
+        _toastNotice = pending;
+        bool urgent = pending.Level == NoticeLevel.Urgent;
+        string accentKey = urgent ? "Danger" : "Accent";
+
+        NoticeToastCard.SetResourceReference(Border.BorderBrushProperty, accentKey);
+        NoticeToastIcon.SetResourceReference(TextBlock.ForegroundProperty, accentKey);
+        NoticeToastIcon.Text = pending.Kind == NoticeKind.ReportReply ? "\uE8BD" : (urgent ? "\uE7BA" : "\uEA8F");
+        NoticeToastTitle.Text = pending.Title;
+        NoticeToastBody.Text = pending.Body;
+
+        NoticeToast.Visibility = Visibility.Visible;
+        Motion.Arrive(NoticeToast, dy: 16);
+    }
+
+    private void OnNoticeToastClose(object sender, RoutedEventArgs e)
+    {
+        _toastNotice = null;
+        Motion.Leave(NoticeToast, dy: 10);
+    }
+
+    private void OnNoticeToastOpen(object sender, RoutedEventArgs e)
+    {
+        if (_toastNotice?.Kind == NoticeKind.ReportReply)
+            InboxFilterReplies.IsChecked = true;
+        else
+            InboxFilterAll.IsChecked = true;
+
+        _toastNotice = null;
+        Motion.Leave(NoticeToast, dy: 10);
+        OpenInbox();
+    }
+
+    internal void RefreshInboxView()
+    {
+        var allItems = _notifications.GetItems();
+        var activeTickets = _notifications.GetActiveTickets();
+        int unread = _notifications.UnreadCount();
+
+        InboxUnreadPill.Visibility = unread > 0 ? Visibility.Visible : Visibility.Collapsed;
+        InboxUnreadText.Text = unread.ToString(CultureInfo.InvariantCulture);
+        InboxReadAllButton.IsEnabled = unread > 0;
+        InboxRefreshButton.IsEnabled = !_notifications.IsRefreshing;
+
+        // Верхняя плашка открытых обращений (если есть тикеты, по которым ждём/получаем ответы).
+        InboxTicketsList.Children.Clear();
+        if (activeTickets.Count > 0)
+        {
+            InboxTicketsBanner.Visibility = Visibility.Visible;
+            foreach (var ticket in activeTickets)
+                InboxTicketsList.Children.Add(BuildTicketChip(ticket));
+        }
+        else
+        {
+            InboxTicketsBanner.Visibility = Visibility.Collapsed;
+        }
+
+        // Фильтрация по вкладке.
+        IEnumerable<NoticeItem> visible = allItems;
+        if (InboxFilterNews.IsChecked == true)
+            visible = allItems.Where(i => i.Kind == NoticeKind.Announcement);
+        else if (InboxFilterReplies.IsChecked == true)
+            visible = allItems.Where(i => i.Kind == NoticeKind.ReportReply);
+
+        var activeTicketIds = activeTickets
+            .Select(t => t.TicketId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var filtered = visible.ToList();
+        InboxItemsPanel.Children.Clear();
+
+        foreach (var item in filtered)
+            InboxItemsPanel.Children.Add(BuildNoticeCard(item, activeTicketIds));
+
+        if (filtered.Count == 0)
+        {
+            InboxEmpty.Visibility = Visibility.Visible;
+            if (InboxFilterReplies.IsChecked == true)
+            {
+                InboxEmptyTitle.Text = activeTickets.Count > 0
+                    ? "Ответов пока нет"
+                    : "Обращений с этого ПК пока нет";
+                InboxEmptyBody.Text = activeTickets.Count > 0
+                    ? "Программа проверяет ответы раз в 4 часа (или по кнопке обновления выше). Как только разработчик ответит, сообщение появится здесь."
+                    : "Когда вы отправите отчёт через «Диагностика → Собрать отчёт», ответ разработчика придёт прямо сюда.";
+            }
+            else if (InboxFilterNews.IsChecked == true)
+            {
+                InboxEmptyTitle.Text = "Объявлений нет";
+                InboxEmptyBody.Text = "Сейчас нет актуальных объявлений для вашей версии NetZapret.";
+            }
+            else
+            {
+                InboxEmptyTitle.Text = "Пока уведомлений нет";
+                InboxEmptyBody.Text = "Здесь появятся важные объявления разработчика и ответы на отправленные вами отчёты.";
+            }
+        }
+        else
+        {
+            InboxEmpty.Visibility = Visibility.Collapsed;
+        }
+
+        InboxFooterStatus.Text = BuildInboxFooterText(activeTickets.Count);
+    }
+
+    private UIElement BuildTicketChip(SubmittedTicket ticket)
+    {
+        var chip = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1.5),
+            Padding = new Thickness(10, 4, 6, 4),
+            Margin = new Thickness(0, 0, 8, 6),
+        };
+        chip.SetResourceReference(Border.BackgroundProperty, "Surface");
+        chip.SetResourceReference(Border.BorderBrushProperty, "Border");
+
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        var idText = new TextBlock
+        {
+            Text = ticket.TicketId,
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        idText.SetResourceReference(TextBlock.FontFamilyProperty, "MonoFont");
+        row.Children.Add(idText);
+
+        var closeBtn = new Button
+        {
+            Content = "\uE711",
+            FontSize = 10,
+            Padding = new Thickness(6, 2, 6, 2),
+            MinWidth = 0,
+            Margin = new Thickness(6, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = $"Перестать проверять ответы по {ticket.TicketId}",
+        };
+        closeBtn.SetResourceReference(StyleProperty, "IconGhost");
+        var capturedId = ticket.TicketId;
+        closeBtn.Click += (_, _) =>
+        {
+            _notifications.CloseTicket(capturedId);
+            RefreshInboxView();
+        };
+        row.Children.Add(closeBtn);
+
+        chip.Child = row;
+        return chip;
+    }
+
+    private UIElement BuildNoticeCard(NoticeItem item, HashSet<string> activeTicketIds)
+    {
+        bool read = _notifications.IsRead(item.Id);
+        bool isReply = item.Kind == NoticeKind.ReportReply;
+        bool isUrgent = item.Level == NoticeLevel.Urgent;
+
+        string accentKey = isUrgent
+            ? "Danger"
+            : item.Level == NoticeLevel.Important && !isReply
+                ? "Warn"
+                : isReply || item.Level == NoticeLevel.Release
+                    ? "Accent"
+                    : "Muted";
+
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            BorderThickness = new Thickness(1.5),
+            Padding = new Thickness(16, 12, 16, 12),
+            Margin = new Thickness(0, 0, 0, 10),
+        };
+        card.SetResourceReference(Border.BackgroundProperty, read ? "Surface" : "Raised");
+        card.SetResourceReference(Border.BorderBrushProperty,
+            !read && (isUrgent || isReply || item.Level == NoticeLevel.Important) ? accentKey : "Border");
+
+        if (!read)
+        {
+            card.Cursor = Cursors.Hand;
+            card.MouseLeftButtonUp += (_, e) =>
+            {
+                if (e.OriginalSource is DependencyObject dep && FindAncestor<Button>(dep) is not null)
+                    return;
+
+                _notifications.MarkRead(item.Id);
+                RefreshInboxView();
+                ShowUpdateBadge();
+            };
+        }
+
+        var stack = new StackPanel();
+
+        // Верхняя строка: точка непрочитанного + плашка категории + дата.
+        var meta = new Grid();
+        meta.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        meta.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var leftMeta = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+        if (!read)
+        {
+            var dot = new Ellipse
+            {
+                Width = 7,
+                Height = 7,
+                Margin = new Thickness(0, 0, 8, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            dot.SetResourceReference(Shape.FillProperty, isUrgent ? "Danger" : "Accent");
+            leftMeta.Children.Add(dot);
+        }
+
+        var badgeText = isReply
+            ? (item.TicketId is not null ? $"Ответ по {item.TicketId}" : "Ответ по отчёту")
+            : item.Level switch
+            {
+                NoticeLevel.Urgent => "Срочно",
+                NoticeLevel.Important => "Важно",
+                NoticeLevel.Release => "Обновление",
+                _ => "Объявление",
+            };
+
+        var badge = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1.5),
+            Padding = new Thickness(8, 2, 8, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        badge.SetResourceReference(Border.BackgroundProperty, "Surface");
+        badge.SetResourceReference(Border.BorderBrushProperty, accentKey == "Muted" ? "Border" : accentKey);
+
+        var badgeLabel = new TextBlock
+        {
+            Text = badgeText,
+            FontSize = 11,
+            FontWeight = FontWeights.SemiBold,
+        };
+        badgeLabel.SetResourceReference(TextBlock.ForegroundProperty, accentKey);
+        badge.Child = badgeLabel;
+        leftMeta.Children.Add(badge);
+
+        Grid.SetColumn(leftMeta, 0);
+        meta.Children.Add(leftMeta);
+
+        var dateLabel = new TextBlock
+        {
+            Text = FormatNoticeDate(item.PublishedAt),
+            FontSize = 11.5,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 0, 0),
+        };
+        dateLabel.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+        Grid.SetColumn(dateLabel, 1);
+        meta.Children.Add(dateLabel);
+
+        stack.Children.Add(meta);
+
+        // Заголовок и текст сообщения.
+        var titleBlock = new TextBlock
+        {
+            Text = item.Title,
+            FontSize = 14,
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 8, 0, 0),
+            Opacity = read ? 0.85 : 1.0,
+        };
+        stack.Children.Add(titleBlock);
+
+        var bodyBlock = new TextBlock
+        {
+            Text = item.Body,
+            FontSize = 12.5,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 6, 0, 0),
+            Opacity = read ? 0.78 : 0.94,
+        };
+        bodyBlock.SetResourceReference(TextBlock.ForegroundProperty, "Text");
+        stack.Children.Add(bodyBlock);
+
+        // Кнопки действий.
+        var actions = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
+
+        if (!string.IsNullOrWhiteSpace(item.ActionSection))
+        {
+            var sec = item.ActionSection!;
+            var secBtn = new Button
+            {
+                Content = item.ActionLabel ?? NoticeSafety.DefaultSectionLabel(sec),
+                Padding = new Thickness(12, 6, 12, 6),
+                Margin = new Thickness(0, 0, 8, 4),
+            };
+            secBtn.SetResourceReference(StyleProperty, read ? "Ghost" : "Primary");
+            secBtn.Click += (_, _) =>
+            {
+                _notifications.MarkRead(item.Id);
+                ShowUpdateBadge();
+                CloseInbox();
+                NavigateFromNotice(sec);
+            };
+            actions.Children.Add(secBtn);
+        }
+
+        if (!string.IsNullOrWhiteSpace(item.Url))
+        {
+            var linkUrl = item.Url!;
+            var label = string.IsNullOrWhiteSpace(item.ActionSection) && !string.IsNullOrWhiteSpace(item.ActionLabel)
+                ? item.ActionLabel!
+                : "Открыть ссылку";
+
+            var linkBtn = new Button
+            {
+                Content = label,
+                Padding = new Thickness(12, 6, 12, 6),
+                Margin = new Thickness(0, 0, 8, 4),
+            };
+            linkBtn.SetResourceReference(StyleProperty, "Ghost");
+            linkBtn.Click += (_, _) =>
+            {
+                _notifications.MarkRead(item.Id);
+                RefreshInboxView();
+                ShowUpdateBadge();
+                ShellOpen.Open(linkUrl, this,
+                    ex => InboxFooterStatus.Text = "Не удалось открыть ссылку: " + ex.GetBaseException().Message);
+            };
+            actions.Children.Add(linkBtn);
+        }
+
+        if (!read)
+        {
+            var readBtn = new Button
+            {
+                Content = "Прочитано",
+                Padding = new Thickness(12, 6, 12, 6),
+                Margin = new Thickness(0, 0, 8, 4),
+            };
+            readBtn.SetResourceReference(StyleProperty, "Ghost");
+            readBtn.Click += (_, _) =>
+            {
+                _notifications.MarkRead(item.Id);
+                RefreshInboxView();
+                ShowUpdateBadge();
+            };
+            actions.Children.Add(readBtn);
+        }
+
+        if (isReply && item.TicketId is { } tid && activeTicketIds.Contains(tid))
+        {
+            var closeTicketBtn = new Button
+            {
+                Content = "Закрыть обращение",
+                Padding = new Thickness(12, 6, 12, 6),
+                Margin = new Thickness(0, 0, 8, 4),
+            };
+            closeTicketBtn.SetResourceReference(StyleProperty, "Ghost");
+            closeTicketBtn.Click += (_, _) =>
+            {
+                _notifications.MarkRead(item.Id);
+                _notifications.CloseTicket(tid);
+                RefreshInboxView();
+                ShowUpdateBadge();
+            };
+            actions.Children.Add(closeTicketBtn);
+        }
+
+        if (actions.Children.Count > 0)
+            stack.Children.Add(actions);
+
+        card.Child = stack;
+        return card;
+    }
+
+    private void NavigateFromNotice(string section)
+    {
+        if (string.Equals(section, "update", StringComparison.OrdinalIgnoreCase))
+        {
+            Open("more");
+            return;
+        }
+
+        Open(section);
+    }
+
+    private string BuildInboxFooterText(int activeTicketsCount)
+    {
+        if (_notifications.IsRefreshing)
+            return "Проверяю объявления и ответы…";
+
+        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        if (!settings.CheckNotices && activeTicketsCount == 0)
+            return "Проверка объявлений отключена в «Ещё → Обслуживание».";
+
+        var parts = new List<string>();
+        if (_notifications.LastCheckedAt is { } last)
+        {
+            var local = last.ToLocalTime();
+            parts.Add($"Проверено в {local:HH:mm}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(_notifications.LastSource))
+            parts.Add(_notifications.LastSource!);
+
+        if (!string.IsNullOrWhiteSpace(_notifications.LastError))
+            parts.Add("сбой сети (показан кэш)");
+
+        if (parts.Count == 0)
+            return "Без телеметрии: только статический файл объявлений и открытые вами отчёты.";
+
+        return string.Join(" · ", parts);
+    }
+
+    private static string FormatNoticeDate(DateTimeOffset utcOrOffset)
+    {
+        var local = utcOrOffset.ToLocalTime();
+        var today = DateTimeOffset.Now.Date;
+        if (local.Date == today)
+            return $"Сегодня, {local:HH:mm}";
+        if (local.Date == today.AddDays(-1))
+            return $"Вчера, {local:HH:mm}";
+
+        return local.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture);
+    }
+
+    private static T? FindAncestor<T>(DependencyObject current) where T : DependencyObject
+    {
+        var node = current;
+        while (node is not null)
+        {
+            if (node is T found)
+                return found;
+            node = VisualTreeHelper.GetParent(node);
+        }
+
+        return null;
+    }
+}

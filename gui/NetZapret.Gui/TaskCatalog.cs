@@ -4,7 +4,8 @@ namespace NetZapret.Gui;
 /// <param name="Section">Ключ раздела — <c>Tag</c> пункта меню.</param>
 /// <param name="Text">Словами человека, как он назвал бы дело.</param>
 /// <param name="Keywords">Как ещё это называют — ищется, но не показывается.</param>
-internal sealed record WindowTask(string Section, string Text, string Keywords = "");
+/// <param name="Action">Опциональное действие окна вместо простого перехода в раздел (например <c>"inbox"</c>).</param>
+internal sealed record WindowTask(string Section, string Text, string Keywords = "", string? Action = null);
 
 /// <summary>
 /// Что можно сделать в окне — задачами, а не названиями разделов.
@@ -29,6 +30,7 @@ internal static class TaskCatalog
         new("status", "Сменить режим: десинк, туннель или гибрид", "режим работы"),
         new("status", "Простая или подробная главная", "продвинутый режим старая главная"),
         new("status", "Найти или завести маршрут сайта", "сайт не открывается починить домен маршрут"),
+        new("status", "Открыть уведомления и ответы по отчётам", "колокольчик объявления новости почта ответы обращение тикет", Action: "inbox"),
 
         new("vpn", "Добавить подписку", "VPN ключ ссылка vless конфиг сервер купить"),
         new("vpn", "Выбрать сервер или страну", "VPN выход локация"),

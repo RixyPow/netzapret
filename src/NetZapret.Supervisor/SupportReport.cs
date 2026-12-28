@@ -86,7 +86,9 @@ public static class SupportReport
 
         var singBoxJson = Read(singBoxConfigPath);
         var customDnsProviders = CustomDns.Load(At(root, CustomDns.DefaultPath));
-        var hidden = BuildKnownSecrets(settings, book, bookKeys, singBoxJson, customDnsProviders, secrets);
+        var ticketTokens = Core.Notifications.NotificationStore.CollectSecretTokens(
+            At(root, Core.Notifications.NotificationStore.DefaultTicketsPath));
+        var hidden = BuildKnownSecrets(settings, book, bookKeys, singBoxJson, customDnsProviders, ticketTokens, secrets);
         var redactor = PrepareRedactor(hidden);
         var summaryPrefix = Summary(version, settings, state, tgState, book.Count, blockcheck, speed, when)
             + SingBoxSummary(singBoxConfigPath, settingsPath, singBoxJson)
@@ -1836,8 +1838,10 @@ public static class SupportReport
         var (book, bookKeys) = BookSecrets(At(root, Path.Combine("config", "subscriptions.json")));
         var singBoxJson = Read(At(root, EngineKeys.DefaultConfigPath));
         var customDns = CustomDns.Load(At(root, CustomDns.DefaultPath));
+        var ticketTokens = Core.Notifications.NotificationStore.CollectSecretTokens(
+            At(root, Core.Notifications.NotificationStore.DefaultTicketsPath));
 
-        return BuildKnownSecrets(settings, book, bookKeys, singBoxJson, customDns, extra);
+        return BuildKnownSecrets(settings, book, bookKeys, singBoxJson, customDns, ticketTokens, extra);
     }
 
     private static List<string> BuildKnownSecrets(
@@ -1846,6 +1850,7 @@ public static class SupportReport
         IEnumerable<string> bookKeys,
         string? singBoxJson,
         IReadOnlyList<DnsProvider>? customDns,
+        IReadOnlyList<string>? ticketTokens,
         IEnumerable<string?>? extra)
     {
         var raw = new List<string>();
@@ -1946,6 +1951,12 @@ public static class SupportReport
         {
             Add(engineKeys.ClashSecret, includeExotic: true);
             Add(engineKeys.Password, includeExotic: true);
+        }
+
+        if (ticketTokens is not null)
+        {
+            foreach (var token in ticketTokens)
+                Add(token, includeExotic: true);
         }
 
         return raw.Distinct(StringComparer.Ordinal).ToList();

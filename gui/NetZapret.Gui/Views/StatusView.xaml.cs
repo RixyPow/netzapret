@@ -96,6 +96,54 @@ public partial class StatusView : UserControl, IConfigRefreshable
     /// <summary>Открытая вики NetZapret на GitHub (с 04.12 вместо README).</summary>
     private void OnWiki(object sender, RoutedEventArgs e) => OpenLink(About.Wiki);
 
+    private Core.Notifications.NotificationHub _notifications = Core.Notifications.NotificationHub.Default;
+
+    private void OnNoticesClick(object sender, RoutedEventArgs e) =>
+        (Window.GetWindow(this) as MainWindow)?.OpenInbox();
+
+    internal void BindNotificationsForTest(Core.Notifications.NotificationHub hub)
+    {
+        _notifications.Changed -= OnNotificationsChanged;
+        _notifications = hub;
+        if (IsLoaded)
+            _notifications.Changed += OnNotificationsChanged;
+        ShowNoticesBadge();
+    }
+
+    private void OnNotificationsChanged()
+    {
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+            return;
+
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (IsLoaded)
+                ShowNoticesBadge();
+        });
+    }
+
+    private void ShowNoticesBadge()
+    {
+        int unread = _notifications.UnreadCount();
+        if (unread <= 0)
+        {
+            NoticesBadge.Visibility = Visibility.Collapsed;
+            NoticesButton.ToolTip = "Уведомления разработчика и ответы по отчётам";
+            return;
+        }
+
+        bool urgent = _notifications.HasUrgentUnread();
+        NoticesCount.Text = unread > 9 ? "9+" : unread.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        NoticesBadge.SetResourceReference(Border.BackgroundProperty, urgent ? "Danger" : "AccentFill");
+        if (urgent)
+            NoticesCount.Foreground = Brushes.White;
+        else
+            NoticesCount.SetResourceReference(TextBlock.ForegroundProperty, "OnAccent");
+
+        NoticesBadge.Visibility = Visibility.Visible;
+        NoticesButton.ToolTip = $"Уведомления: непрочитанных {unread}";
+    }
+
     private static void OpenLink(string url) => ShellOpen.Open(url);
 
     private void OnArtSize(object sender, SizeChangedEventArgs e) => PlaceArt();
@@ -413,7 +461,7 @@ public partial class StatusView : UserControl, IConfigRefreshable
                     HeaderLinksCol.Width = narrow ? new GridLength(0) : GridLength.Auto;
                     Grid.SetRow(HeaderLinks, narrow ? 1 : 0);
                     Grid.SetColumn(HeaderLinks, narrow ? 0 : 1);
-                    Grid.SetColumnSpan(HeaderLinks, narrow ? 3 : 1);
+                    Grid.SetColumnSpan(HeaderLinks, narrow ? 4 : 1);
                     HeaderLinks.Margin = narrow ? new Thickness(0, 10, 0, 0) : new Thickness(0);
                 }
 
@@ -470,13 +518,16 @@ public partial class StatusView : UserControl, IConfigRefreshable
             ModRuntime.Current.Changed -= OnModsChanged;
             Themes.Changed -= OnThemeChanged;
             EngineControl.PhaseChanged -= OnEnginePhaseChanged;
+            _notifications.Changed -= OnNotificationsChanged;
             UpdateNotice.Changed += OnUpdateChanged;
             UpdateRun.StateChanged += OnUpdateChanged;
             ModRuntime.Current.Changed += OnModsChanged;
             Themes.Changed += OnThemeChanged;
             EngineControl.PhaseChanged += OnEnginePhaseChanged;
+            _notifications.Changed += OnNotificationsChanged;
             UpdateRestartButton();
             ShowUpdate(settings);
+            ShowNoticesBadge();
             ShowModHomeActions();
             PlaceArt();
         };
@@ -488,6 +539,7 @@ public partial class StatusView : UserControl, IConfigRefreshable
             ModRuntime.Current.Changed -= OnModsChanged;
             Themes.Changed -= OnThemeChanged;
             EngineControl.PhaseChanged -= OnEnginePhaseChanged;
+            _notifications.Changed -= OnNotificationsChanged;
 
             // Живой видеофон держит Visual/DrawingBrush через общее событие
             // MediaPlayer: отцепляем кисть при уходе со вкладки, чтобы скрытая

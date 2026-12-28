@@ -154,7 +154,13 @@ public partial class MainWindow
         if (siteWord is null || query.Trim().Length > 0)
         {
             foreach (var task in TaskSearch.Find(TaskCatalog.All, t => t.Text, t => $"{SectionTitle(t.Section)} {t.Keywords}", query))
-                rows.Add(Row(task.Text, task.Section, () => Open(task.Section)));
+            {
+                var captured = task;
+                Action act = string.Equals(captured.Action, "inbox", StringComparison.Ordinal)
+                    ? OpenInbox
+                    : () => Open(captured.Section);
+                rows.Add(Row(captured.Text, captured.Section, act));
+            }
 
             // Вкладки и задачи активных модов в поиске Ctrl+K.
             foreach (var tab in TaskSearch.Find(Mods.ModRuntime.Current.ActiveTabs, t => t.Title, t => $"{t.ModName} мод", query))
@@ -329,6 +335,11 @@ public partial class MainWindow
         {
             e.Handled = true;
             ClosePalette();
+        }
+        else if (e.Key == Key.Escape && InboxLayer.Visibility == Visibility.Visible)
+        {
+            e.Handled = true;
+            CloseInbox();
         }
         else if (e.Key == Key.Escape && PendingBar.IsPopoverOpen)
         {

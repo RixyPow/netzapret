@@ -1331,6 +1331,12 @@ public sealed record AppSettings
     /// </remarks>
     public bool OfferReportSend { get; init; } = true;
 
+    /// <summary>
+    /// Проверять объявления разработчика (<c>notices.json</c> по цепочке зеркал GitHub / Codeberg / Worker)
+    /// для колокольчика «Уведомления» (29.12). Без идентификаторов ПК и телеметрии; отключается в «Ещё».
+    /// </summary>
+    public bool CheckNotices { get; init; } = true;
+
     /// <summary>Меню слева свёрнуто до значков (11.11, кнопка внизу меню).</summary>
     public bool RailCompact { get; init; }
 

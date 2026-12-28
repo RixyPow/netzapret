@@ -434,6 +434,32 @@
                                           Click="OnUpdatesSwitch" VerticalAlignment="Center" />
                         </Grid>
 
+                        <Border Style="{StaticResource RowLine}" Margin="0,16" />
+
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                                <TextBlock FontWeight="SemiBold" TextWrapping="Wrap">
+                                    <Run Text="Проверять объявления разработчика" />
+                                    <InlineUIContainer BaselineAlignment="Center">
+                                        <ContentControl Style="{StaticResource Info}" Margin="4,0,0,0"
+                                                        Content="Раз в 4 часа загружает статический файл объявлений (GitHub, Codeberg, jsDelivr) и показывает новости в колокольчике на «Главной» — без телеметрии и идентификаторов.&#x0a;&#x0a;Ответы по отправленным вами отчётам проверяются отдельно и только пока у этого ПК есть открытые обращения." />
+                                    </InlineUIContainer>
+                                </TextBlock>
+                            </StackPanel>
+
+                            <TextBlock Grid.Column="1" x:Name="CheckNoticesWord" Style="{StaticResource Caption}"
+                                       VerticalAlignment="Center" Margin="0,0,10,0" />
+
+                            <ToggleButton Grid.Column="2" x:Name="CheckNoticesSwitch" Style="{StaticResource Switch}"
+                                          Click="OnCheckNoticesSwitch" VerticalAlignment="Center" />
+                        </Grid>
+
                         <Border Height="1" Background="{DynamicResource Border}" Margin="0,16,0,16" />
 
                         <Grid>

@@ -230,6 +230,7 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition x:Name="HeaderLinksCol" Width="Auto" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -250,7 +251,7 @@
                                 <TextBlock Text="GitHub" VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
-                        <Button Style="{StaticResource Ghost}" Click="OnTelegram" Margin="0,0,12,0"
+                        <Button Style="{StaticResource Ghost}" Click="OnTelegram" Margin="0,0,10,0"
                                 ToolTip="Новости в телеграм-канале: что вышло и зачем обновляться, коротко">
                             <StackPanel Orientation="Horizontal">
                                 <Path Style="{StaticResource LineShape}" Data="{StaticResource TelegramPlane}" />
@@ -271,6 +272,23 @@
                                          ToolTip="Как раньше: ссылки, параметры подключения, движки, автозапуск, обновление и быстрые действия" />
                         </StackPanel>
                     </Border>
+
+                    <!-- Колокольчик уведомлений и ответов по отправленным отчётам (1.15.0). -->
+                    <Grid Grid.Row="0" Grid.Column="3" VerticalAlignment="Center" Margin="8,0,0,0">
+                        <Button x:Name="NoticesButton" Style="{StaticResource Ghost}" Padding="10,8" MinWidth="38"
+                                Click="OnNoticesClick" ToolTip="Уведомления разработчика и ответы по отчётам">
+                            <TextBlock Text="&#xEA8F;" FontFamily="{DynamicResource IconFont}" FontSize="14"
+                                       VerticalAlignment="Center" HorizontalAlignment="Center" />
+                        </Button>
+                        <Border x:Name="NoticesBadge" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                Margin="0,-5,-5,0" CornerRadius="8" MinWidth="16" Height="16" Padding="4,0"
+                                BorderThickness="0" Background="{DynamicResource AccentFill}"
+                                IsHitTestVisible="False" Visibility="Collapsed">
+                            <TextBlock x:Name="NoticesCount" FontSize="10" FontWeight="Bold"
+                                       Foreground="{DynamicResource OnAccent}"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </Grid>
                 </Grid>
 
                 <!--

@@ -129,6 +129,21 @@ public partial class ReportSendWindow : Window
             if (result.Sent)
             {
                 Sent = true;
+                if (!string.IsNullOrWhiteSpace(result.TicketId) && !string.IsNullOrWhiteSpace(result.ReplyToken))
+                {
+                    try
+                    {
+                        Core.Notifications.NotificationHub.Default.RegisterTicket(
+                            result.TicketId,
+                            result.ReplyToken,
+                            description);
+                    }
+                    catch (Exception)
+                    {
+                        // Не мешаем подтверждению отправки при сбое записи локального кэша обращений.
+                    }
+                }
+
                 SayStatus(result.Message, "Accent");
                 SendButton.Content = "Отправлено";
                 SendButton.IsEnabled = false;

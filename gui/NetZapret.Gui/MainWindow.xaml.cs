@@ -119,7 +119,12 @@ public partial class MainWindow : Window
         Themes.Changed += ShowIcon;
         Closed += (_, _) => Themes.Changed -= ShowIcon;
         ShowOnboardingIfNeeded(settings, settingsRead);
-        Loaded += (_, _) => ShowGreetingIfDue();
+        Loaded += (_, _) =>
+        {
+            ShowGreetingIfDue();
+            ShowUpdateBadge();
+            OfferNoticeToastOnce();
+        };
 
         // Там же и того же размера, где окно было в прошлый раз (10.11).
         WindowPlacement.Prepare(this, settings.Window);
@@ -143,6 +148,18 @@ public partial class MainWindow : Window
             OfferUpdateOnce();
         });
         UpdateNotice.Changed += _onUpdate;
+
+        _onNotifications = () => Dispatcher.InvokeAsync(() =>
+        {
+            if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+                return;
+
+            ShowUpdateBadge();
+            if (InboxLayer.Visibility == Visibility.Visible)
+                RefreshInboxView();
+            OfferNoticeToastOnce();
+        });
+        _notifications.Changed += _onNotifications;
 
         PendingBar.BarVisibilityChanged += _ => UpdateRailBottomFade();
         RailScroll.ScrollChanged += (_, _) => UpdateRailBottomFade();
@@ -168,6 +185,7 @@ public partial class MainWindow : Window
             _pendingPoll.Stop();
             _release.Stop();
             UpdateNotice.Changed -= _onUpdate;
+            _notifications.Changed -= _onNotifications;
             PendingChangesService.Current.ConfigReverted -= _onConfigReverted;
             ModRuntime.Current.TabsChanged -= _onModTabs;
 
@@ -176,7 +194,11 @@ public partial class MainWindow : Window
         };
 
         // Запуск в трей: окно появится позже — тогда и предложим.
-        IsVisibleChanged += (_, _) => OfferUpdateOnce();
+        IsVisibleChanged += (_, _) =>
+        {
+            OfferUpdateOnce();
+            OfferNoticeToastOnce();
+        };
 
         // Живой фон темы играет и опрос штампов тикает, только пока окно видно:
         // в трее и свёрнутым они будили бы поток окна впустую.
@@ -203,6 +225,7 @@ public partial class MainWindow : Window
     }
 
     private readonly Action _onUpdate;
+    private readonly Action _onNotifications;
     private readonly Action _onConfigReverted;
     private readonly DispatcherTimer _pendingPoll = new() { Interval = TimeSpan.FromSeconds(2) };
     private System.Windows.Media.Color? _railFadeColor;
@@ -365,9 +388,9 @@ public partial class MainWindow : Window
         }));
     }
 
-    /// <summary>Точка у «Главной», пока новая версия не поставлена: обновление живёт там.</summary>
+    /// <summary>Точка у «Главной», пока есть непрочитанные уведомления или не поставлена новая версия.</summary>
     private void ShowUpdateBadge() =>
-        RailBadge.SetShown(RailStatus, UpdateNotice.Available is not null);
+        RailBadge.SetShown(RailStatus, UpdateNotice.Available is not null || _notifications.UnreadCount() > 0);
 
     /// <summary>Окно обновления уже предлагалось в этом запуске программы — не окна (окно пересоздаётся, Release).</summary>
     private static bool _updateOffered;
