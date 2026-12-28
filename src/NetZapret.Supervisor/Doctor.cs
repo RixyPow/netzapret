@@ -514,13 +514,8 @@ public static class Doctor
                     break;
 
                 case TunnelNameKind.Real:
-                    var cause = FormatRealTunnelNameCause(missed.Count > 0, linkLocal, loopback);
-
-                    var text = $"{verdict.Name} по правилу «через VPN» получил настоящий адрес "
-                        + $"{string.Join(", ", verdict.Real.Take(3))}, а не подставной: DNS этого имени спрашивается "
-                        + "мимо движка, и соединение идёт мимо туннеля. " + cause;
-
-                    lines.Add(missed.Count > 0 || loopback.Count > 0 ? UserBad(text) : Bad(text));
+                    bool dnsLeakGuardOff = !settings.DnsLeakGuardActive && !settings.KillSwitchActive;
+                    lines.Add(BuildRealTunnelNameCheck(verdict, missed.Count > 0, linkLocal, loopback, dnsLeakGuardOff));
                     break;
 
                 case TunnelNameKind.Unresolved:
@@ -537,10 +532,28 @@ public static class Doctor
         return lines;
     }
 
+    internal static DoctorCheck BuildRealTunnelNameCheck(
+        TunnelNameVerdict verdict,
+        bool hasMissedResolvers,
+        IReadOnlyList<string> linkLocalResolvers,
+        IReadOnlyList<string>? loopbackResolvers = null,
+        bool dnsLeakGuardOff = false)
+    {
+        var cause = FormatRealTunnelNameCause(hasMissedResolvers, linkLocalResolvers, loopbackResolvers, dnsLeakGuardOff);
+
+        var text = $"{verdict.Name} по правилу «через VPN» получил настоящий адрес "
+            + $"{string.Join(", ", verdict.Real.Take(3))}, а не подставной: DNS этого имени спрашивается "
+            + "мимо движка, и соединение идёт мимо туннеля. " + cause;
+
+        bool userConfigCause = hasMissedResolvers || loopbackResolvers is { Count: > 0 } || dnsLeakGuardOff;
+        return userConfigCause ? UserBad(text) : Bad(text);
+    }
+
     internal static string FormatRealTunnelNameCause(
         bool hasMissedResolvers,
         IReadOnlyList<string> linkLocalResolvers,
-        IReadOnlyList<string>? loopbackResolvers = null)
+        IReadOnlyList<string>? loopbackResolvers = null,
+        bool dnsLeakGuardOff = false)
     {
         if (hasMissedResolvers)
             return "Причина — резолвер вне туннеля, строка выше.";
@@ -558,6 +571,16 @@ public static class Doctor
                 + (loopbackResolvers.Count > 4 ? $" и ещё {loopbackResolvers.Count - 4}" : string.Empty);
             return $"Причина — локальный DNS-прокси ({sample}) на адаптере (строка выше): "
                 + "запросы на петлю идут мимо туннеля. Отключите его или переведите DNS адаптера на автоматический и перезапустите движки.";
+        }
+
+        // Отчёт NZ-5080D5 (28.12): без WFP-фильтра на порт 53 служба DNS Windows (SMHNR)
+        // отправляет копии запросов напрямую через физический адаптер в обход /32-маршрута TUN,
+        // и локальный роутер успевает вернуть настоящий IP раньше подставного (замер 26.11).
+        if (dnsLeakGuardOff)
+        {
+            return "У вас выключена «Защита от утечки DNS» — без неё служба DNS Windows отправляет копии "
+                + "запросов напрямую через физический адаптер (мимо туннеля), и его ответ может приходить "
+                + "раньше подставного адреса. Включите «Защиту от утечки DNS» на вкладке «DNS» и перезапустите движки.";
         }
 
         return linkLocalResolvers.Count > 0

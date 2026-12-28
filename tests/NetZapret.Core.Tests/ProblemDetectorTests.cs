@@ -902,6 +902,48 @@ public sealed class ProblemDetectorTests
         Assert.NotNull(ProblemDetector.FromEngineStartFailure("Не удалось запустить движки", mixedMsg));
     }
 
+    /// <summary>
+    /// Отчёт NZ-5080D5 (28.12): при выключенной «Защите от утечки DNS» Windows (SMHNR)
+    /// может вернуть настоящий IP для имени «через VPN» от роутера мимо TUN; диагностика
+    /// должна назвать выключенную «Защиту от утечки DNS» и не поднимать тост отчёта.
+    /// </summary>
+    [Fact]
+    public void RealTunnelNameWithDnsLeakGuardOffExplainsLeakGuardAndDoesNotOfferReport()
+    {
+        var ip = System.Net.IPAddress.Parse("104.18.2.64");
+        var verdict = new Proxy.TunnelNameVerdict(
+            Proxy.TunnelNameKind.Real,
+            "store.epicgames.com",
+            [ip],
+            [ip]);
+
+        var offCheck = Doctor.BuildRealTunnelNameCheck(
+            verdict,
+            hasMissedResolvers: false,
+            linkLocalResolvers: [],
+            loopbackResolvers: [],
+            dnsLeakGuardOff: true);
+
+        Assert.Equal(DoctorLevel.Bad, offCheck.Level);
+        Assert.False(offCheck.OfferReport);
+        Assert.Contains("Защита от утечки DNS", offCheck.Text);
+        Assert.Contains("вкладке «DNS»", offCheck.Text);
+        Assert.Null(ProblemDetector.FromDoctor([new("Имена и hosts", [offCheck])]));
+
+        // Когда защита от утечки DNS включена, неизвестная внешняя причина по-прежнему предлагает отчёт.
+        var onCheck = Doctor.BuildRealTunnelNameCheck(
+            verdict,
+            hasMissedResolvers: false,
+            linkLocalResolvers: [],
+            loopbackResolvers: [],
+            dnsLeakGuardOff: false);
+
+        Assert.Equal(DoctorLevel.Bad, onCheck.Level);
+        Assert.True(onCheck.OfferReport);
+        Assert.Contains("встроенный DoH", onCheck.Text);
+        Assert.NotNull(ProblemDetector.FromDoctor([new("Имена и hosts", [onCheck])]));
+    }
+
     private static SupervisorState State(params ServiceState[] services) => new()
     {
         SupervisorProcessId = Environment.ProcessId,
