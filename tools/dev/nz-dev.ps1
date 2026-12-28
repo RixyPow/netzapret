@@ -227,19 +227,73 @@ function Stop-NetZapretInstance {
 
     Write-Host 'Штатная остановка запущенного NetZapret (--quit)...'
 
-    if ((Test-Path -LiteralPath $prodExe) -and ((Test-Path -LiteralPath $prodState) -or $anyRunning.Count -gt 0)) {
+    # Определяем реально активный экземпляр, чтобы не дёргать sc stop Monkey дважды поверх живого winws2
+    # (повторная остановка драйвера провоцирует залипание в STOP_PENDING / код 433 и код 2 под Riot Vanguard).
+    $forkActive = Test-SupervisorStateAlive -StateObj (Read-JsonSafe -Path $forkState)
+    $prodActive = Test-SupervisorStateAlive -StateObj (Read-JsonSafe -Path $prodState)
+
+    $forkCanon = Get-CanonicalPath $forkExe
+    $prodCanon = Get-CanonicalPath $prodExe
+    foreach ($np in @(Get-Process -Name 'NetZapret' -ErrorAction SilentlyContinue)) {
         try {
-            $p = Start-Process -FilePath $prodExe -ArgumentList '--quit' -WorkingDirectory $ProdPath -PassThru -ErrorAction SilentlyContinue
+            if (-not [string]::IsNullOrEmpty($np.Path)) {
+                $npCanon = Get-CanonicalPath $np.Path
+                if ($npCanon.Equals($forkCanon, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $forkActive = $true
+                }
+                elseif ($npCanon.Equals($prodCanon, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $prodActive = $true
+                }
+            }
+        }
+        catch {
+        }
+    }
+
+    $prodSpec = @{ Exe = $prodExe; WorkDir = $ProdPath; Detected = $prodActive }
+    $forkSpec = @{ Exe = $forkExe; WorkDir = $ForkPath; Detected = $forkActive }
+
+    if ($forkActive -and (-not $prodActive)) {
+        $primary = $forkSpec
+        $secondary = $prodSpec
+    }
+    elseif ($prodActive -and (-not $forkActive)) {
+        $primary = $prodSpec
+        $secondary = $forkSpec
+    }
+    elseif ((-not $forkActive) -and (-not $prodActive) -and (Test-Path -LiteralPath $forkState) -and (-not (Test-Path -LiteralPath $prodState))) {
+        $primary = $forkSpec
+        $secondary = $prodSpec
+    }
+    else {
+        $primary = $prodSpec
+        $secondary = $forkSpec
+    }
+
+    if (Test-Path -LiteralPath $primary.Exe -PathType Leaf) {
+        try {
+            $p = Start-Process -FilePath $primary.Exe -ArgumentList '--quit' -WorkingDirectory $primary.WorkDir -PassThru -ErrorAction SilentlyContinue
             if ($p) { [void]$p.WaitForExit(12000) }
         }
         catch {
         }
     }
 
+    # Если второй экземпляр не был обнаружен, даём первому короткое окно на выгрузку дочерних движков перед резервным --quit.
+    if (-not $secondary.Detected) {
+        $graceDeadline = (Get-Date).AddSeconds(5)
+        while ((Get-Date) -lt $graceDeadline) {
+            if (@(Get-Process -Name $watchNames -ErrorAction SilentlyContinue).Count -eq 0) {
+                break
+            }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+
     $still = @(Get-Process -Name $watchNames -ErrorAction SilentlyContinue)
-    if ((Test-Path -LiteralPath $forkExe) -and ((Test-Path -LiteralPath $forkState) -or $still.Count -gt 0)) {
+    if ((Test-Path -LiteralPath $secondary.Exe -PathType Leaf) -and ($still.Count -gt 0 -or $secondary.Detected)) {
         try {
-            $p2 = Start-Process -FilePath $forkExe -ArgumentList '--quit' -WorkingDirectory $ForkPath -PassThru -ErrorAction SilentlyContinue
+            $p2 = Start-Process -FilePath $secondary.Exe -ArgumentList '--quit' -WorkingDirectory $secondary.WorkDir -PassThru -ErrorAction SilentlyContinue
             if ($p2) { [void]$p2.WaitForExit(12000) }
         }
         catch {
@@ -381,7 +435,7 @@ function Save-CrashLogTail {
     if (-not (Test-Path -LiteralPath $supLog -PathType Leaf)) {
         return $null
     }
-    $tail = @(Get-Content -LiteralPath $supLog -Tail $Lines -ErrorAction SilentlyContinue)
+    $tail = @(Get-Content -LiteralPath $supLog -Tail $Lines -Encoding UTF8 -ErrorAction SilentlyContinue)
     $outPath = Join-Path (Split-Path -Path $StatePath -Parent) 'nz-dev-crash.log'
     $header = "=== Снимок журнала сбоя: $(Get-Date -Format 'o') ==="
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -433,27 +487,33 @@ function Invoke-Rollback {
     }
 }
 
-function Stop-OldWatchdog {
-    param([Parameter(Mandatory = $true)][string]$StatePath)
-    $stObj = Read-JsonSafe -Path $StatePath
-    $wdPid = [int](Get-PropSafe $stObj 'watchdogPid' 0)
-    if ($wdPid -le 0) {
+function Test-WatchdogProcessAlive {
+    param([int]$ProcessId)
+    if ($ProcessId -le 0) {
         return $false
     }
-    $proc = Get-Process -Id $wdPid -ErrorAction SilentlyContinue
+    $proc = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
     if (-not $proc -or $proc.ProcessName -ine 'powershell') {
         return $false
     }
     try {
-        $cim = Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $wdPid) -ErrorAction SilentlyContinue
-        if ($cim -and ([string]$cim.CommandLine -match '-Target\s+watchdog')) {
-            Stop-Process -Id $wdPid -Force -ErrorAction SilentlyContinue
-            return $true
-        }
+        $cim = Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $ProcessId) -ErrorAction SilentlyContinue
+        return ($null -ne $cim -and ([string]$cim.CommandLine -match '-Target\s+watchdog'))
     }
     catch {
+        return $false
     }
-    return $false
+}
+
+function Stop-OldWatchdog {
+    param([Parameter(Mandatory = $true)][string]$StatePath)
+    $stObj = Read-JsonSafe -Path $StatePath
+    $wdPid = [int](Get-PropSafe $stObj 'watchdogPid' 0)
+    if (-not (Test-WatchdogProcessAlive -ProcessId $wdPid)) {
+        return $false
+    }
+    Stop-Process -Id $wdPid -Force -ErrorAction SilentlyContinue
+    return $true
 }
 
 function Start-ForkWatchdog {
@@ -641,7 +701,7 @@ function Get-SwitcherSnapshot {
 
     $stateObj = Read-JsonSafe -Path $StatePath
     $wdPid = [int](Get-PropSafe $stateObj 'watchdogPid' 0)
-    $wdAlive = ($wdPid -gt 0 -and ($null -ne (Get-Process -Id $wdPid -ErrorAction SilentlyContinue)))
+    $wdAlive = Test-WatchdogProcessAlive -ProcessId $wdPid
 
     $forkExe = Join-Path (Join-Path $ForkPath 'build') 'NetZapret.exe'
     $forkHealth = Get-InstanceHealth -InstallRoot $ForkPath -ExePath $forkExe -IncludeMcp
@@ -1204,7 +1264,7 @@ function Invoke-PrePrCheck {
     foreach ($step in $buildSteps) {
         Write-Host ("[{0}/6] {1}..." -f $step.Index, $step.Name) -ForegroundColor Cyan
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        & $dotnet @($step.Args)
+        & $dotnet @($step.Args) | Out-Host
         $rc = $LASTEXITCODE
         $sw.Stop()
         $ok = ($rc -eq 0)
