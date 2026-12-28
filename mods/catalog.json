@@ -8,7 +8,7 @@
       "trust": "official",
       "version": "1.4.0",
       "apiVersion": 1,
-      "description": "Локальный MCP-сервер (65 инструментов с аннотациями MCP 2025-03-26, Streamable HTTP + stdio-мостик) для диагностики, автонастройки Discord и YouTube, проверки сторонних ресурсов страницы (PageResources), десинка серверов VPN, Split-DNS и профилей DNS, UDP-рецептов, конфликтов маршрутов, A/B/A-сравнений, отчётов поддержки, трасс JSONL и взаимодействия с активными модами.",
+      "description": "Локальный MCP-сервер (65 инструментов с аннотациями MCP 2025-03-26, Streamable HTTP + stdio-мостик) для диагностики, автонастройки Discord и YouTube, проверки сторонних ресурсов страницы (PageResources), десинка серверов VPN, Split-DNS и профилей DNS, UDP-рецептов, конфликтов маршрутов, A/B/A-сравнений, отчётов поддержки, трасс JSONL и взаимодействия с активными модами. Поддерживает Claude Code, Codex, Cursor и Antigravity (в т. ч. через ClaudeHub без VPN — триал по промокоду TRY-8G7W6C).",
       "downloadUrl": "https://raw.githubusercontent.com/RixyPow/netzapret/master/docs/mods/mcp-1.4.0.nzmod",
       "size": 178003,
       "sha256": "803d47c0baa2f4397f9731a15f7bdb404a975e13bc592df06295481b78037420",
