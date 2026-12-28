@@ -491,7 +491,7 @@ public static class DnsRouteProbe
                     checkedIps[addr] = report;
                 }
 
-                bool ok = report.Kind == BlockKind.None && !report.BehindBotWall && !report.Spoof.Spoofed;
+                bool ok = report.Opens && !report.Spoof.Spoofed;
                 notesByCandidate[i].Add(ok
                     ? $"{addr} (ОТКРЫЛ: {report.Describe()})"
                     : $"{addr} ({report.Kind}: {report.Describe()})");

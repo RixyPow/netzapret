@@ -161,6 +161,40 @@ public sealed class ProbeChainTests
         Assert.Equal("капча", bot[4].Short);
     }
 
+    [Fact]
+    public void Server_silent_and_5xx_mark_data_or_http_as_warning()
+    {
+        var silent = ProbeChain.Of(Base(
+            BlockKind.None,
+            data: new()
+            {
+                Ok = false,
+                Started = false,
+                ServerError = true,
+                Detail = "TLS прошёл, но сервер не ответил на HTTP-запрос за 4 с",
+            }));
+
+        Assert.Equal(
+            [StageTone.Ok, StageTone.Ok, StageTone.Ok, StageTone.Warn, StageTone.Skip],
+            silent.Select(s => s.Tone));
+        Assert.Equal("молчит", silent[3].Short);
+        Assert.Equal("—", silent[4].Short);
+
+        var err522 = ProbeChain.Of(Base(
+            BlockKind.None,
+            data: DataOk with
+            {
+                StatusCode = 522,
+                ServerError = true,
+                Detail = "сервер сайта ответил ошибкой 522 — связь исправна, неполадка на стороне сайта",
+            }));
+
+        Assert.Equal(
+            [StageTone.Ok, StageTone.Ok, StageTone.Ok, StageTone.Ok, StageTone.Warn],
+            err522.Select(s => s.Tone));
+        Assert.Equal("522", err522[4].Short);
+    }
+
     [Theory]
     [InlineData(BlockKind.Dns, "неверен")]
     [InlineData(BlockKind.Sinkhole, "заглушка")]

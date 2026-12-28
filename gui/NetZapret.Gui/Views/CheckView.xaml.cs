@@ -1697,11 +1697,11 @@ public partial class CheckView : UserControl
             Data = report.DescribeData(),
             Verdict = report.Describe(),
             Why = why ?? string.Empty,
-            WhyShown = report.Actionable && why is not null ? Visibility.Visible : Visibility.Collapsed,
+            WhyShown = (report.Actionable || report.ServerUnresponsive) && why is not null ? Visibility.Visible : Visibility.Collapsed,
             Bypass = note,
             Warning = warning,
             Section = section,
-            Remedy = report.Actionable ? report.Remedy().TrimEnd('.') + "." : string.Empty,
+            Remedy = report.Actionable || report.ServerUnresponsive ? report.Remedy().TrimEnd('.') + "." : string.Empty,
             Actionable = report.Actionable,
             Status = status,
             StatusKey = ink,
@@ -2551,7 +2551,7 @@ public partial class CheckView : UserControl
                 var report = await BlockCheck.ProbeThroughTunnelAsync(
                     host, null, healthPort, token);
 
-                if (report.Kind == BlockKind.None)
+                if (report.Opens)
                     opened++;
 
                 lines.Add($"{host}: {report.Describe()}"

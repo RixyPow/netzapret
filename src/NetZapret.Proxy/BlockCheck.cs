@@ -409,6 +409,21 @@ public sealed record ProbeOutcome
     /// </remarks>
     public bool BotWall { get; init; }
 
+    /// <summary>
+    /// Соединение и TLS прошли, но сервер самого сайта не ответил на HTTP-запрос
+    /// (тишина до первого байта за срок ожидания) либо вернул ошибку сервера <c>5xx</c>
+    /// (например, 502/503/504 или 520–526 Cloudflare).
+    /// </summary>
+    /// <remarks>
+    /// Замерено 28.12 на <c>git.zapret.moe</c>: Cloudflare принимал TCP (18 мс) и TLS 1.3,
+    /// затем ~15–20 с ждал мёртвый origin и отдавал <c>HTTP/1.1 522</c>. Проба данных
+    /// истекала за 4 с с нулём байт (<see cref="Started"/> = <c>false</c>), и без этой
+    /// пометки сайт объявлялся «доступен / открывается как есть — менять нечего».
+    /// Маршрутом это не лечится, поэтому <see cref="BlockKind"/> остаётся
+    /// <see cref="BlockKind.None"/>, но <see cref="TargetReport.Opens"/> = <c>false</c>.
+    /// </remarks>
+    public bool ServerError { get; init; }
+
     public string Describe() => Ok
         ? "ок"
         : Reset ? "RST"
@@ -614,20 +629,26 @@ public sealed record TargetReport
 
     /// <summary>
     /// Открылся — и проба видела сам сайт, а не проверку на робота перед ним
-    /// (<see cref="ProbeOutcome.BotWall"/>).
+    /// (<see cref="ProbeOutcome.BotWall"/>) и не молчащий/упавший сервер (<see cref="ProbeOutcome.ServerError"/>).
     /// </summary>
     /// <remarks>
-    /// Этим судит подбор маршрута: за проверкой на робота «как есть» не значит
-    /// «открывается», и записать путь по такому замеру нельзя.
+    /// Этим судит подбор маршрута: за проверкой на робота или при молчащем сервере
+    /// «как есть» не значит «открывается», и записать путь по такому замеру нельзя.
     /// </remarks>
-    public bool Opens => Kind == BlockKind.None && !Data.BotWall;
+    public bool Opens => Kind == BlockKind.None && !Data.BotWall && !Data.ServerError;
 
     /// <summary>Открыт по всем меркам, но видна только проверка на робота.</summary>
     public bool BehindBotWall => Kind == BlockKind.None && Data.BotWall;
 
+    /// <summary>Соединение и TLS прошли, но сам сервер сайта молчит или отвечает ошибкой 5xx.</summary>
+    public bool ServerUnresponsive => Kind == BlockKind.None && Data.ServerError;
+
     public string Describe() => Kind switch
     {
         BlockKind.None when Data.BotWall => "за проверкой на робота",
+        BlockKind.None when Data.ServerError => Data.StatusCode is { } sc
+            ? $"ошибка сервера ({sc})"
+            : "сервер не отвечает",
         BlockKind.None => "доступен",
         BlockKind.TlsDpi => "DPI по TLS",
         BlockKind.TunnelFailed => "туннель не доставил",
@@ -678,7 +699,7 @@ public sealed record TargetReport
     /// </remarks>
     public Reach Reach => Kind switch
     {
-        BlockKind.None when Data.BotWall => Reach.Unknown,
+        BlockKind.None when Data.BotWall || Data.ServerError => Reach.Unknown,
         BlockKind.None => Quic is { Ok: false } ? Reach.Limited : Reach.Open,
         BlockKind.NoAddress or BlockKind.Handshake or BlockKind.NotHttps => Reach.Unknown,
         BlockKind.Stall or BlockKind.Forbidden => Reach.Limited,
@@ -699,6 +720,7 @@ public sealed record TargetReport
         : Kind switch
         {
             BlockKind.None when Data.BotWall => "проверка на робота",
+            BlockKind.None when Data.ServerError => Data.StatusCode is { } sc ? $"ошибка {sc}" : "сервер молчит",
             BlockKind.None => Quic is { Ok: false } ? "QUIC молчит" : null,
             BlockKind.TlsDpi => "DPI по TLS",
             BlockKind.TunnelFailed => "туннель не довёз",
@@ -749,7 +771,7 @@ public sealed record TargetReport
         {
             var decisive = Kind switch
             {
-                BlockKind.None when Data.BotWall => Data,
+                BlockKind.None when Data.BotWall || Data.ServerError => Data,
                 BlockKind.None => null,
                 BlockKind.GeoBlock or BlockKind.Forbidden or BlockKind.Stall => Data,
                 BlockKind.TlsDpi or BlockKind.Handshake or BlockKind.TlsWhiteOnly or BlockKind.TlsByAddress
@@ -790,6 +812,8 @@ public sealed record TargetReport
     {
         BlockKind.None when Data.BotWall => "открыть в браузере: грузится целиком — ничего не нужно, "
             + "встаёт на полпути (без стилей, без картинок) — другой маршрут: «десинк» или «через VPN»",
+        BlockKind.None when Data.ServerError => "соединение и TLS прошли, но сам сервер сайта не отвечает — "
+            + "смена маршрута не поможет, попробуйте позже или проверьте сайт в браузере",
         BlockKind.None => "ничего не нужно",
         BlockKind.TlsDpi => "десинк",
         BlockKind.TunnelFailed => "другой сервер подписки — десинк тут ни при чём",
@@ -831,6 +855,7 @@ public sealed record TargetReport
     public string RemedyBrief() => Kind switch
     {
         BlockKind.None when Data.BotWall => "открыть в браузере",
+        BlockKind.None when Data.ServerError => "похоже, лежит сам сайт",
         BlockKind.None => "ничего",
         BlockKind.TlsDpi => "десинк",
         BlockKind.TunnelFailed => "другой сервер подписки",
@@ -2145,7 +2170,7 @@ public static class BlockCheck
         // Открыт по TCP и объявил HTTP/3 — браузер пойдёт к нему и по QUIC,
         // а молчащий QUIC он ждёт: 15.10 YouTube подвисал в Хроме при TCP
         // на 187 Мбит/с. Мимо туннеля: через TUN проба мерила бы трубу.
-        var quic = !viaTunnel && !trial && !fastVerdict && kind == BlockKind.None && offersHttp3 && answered is not null
+        var quic = !viaTunnel && !trial && !fastVerdict && kind == BlockKind.None && !data.ServerError && offersHttp3 && answered is not null
             ? await QuicProbe.AskAsync(answered, host, Timeout, cancellationToken)
             : null;
 
@@ -2233,7 +2258,7 @@ public static class BlockCheck
 
     /// <summary>«Доступен» у закрытой по стране нейросети без пина — это отказ по стране, по списку.</summary>
     internal static (BlockKind Kind, ProbeOutcome Data) ClosedByCountry(BlockKind kind, ProbeOutcome data, bool pinFirst) =>
-        pinFirst && kind == BlockKind.None
+        pinFirst && kind == BlockKind.None && !data.ServerError
             ? (BlockKind.GeoBlock, data with
             {
                 Detail = "закрыт для России по стране (по списку): страница может открыться, "
@@ -3288,6 +3313,7 @@ public static class BlockCheck
                 {
                     Ok = false,
                     Started = true,
+                    ServerError = false,
                     Received = cumulative,
                     Detail = $"переадресация {Shorten(redirectPath)}: {next.Outcome.Detail}",
                     Assets = [],
@@ -3338,6 +3364,7 @@ public static class BlockCheck
                     {
                         Ok = false,
                         Started = true,
+                        ServerError = false,
                         Received = cumulative,
                         Detail = $"страница {data.Received} Б прошла, {Shorten(assetPath)}: {asset.Outcome.Detail}",
                         Assets = [],
@@ -3390,6 +3417,7 @@ public static class BlockCheck
                 {
                     Ok = false,
                     Started = true,
+                    ServerError = false,
                     Received = cumulative,
                     Detail = $"повторный запрос в том же соединении после {wireBytes} Б: {repeat.Outcome.Detail}",
                     Assets = [],
@@ -3608,12 +3636,16 @@ public static class BlockCheck
                             Ok = false,
 
                             // Тишина застала нас уже в разговоре — иначе читать
-                            // было бы нечего. Это обрыв, а не несостоявшийся замер.
+                            // было бы нечего. При нуле байт это молчание сервера
+                            // после прошедшего TLS (например, Cloudflare 522 за 15–20 с).
                             Started = total > 0,
+                            ServerError = total == 0,
                             Elapsed = stopwatch.Elapsed,
-                            Detail = promised is { } expected
-                                ? $"поток замер на {total} из {expected} Б, тишина {stallWindow.TotalSeconds:0} с"
-                                : $"поток замер на {total} Б, тишина {stallWindow.TotalSeconds:0} с",
+                            Detail = total == 0
+                                ? $"TLS прошёл, но сервер не ответил на HTTP-запрос за {stallWindow.TotalSeconds:0} с"
+                                : promised is { } expected
+                                    ? $"поток замер на {total} из {expected} Б, тишина {stallWindow.TotalSeconds:0} с"
+                                    : $"поток замер на {total} Б, тишина {stallWindow.TotalSeconds:0} с",
                             Received = total,
                             StatusCode = status,
                         },
@@ -3771,17 +3803,18 @@ public static class BlockCheck
             // отказы того же прогона говорили словами: x.ai — «not available
             // in your region», Miro — «countries and regions». 451 — отказ
             // по закону, называть ему ничего не нужно.
-            var said = status is 403 && kept is not null && header > 0 && kept.Length > header
+            var said = status is 403 or 503 && kept is not null && header > 0 && kept.Length > header
                 && PageAssets.Decode(kept.GetBuffer().AsMemory(header, (int)kept.Length - header), chunked, contentEncoding) is { } refusal
                     ? VisibleText(refusal)
                     : null;
 
-            var region = RegionPhrase(said);
+            var region = status is 403 ? RegionPhrase(said) : null;
             bool refused = regionRefusal || status is 451 || status is 403 && region is not null;
 
-            challenged = !refused && (challenged || status is 403 && LooksLikeBotCheck(said));
+            challenged = !refused && (challenged || status is 403 or 503 && LooksLikeBotCheck(said));
             bool forbidden = status is 403 && !refused && !challenged;
             bool rateLimited = status is 429 && !refused && !challenged && !forbidden;
+            bool serverError = status is >= 500 and < 600 && !refused && !challenged;
 
             // Маленькая страница, пришедшая целиком, заморозки показать
             // не могла — в разметке ищутся скрипты и стили той же зоны,
@@ -3805,6 +3838,7 @@ public static class BlockCheck
                 Ok = true,
                 Refused = refused,
                 Forbidden = forbidden,
+                ServerError = serverError,
                 Elapsed = stopwatch.Elapsed,
                 Detail = refused
                     ? region is not null
@@ -3816,6 +3850,8 @@ public static class BlockCheck
                         ? $"{(cloudflare ? "Cloudflare" : "сайт")} проверяет на робота — связь исправна, браузер проверку пройдёт"
                     : rateLimited
                         ? $"сайт ограничил частоту запросов (429), {total} Б: саму страницу проба не видит"
+                    : serverError
+                        ? $"сервер сайта ответил ошибкой {status} — связь исправна, неполадка на стороне сайта"
                     : wall
                         ? $"вместо сайта — проверка на робота, {total} Б: саму страницу проба не видит"
                         : promised is { } size ? $"{total} из {size} Б" : $"{total} Б",
@@ -3920,6 +3956,7 @@ public static class BlockCheck
                 return asset with
                 {
                     Started = true,
+                    ServerError = false,
                     Detail = $"страница {data.Received} Б прошла, {Shorten(path)}: {asset.Detail}",
                     Assets = [],
                 };

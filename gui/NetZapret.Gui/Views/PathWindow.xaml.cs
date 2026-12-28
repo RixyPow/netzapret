@@ -1158,11 +1158,34 @@ public partial class PathWindow : Window
                 break;
 
             default:
+                var firstReport = result.Steps[0].Report;
                 bool open = result.Steps[0].Works;
 
-                Fix.Outcome(open ? FixProgress.Glyphs.Ok : FixProgress.Glyphs.No, open ? "Accent" : "Danger",
-                    open ? $"{result.Host} открывается как есть — менять нечего" : $"{result.Host} не открылся ни одним путём",
-                    result.Advice);
+                if (open)
+                {
+                    Fix.Outcome(FixProgress.Glyphs.Ok, "Accent",
+                        $"{result.Host} открывается как есть — менять нечего",
+                        result.Advice);
+                }
+                else if (firstReport is { ServerUnresponsive: true })
+                {
+                    var head = firstReport.Data.StatusCode is { } sc
+                        ? $"{result.Host} отвечает ошибкой сервера ({sc}) — маршрут не менял"
+                        : $"{result.Host} не отвечает на HTTP — похоже, лежит сам сайт";
+                    Fix.Outcome(FixProgress.Glyphs.Warning, "Warn", head, result.Advice ?? result.Summary);
+                }
+                else if (firstReport is { BehindBotWall: true })
+                {
+                    Fix.Outcome(FixProgress.Glyphs.Warning, "Warn",
+                        $"{result.Host} отвечает проверкой на робота — маршрут не менял",
+                        result.Advice ?? result.Summary);
+                }
+                else
+                {
+                    Fix.Outcome(FixProgress.Glyphs.No, "Danger",
+                        $"{result.Host} не открылся ни одним путём",
+                        result.Advice);
+                }
                 return;
         }
 

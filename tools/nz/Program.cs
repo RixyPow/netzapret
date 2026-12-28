@@ -1337,10 +1337,10 @@ async Task<int> CheckSite(List<string> arguments, CancellationToken token)
         Console.WriteLine($"ВНИМАНИЕ: мимо десинка отвечает ({report.WithoutDesyncDetail ?? "конфликт секции пресета"})");
     if (report.Why is { Length: > 0 } why)
         Console.WriteLine($"причина: {why}");
-    if (report.Actionable)
+    if (report.Actionable || report.ServerUnresponsive)
         Console.WriteLine($"совет:   {report.Remedy()}");
 
-    return report.Kind == NetZapret.Proxy.BlockKind.None ? 0 : 1;
+    return report.Kind == NetZapret.Proxy.BlockKind.None && !report.ServerUnresponsive ? 0 : 1;
 }
 
 int Help()

@@ -258,6 +258,12 @@ public static class ProbeChain
         {
             passed = false;
 
+            if (report.ServerUnresponsive)
+            {
+                return new("Данные", StageTone.Warn, "молчит",
+                    report.Data.Detail ?? "TLS прошёл, но сервер не ответил на HTTP-запрос");
+            }
+
             if (!report.Data.Started && report.Kind == BlockKind.None)
             {
                 return new("Данные", StageTone.Skip, "н/с",
@@ -302,6 +308,13 @@ public static class ProbeChain
         {
             return new("HTTP", StageTone.Warn, "капча",
                 report.Data.Detail ?? "вместо страницы пришла проверка на робота");
+        }
+
+        if (report.ServerUnresponsive)
+        {
+            var code = report.Data.StatusCode?.ToString(CultureInfo.InvariantCulture) ?? "5xx";
+            return new("HTTP", StageTone.Warn, code,
+                report.Data.Detail ?? $"сервер сайта ответил ошибкой {code}");
         }
 
         var okCode = report.Data.StatusCode?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;

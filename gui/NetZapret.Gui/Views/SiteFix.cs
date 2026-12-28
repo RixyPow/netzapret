@@ -253,7 +253,9 @@ internal static class SiteFix
                 bool open = lastReportStep?.Works ?? result.Steps[0].Works;
                 bool unpinnedFixed = open && !result.Steps[0].Works;
                 bool botWallOrPinNotice = !open
-                    && (lastReportStep?.Report?.BehindBotWall == true || result.Steps.Count == 1);
+                    && (lastReportStep?.Report?.BehindBotWall == true
+                        || lastReportStep?.Report?.ServerUnresponsive == true
+                        || result.Steps.Count == 1);
 
                 if (unpinnedFixed)
                 {
@@ -269,10 +271,15 @@ internal static class SiteFix
                 }
                 else if (botWallOrPinNotice)
                 {
-                    fix.Outcome(FixProgress.Glyphs.Warning, "Warn",
-                        result.Steps[0].Report?.BehindBotWall == true
+                    var firstReport = result.Steps[0].Report;
+                    var head = firstReport is { ServerUnresponsive: true }
+                        ? firstReport.Data.StatusCode is { } sc
+                            ? $"{result.Host} отвечает ошибкой сервера ({sc}) — маршрут не менял"
+                            : $"{result.Host} не отвечает на HTTP — похоже, лежит сам сайт"
+                        : firstReport is { BehindBotWall: true }
                             ? $"{result.Host} отвечает проверкой на робота — маршрут не менял"
-                            : $"{result.Host} — маршрут не менял",
+                            : $"{result.Host} — маршрут не менял";
+                    fix.Outcome(FixProgress.Glyphs.Warning, "Warn", head,
                         result.Advice ?? result.Summary, Reveal);
                 }
                 else

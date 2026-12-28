@@ -576,6 +576,22 @@ public static class SiteFixer
             return new(host, steps, null, false, wall, Advice: wall);
         }
 
+        // TLS прошёл, но сам сервер сайта молчит до первого байта или отвечает ошибкой 5xx
+        // (например, Cloudflare 522/521/502/503): маршрут и VPN это не починят.
+        if (now.ServerUnresponsive)
+        {
+            var summary = now.Data.StatusCode is { } sc
+                ? $"{host} отвечает ошибкой сервера {sc} ({Word(route)}) — соединение и TLS проходят, "
+                    + "неполадка на стороне самого сайта. Маршрут не менял."
+                : $"{host} прошёл TLS ({Word(route)}), но сервер не ответил на HTTP-запрос — "
+                    + "похоже, лежит сам сайт. Маршрут не менял.";
+            var serverAdvice = "Соединение до сервера устанавливается, но сам сайт не отдаёт страницу "
+                + "(возможен сбой на стороне сервера, например ошибка 522/502/503). "
+                + "Смена маршрута и VPN это не починят — попробуйте позже или проверьте сайт в браузере.";
+
+            return new(host, steps, null, false, summary, Advice: serverAdvice);
+        }
+
         if (now.Kind == BlockKind.None)
         {
             PageResourcesReport? scanned = null;
@@ -1076,6 +1092,15 @@ public static class SiteFixer
                 Advice: "Выберите рецепт вручную (например, «По пресету» или из списка) и проверьте сайт в браузере.");
         }
 
+        if (now.ServerUnresponsive)
+        {
+            var msg = now.Data.StatusCode is { } sc
+                ? $"{host} отвечает ошибкой сервера ({sc}) — соединение и TLS проходят, рецепт десинка тут не поможет."
+                : $"{host} прошёл TLS, но сервер не ответил на HTTP-запрос — похоже, лежит сам сайт, рецепт десинка тут не поможет.";
+            return new(host, steps, null, false, msg,
+                Advice: "Соединение и TLS проходят, неполадка на стороне самого сайта — попробуйте позже или проверьте сайт в браузере.");
+        }
+
         if (now.Kind == BlockKind.None)
         {
             if (!aroundTunnel && route == RoutingMode.Desync)
@@ -1247,7 +1272,7 @@ public static class SiteFixer
         CancellationToken cancellationToken,
         TimeSpan? delay = null)
     {
-        if (primary.Opens || primary.BehindBotWall || !IsIpBlock(primary.Kind))
+        if (primary.Opens || primary.BehindBotWall || primary.ServerUnresponsive || !IsIpBlock(primary.Kind))
             return primary;
 
         progress?.Report($"Похоже на блокировку по адресу — перепроверяю {host}…");
