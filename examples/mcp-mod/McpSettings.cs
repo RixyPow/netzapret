@@ -47,6 +47,9 @@ public sealed record McpSettings
     /// </summary>
     public bool RecordTraces { get; init; }
 
+    /// <summary>Скрыта ли пользователем партнёрская карточка на вкладке «MCP (ИИ)».</summary>
+    public bool HidePartnerCard { get; init; }
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,

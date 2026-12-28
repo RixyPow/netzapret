@@ -20,6 +20,8 @@ public sealed class McpModEntry : IMod
 {
     private const string TabId = "mcp";
     private const int MaxCallLog = 80;
+    internal const string PartnerUrl = "https://claude-hub.ru/?ref=8g7w6csz";
+    internal const string PartnerPromoCode = "TRY-8G7W6C";
 
     private IModContext? _context;
     private IModAutomation? _api;
@@ -549,6 +551,106 @@ public sealed class McpModEntry : IMod
         connectCard.Margin = new Thickness(0, 0, 0, 14);
         root.Children.Add(connectCard);
 
+        // --- Партнёрская карточка (вариант 2): в родном стиле NetZapret, закрывается навсегда ---
+        var partnerGrid = new Grid();
+        partnerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        partnerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var partnerLeft = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };
+        var partnerHead = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+
+        var partnerMarkText = new TextBlock
+        {
+            Text = "C",
+            FontSize = 12,
+            FontWeight = FontWeights.Bold,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        partnerMarkText.SetResourceReference(TextBlock.ForegroundProperty, "Chrome");
+
+        var partnerMark = new Border
+        {
+            Width = 22,
+            Height = 22,
+            CornerRadius = new CornerRadius(6),
+            Margin = new Thickness(0, 0, 8, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = partnerMarkText,
+        };
+        partnerMark.SetResourceReference(Border.BackgroundProperty, "Warn");
+
+        var partnerTitle = new TextBlock
+        {
+            Text = "ClaudeHub — Claude Code и Codex без VPN",
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 2),
+        };
+        var partnerBadge = ModUi.Badge("партнёр", ModBadgeTone.Neutral);
+        partnerBadge.Margin = new Thickness(0, 0, 0, 2);
+
+        partnerHead.Children.Add(partnerMark);
+        partnerHead.Children.Add(partnerTitle);
+        partnerHead.Children.Add(partnerBadge);
+        partnerLeft.Children.Add(partnerHead);
+
+        var partnerDesc = ModUi.Caption("Личный выбор автора: облачные подписки из РФ, локальный MCP NetZapret подключается напрямую.");
+        partnerDesc.Margin = new Thickness(0, 6, 0, 0);
+        partnerLeft.Children.Add(partnerDesc);
+
+        var partnerNote = ModUi.Caption(string.Empty);
+        partnerNote.Margin = new Thickness(0, 6, 0, 0);
+        partnerNote.Visibility = Visibility.Collapsed;
+        partnerLeft.Children.Add(partnerNote);
+
+        Grid.SetColumn(partnerLeft, 0);
+        partnerGrid.Children.Add(partnerLeft);
+
+        var partnerActions = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+
+        var copyPromoBtn = ModUi.GhostButton($"Триал: {PartnerPromoCode}", () =>
+        {
+            var ok = CopyText(PartnerPromoCode);
+            partnerNote.Text = ok
+                ? $"Промокод {PartnerPromoCode} скопирован в буфер обмена."
+                : "Не удалось скопировать промокод в буфер обмена.";
+            partnerNote.SetResourceReference(TextBlock.ForegroundProperty, ok ? "Accent" : "Danger");
+            partnerNote.Visibility = Visibility.Visible;
+        }, ModIcon.FromGlyph("\uE8C8"), "Скопировать промокод на бесплатный триал в ClaudeHub");
+        copyPromoBtn.Name = "CopyPartnerPromoButton";
+        copyPromoBtn.Margin = new Thickness(0, 0, 8, 0);
+        partnerActions.Children.Add(copyPromoBtn);
+
+        var openPartnerBtn = ModUi.GhostButton("Открыть", OpenPartnerUrl, ModIcon.FromGlyph("\uE8A7"), "Открыть ClaudeHub в браузере (партнёрская ссылка)");
+        openPartnerBtn.Name = "OpenPartnerButton";
+        openPartnerBtn.Margin = new Thickness(0, 0, 8, 0);
+        partnerActions.Children.Add(openPartnerBtn);
+
+        Border partnerCard = null!;
+        var dismissPartnerBtn = ModUi.IconButton(ModIcon.FromGlyph("\uE711"), () =>
+        {
+            partnerCard.Visibility = Visibility.Collapsed;
+            SaveSettings(_settings with { HidePartnerCard = true });
+        }, "Скрыть карточку");
+        dismissPartnerBtn.Name = "DismissPartnerButton";
+        partnerActions.Children.Add(dismissPartnerBtn);
+
+        Grid.SetColumn(partnerActions, 1);
+        partnerGrid.Children.Add(partnerActions);
+
+        partnerCard = ModUi.Card(partnerGrid);
+        partnerCard.Name = "PartnerCard";
+        partnerCard.Margin = new Thickness(0, 0, 0, 14);
+        partnerCard.Visibility = _settings.HidePartnerCard ? Visibility.Collapsed : Visibility.Visible;
+        root.Children.Add(partnerCard);
+
         // --- Карточка 4: Трассировка и журнал вызовов ---
         var logBody = new StackPanel();
         var traceCtrl = ModUi.SwitchWithLabel(
@@ -665,6 +767,7 @@ public sealed class McpModEntry : IMod
             timeoutCombo.IsEnabled = _settings.AutoRollbackGuard;
             traceSwitch.IsChecked = _settings.RecordTraces;
             traceWord.Text = _settings.RecordTraces ? "вкл." : "выкл.";
+            partnerCard.Visibility = _settings.HidePartnerCard ? Visibility.Collapsed : Visibility.Visible;
 
             if (!portBox.IsKeyboardFocusWithin)
                 portBox.Text = _settings.Port.ToString();
@@ -876,6 +979,24 @@ public sealed class McpModEntry : IMod
         var bridgePath = Path.Combine(_context?.Mod.Directory ?? ".", "NetZapret.McpBridge.exe");
         var settingsPath = McpSettings.SettingsPath(_context?.Mod.DataDirectory ?? ".");
         return $"codex mcp add netzapret -- \"{bridgePath}\" --settings \"{settingsPath}\"";
+    }
+
+    private void OpenPartnerUrl()
+    {
+        if (!Uri.TryCreate(PartnerUrl, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
+            return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                _context?.Log("не удалось открыть ссылку партнёра: " + ex.GetBaseException().Message);
+            }
+        });
     }
 
     private void OpenTracesFolder()

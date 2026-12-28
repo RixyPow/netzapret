@@ -6,12 +6,12 @@
       "name": "MCP для ИИ-агентов",
       "author": "RixyPow",
       "trust": "official",
-      "version": "1.4.0",
+      "version": "1.4.1",
       "apiVersion": 1,
       "description": "Локальный MCP-сервер (65 инструментов с аннотациями MCP 2025-03-26, Streamable HTTP + stdio-мостик) для диагностики, автонастройки Discord и YouTube, проверки сторонних ресурсов страницы (PageResources), десинка серверов VPN, Split-DNS и профилей DNS, UDP-рецептов, конфликтов маршрутов, A/B/A-сравнений, отчётов поддержки, трасс JSONL и взаимодействия с активными модами. Поддерживает Claude Code, Codex, Cursor и Antigravity (в т. ч. через ClaudeHub без VPN — триал по промокоду TRY-8G7W6C).",
-      "downloadUrl": "https://raw.githubusercontent.com/RixyPow/netzapret/master/docs/mods/mcp-1.4.0.nzmod",
-      "size": 178003,
-      "sha256": "803d47c0baa2f4397f9731a15f7bdb404a975e13bc592df06295481b78037420",
+      "downloadUrl": "https://raw.githubusercontent.com/RixyPow/netzapret/master/docs/mods/mcp-1.4.1.nzmod",
+      "size": 179461,
+      "sha256": "8435bbe6abbf480744df1cbf10084606dc8aea4e9a8bedc5c73d8f21bbe567cd",
       "sourceUrl": "https://github.com/RixyPow/netzapret/tree/master/examples/mcp-mod",
       "icon": ""
     },
@@ -42,7 +42,7 @@
       "size": 56682,
       "sha256": "3c669b5b217ff9374c7f6e39fba89ac7b4f05e7b7120d52d8edae656a14d4be9",
       "sourceUrl": "https://github.com/RixyPow/netzapret/tree/master/examples/collector-mod",
-      "icon": "\uE774"
+      "icon": ""
     }
   ]
 }

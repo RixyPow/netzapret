@@ -7,6 +7,10 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
 using NetZapret.Core;
 using NetZapret.Core.Mods;
 using NetZapret.Core.Rules;
@@ -1316,7 +1320,7 @@ public sealed class McpModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.4.0.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.4.1.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -1324,7 +1328,7 @@ public sealed class McpModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var mcp = Assert.Single(mods, m => m.Id == "mcp");
 
-        Assert.Equal("1.4.0", mcp.Version);
+        Assert.Equal("1.4.1", mcp.Version);
         Assert.Equal(mcp.Version, McpProtocolHandler.ModVersion);
         Assert.Equal(ModTrust.Official, mcp.Trust);
         Assert.Equal(1, mcp.ApiVersion);
@@ -1923,6 +1927,99 @@ public sealed class McpModTests
 
         var toolsList = await handler.HandleJsonAsync("""{"jsonrpc":"2.0","id":12,"method":"tools/list"}""", CancellationToken.None);
         Assert.DoesNotContain("без записи на диск", toolsList!);
+    }
+
+    [Fact]
+    public void PartnerCard_RendersAndPersistsDismissState()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-mcp-partner-" + Guid.NewGuid().ToString("N"));
+        var dataDir = Path.Combine(dir, "data");
+        Directory.CreateDirectory(dataDir);
+
+        try
+        {
+            Sta.Run(() =>
+            {
+                var mod = new McpModEntry();
+                var ctx = new StubModContext(dir, dataDir, new FakeAutomation());
+                mod.Initialize(ctx);
+                try
+                {
+                    var view = mod.CreateSettingsView();
+                    var card = FindByName<Border>(view, "PartnerCard");
+                    var promoBtn = FindByName<Button>(view, "CopyPartnerPromoButton");
+                    var openBtn = FindByName<Button>(view, "OpenPartnerButton");
+                    var dismissBtn = FindByName<Button>(view, "DismissPartnerButton");
+
+                    Assert.NotNull(card);
+                    Assert.NotNull(promoBtn);
+                    Assert.NotNull(openBtn);
+                    Assert.NotNull(dismissBtn);
+                    Assert.Equal(Visibility.Visible, card!.Visibility);
+
+                    dismissBtn!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+
+                    Assert.Equal(Visibility.Collapsed, card.Visibility);
+                    Assert.True(McpSettings.Load(dataDir).HidePartnerCard);
+
+                    // После повторного создания вкладки скрытая карточка остаётся скрытой.
+                    var view2 = mod.CreateSettingsView();
+                    var card2 = FindByName<Border>(view2, "PartnerCard");
+                    Assert.NotNull(card2);
+                    Assert.Equal(Visibility.Collapsed, card2!.Visibility);
+                }
+                finally
+                {
+                    mod.Shutdown();
+                }
+            });
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    private static T? FindByName<T>(DependencyObject root, string name) where T : FrameworkElement
+    {
+        if (root is T match && match.Name == name)
+            return match;
+
+        foreach (var child in LogicalTreeHelper.GetChildren(root))
+        {
+            if (child is DependencyObject dep)
+            {
+                var found = FindByName<T>(dep, name);
+                if (found is not null)
+                    return found;
+            }
+        }
+
+        return null;
+    }
+
+    private sealed class StubModContext(string modDir, string dataDir, IModAutomation automation) : IModContext
+    {
+        public int ApiVersion => 2;
+        public string HostVersion => "1.14.1";
+        public ModMetadata Mod { get; } = new("mcp", "MCP для ИИ-агентов", "1.4.1", "RixyPow", null, modDir, dataDir);
+        public bool IsDarkTheme => true;
+        public IModAutomation? Automation => automation;
+#pragma warning disable CS0067
+        public event Action? ThemeChanged;
+#pragma warning restore CS0067
+        public void RegisterTab(ModTab tab) { }
+        public void SetTabBadge(string tabId, bool shown) { }
+        public void RegisterRailButton(ModRailButton button) { }
+        public void RegisterHomeAction(ModHomeAction action) { }
+        public void RegisterTrayItem(ModTrayItem item) { }
+        public void RegisterSearchTask(ModSearchTask task) { }
+        public void RegisterDoctorCheck(string sectionTitle, Func<IReadOnlyList<ModDoctorItem>> check) { }
+        public void RegisterSingBoxHook(Action<SingBoxHookContext> hook) { }
+        public void RegisterSupervisorService(ModProcessServiceSpec service) { }
+        public void Log(string message) { }
+        public void OpenSection(string sectionKey) { }
+        public void OfferEnginesRestart(string reason) { }
     }
 
     private static string FindRepoRoot()

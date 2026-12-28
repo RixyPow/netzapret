@@ -1,9 +1,9 @@
 {
   "id": "mcp",
   "name": "MCP для ИИ-агентов",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "author": "RixyPow",
-  "description": "Локальный MCP-сервер (65 инструментов с аннотациями MCP 2025-03-26, Streamable HTTP + stdio-мостик) для диагностики, автонастройки Discord и YouTube, проверки сторонних ресурсов страницы (PageResources), десинка серверов VPN, Split-DNS и профилей DNS, UDP-рецептов, конфликтов маршрутов, A/B/A-сравнений, отчётов поддержки, трасс JSONL и взаимодействия с активными модами.",
+  "description": "Локальный MCP-сервер (65 инструментов с аннотациями MCP 2025-03-26, Streamable HTTP + stdio-мостик) для диагностики, автонастройки Discord и YouTube, проверки сторонних ресурсов страницы (PageResources), десинка серверов VPN, Split-DNS и профилей DNS, UDP-рецептов, конфликтов маршрутов, A/B/A-сравнений, отчётов поддержки, трасс JSONL и взаимодействия с активными модами. Поддерживает Claude Code, Codex, Cursor и Antigravity (в т. ч. через ClaudeHub без VPN — триал по промокоду TRY-8G7W6C).",
   "apiVersion": 1,
   "entry": "NetZapret.McpMod.dll",
   "runInSupervisor": false,
