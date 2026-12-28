@@ -68,6 +68,51 @@ public sealed class SubscriptionStubTests
         Assert.Null(mixed.StubNotice());
     }
 
+    /// <summary>
+    /// Отчёт NZ-771601 (28.12): панель вернула две заглушки на <c>0.0.0.0:443</c> с разными
+    /// именами («⬆️ Информация выше ⬆️» и «❌ Достигнут лимит устройств»), причём подписка была
+    /// добавлена дважды. <see cref="SubscriptionPool.Tag"/> и <see cref="SubscriptionPool.Merge"/>
+    /// должны сохранять оба разных сообщения панели и схлопывать только повторы с тем же текстом.
+    /// </summary>
+    [Fact]
+    public void PoolTagAndMergeKeepDistinctZeroAddressStubMessagesAndDeduplicateRepeats()
+    {
+        var header = Server("0.0.0.0", "none", 443) with { Tag = "⬆️ Информация выше ⬆️" };
+        var limit = Server("0.0.0.0", "none", 443) with { Tag = "❌ Достигнут лимит устройств" };
+
+        var tags = SubscriptionPool.Tag(
+        [
+            ("Подписка 1", [header, limit]),
+            ("Подписка 2", [header, limit]),
+        ]);
+
+        Assert.Equal(["⬆️ Информация выше ⬆️", "❌ Достигнут лимит устройств"], tags[0]);
+        Assert.Equal(["⬆️ Информация выше ⬆️", "❌ Достигнут лимит устройств"], tags[1]);
+
+        var copies = SubscriptionPool.Copies([("Подписка 1", [header, limit])]);
+        Assert.Equal([null, null], copies[0]);
+
+        var merged = SubscriptionPool.Merge(
+        [
+            new PoolPart(new PoolSource("Подписка 1", "https://a.example"), [header, limit], false, null, null, null),
+            new PoolPart(new PoolSource("Подписка 2", "https://b.example"), [header, limit], false, null, null, null),
+        ]);
+
+        Assert.Equal(2, merged.Count);
+        Assert.Equal("⬆️ Информация выше ⬆️", merged[0].Tag);
+        Assert.Equal("❌ Достигнут лимит устройств", merged[1].Tag);
+
+        // Настоящие серверы с тем же подключением под разными именами по-прежнему считаются одним узлом.
+        var realA = Server("203.0.113.10", "tls", 443) with { Tag = "Германия" };
+        var realB = Server("203.0.113.10", "tls", 443) with { Tag = "Франция" };
+        var mergedReal = SubscriptionPool.Merge(
+        [
+            new PoolPart(new PoolSource("Подписка 1", "https://a.example"), [realA, realB], false, null, null, null),
+        ]);
+        Assert.Single(mergedReal);
+        Assert.Equal("Германия", mergedReal[0].Tag);
+    }
+
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
     {
         public List<string> Agents { get; } = [];

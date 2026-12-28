@@ -399,7 +399,7 @@ public static class SubscriptionPool
         for (int p = 0; p < parts.Count; p++)
         {
             var servers = parts[p].Servers;
-            var first = new Dictionary<ProxyServer, string>(servers.Count, ServerIdentityComparer.Instance);
+            var first = new Dictionary<ProxyServer, string>(servers.Count, PoolEntryComparer.Instance);
             var list = new List<string?>(servers.Count);
 
             for (int i = 0; i < servers.Count; i++)
@@ -431,7 +431,7 @@ public static class SubscriptionPool
             totalEstimate += parts[p].Servers.Count;
 
         // Первое появление каждого узла: кто он и откуда (порядок вставки сохраняется).
-        var first = new Dictionary<ProxyServer, (int Part, int Index)>(totalEstimate, ServerIdentityComparer.Instance);
+        var first = new Dictionary<ProxyServer, (int Part, int Index)>(totalEstimate, PoolEntryComparer.Instance);
         var order = new List<(ProxyServer Key, int Part, int Index)>(totalEstimate);
 
         for (int p = 0; p < parts.Count; p++)
@@ -469,7 +469,7 @@ public static class SubscriptionPool
         // Одинаковые имена разных узлов внутри одной подписки — суффиксом
         // « #2», « #3», ровно как делает сборка конфига (AssignUniqueTags).
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "direct", "auto" };
-        var unique = new Dictionary<ProxyServer, string>(order.Count, ServerIdentityComparer.Instance);
+        var unique = new Dictionary<ProxyServer, string>(order.Count, PoolEntryComparer.Instance);
 
         for (int k = 0; k < order.Count; k++)
         {
@@ -497,9 +497,9 @@ public static class SubscriptionPool
     }
 
     /// <summary>Серверы пула без двойников — первое появление каждого узла.</summary>
-    private static List<ProxyServer> Merge(IReadOnlyList<PoolPart> parts)
+    internal static List<ProxyServer> Merge(IReadOnlyList<PoolPart> parts)
     {
-        var seen = new HashSet<ProxyServer>(ServerIdentityComparer.Instance);
+        var seen = new HashSet<ProxyServer>(PoolEntryComparer.Instance);
         var result = new List<ProxyServer>();
 
         foreach (var part in parts)
@@ -512,6 +512,48 @@ public static class SubscriptionPool
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Сравнение записей при слиянии пула, выдаче тегов и поиске копий: для настоящих узлов
+    /// совпадают параметры подключения (имя выбирает продавец), а для заглушек без рабочего адреса
+    /// (<c>0.0.0.0:443</c>, <c>0.0.0.0:1</c> и т. п.) учитывается и <see cref="ProxyServer.Tag"/>,
+    /// чтобы разные сообщения панели (например «⬆️ Информация выше ⬆️» и «❌ Достигнут лимит устройств»)
+    /// не схлопывались в одно при дедупликации (отчёт NZ-771601, 28.12).
+    /// </summary>
+    private sealed class PoolEntryComparer : IEqualityComparer<ProxyServer>
+    {
+        public static readonly PoolEntryComparer Instance = new();
+
+        public bool Equals(ProxyServer? x, ProxyServer? y)
+        {
+            if (ReferenceEquals(x, y))
+                return true;
+            if (x is null || y is null)
+                return false;
+
+            if (!ServerIdentityComparer.Instance.Equals(x, y))
+                return false;
+
+            if (!x.HasDialableAddress && !y.HasDialableAddress)
+            {
+                return string.Equals(
+                    x.Tag?.Trim() ?? string.Empty,
+                    y.Tag?.Trim() ?? string.Empty,
+                    StringComparison.OrdinalIgnoreCase);
+            }
+
+            return true;
+        }
+
+        public int GetHashCode(ProxyServer s)
+        {
+            int idHash = ServerIdentityComparer.Instance.GetHashCode(s);
+            if (!s.HasDialableAddress)
+                return HashCode.Combine(idHash, StringComparer.OrdinalIgnoreCase.GetHashCode(s.Tag?.Trim() ?? string.Empty));
+
+            return idHash;
+        }
     }
 
     /// <summary>Структурное сравнение узлов без выделения строк <see cref="Identity"/> на каждый сервер.</summary>

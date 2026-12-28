@@ -130,10 +130,19 @@ public static class ProblemDetector
     }
 
     /// <summary>
+    /// Сообщает ли ошибка запуска о том, что панель подписки вместо рабочих VPN-серверов
+    /// прислала только сообщения-заглушки (например, лимит устройств по HWID — отчёт NZ-771601, 28.12).
+    /// </summary>
+    public static bool IsPanelStubsOnlyMessage(string? message) =>
+        !string.IsNullOrWhiteSpace(message)
+        && message.Contains(Proxy.SingBoxConfigCompiler.PanelStubsErrorMarker, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
     /// Сбой при явном запуске, перезапуске или автозапуске движков.
     /// Отмена пользователем (остановкой), неверно вставленная HTML-страница вместо подписки,
-    /// неполная распаковка архива и режим туннеля без настроенного выхода VPN не должны
-    /// поднимать всплывающее предложение отправить отчёт (отчёты NZ-B990A9, NZ-DA0A32, NZ-749961).
+    /// неполная распаковка архива, режим туннеля без настроенного выхода VPN и сообщения-заглушки
+    /// панели (лимит устройств / истёкшая подписка) не должны поднимать всплывающее предложение
+    /// отправить отчёт (отчёты NZ-B990A9, NZ-DA0A32, NZ-749961, NZ-771601).
     /// </summary>
     public static ProblemNotice? FromEngineStartFailure(string title, string? message)
     {
@@ -143,7 +152,8 @@ public static class ProblemDetector
             && (IsCancelledMessage(fullDetail)
                 || fullDetail.Contains(Subscriptions.SubscriptionParser.HtmlBodyError, StringComparison.OrdinalIgnoreCase)
                 || IsMissingTunnelExitMessage(fullDetail)
-                || IsIncompleteInstallMessage(fullDetail)))
+                || IsIncompleteInstallMessage(fullDetail)
+                || IsPanelStubsOnlyMessage(fullDetail)))
         {
             return null;
         }

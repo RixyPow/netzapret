@@ -938,16 +938,44 @@ public sealed class SingBoxConfigCompiler
     }
 
     /// <summary>
+    /// Устойчивый маркер в сообщении <see cref="DescribeNoUsableServers"/>, когда панель подписки
+    /// вместо рабочих VPN-серверов прислала только сообщения-заглушки (отчёт NZ-771601, 28.12).
+    /// </summary>
+    public const string PanelStubsErrorMarker = "панель подписки вместо рабочих VPN-серверов прислала сообщения (заглушка)";
+
+    /// <summary>
     /// Понятное объяснение, почему в конфиге туннеля не осталось ни одного рабочего VPN-выхода
-    /// (отчёт NZ-7C5F6D, 14.12: подписка отдала заглушку «Limit of devices reached» на 0.0.0.0:1).
+    /// (отчёты NZ-7C5F6D, 14.12 и NZ-771601, 28.12: подписка отдала заглушки вроде
+    /// «Limit of devices reached» / «Достигнут лимит устройств» на 0.0.0.0).
     /// </summary>
     public static string DescribeNoUsableServers(IReadOnlyList<ProxyServer> skipped)
     {
         if (skipped.Count == 0)
             return "Конфиг не собрался: среди полученных записей нет ни одного рабочего VPN-сервера.";
 
+        if (skipped.All(s => !s.HasDialableAddress))
+        {
+            var notes = skipped
+                .Select(s => string.IsNullOrWhiteSpace(s.Tag) ? "(без имени)" : s.Tag.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var shown = notes.Take(5).ToList();
+            var moreStubs = notes.Count > 5 ? $" и ещё {notes.Count - 5}" : string.Empty;
+            var msg = $"Конфиг не собрался: {PanelStubsErrorMarker}: {string.Join("; ", shown)}{moreStubs}.";
+
+            if (LooksLikeDeviceLimitNotice(notes))
+            {
+                msg += " Удалите лишнее привязанное устройство в личном кабинете или боте вашего VPN-провайдера "
+                    + "(другой VPN-клиент на этом ПК, например Happ, считается отдельным устройством) "
+                    + "и обновите подписку на вкладке «VPN».";
+            }
+
+            return msg;
+        }
+
         var details = skipped
-            .Take(3)
+            .Take(5)
             .Select(s =>
             {
                 var tag = string.IsNullOrWhiteSpace(s.Tag) ? "(без имени)" : s.Tag.Trim();
@@ -956,9 +984,29 @@ public sealed class SingBoxConfigCompiler
             })
             .ToList();
 
-        var more = skipped.Count > 3 ? $" и ещё {skipped.Count - 3}" : string.Empty;
+        var more = skipped.Count > 5 ? $" и ещё {skipped.Count - 5}" : string.Empty;
         return $"Конфиг не собрался: среди полученных записей нет ни одного рабочего VPN-сервера "
             + $"(отброшено {skipped.Count}: {string.Join("; ", details)}{more}).";
+    }
+
+    internal static bool LooksLikeDeviceLimitNotice(IEnumerable<string> notes)
+    {
+        foreach (var note in notes)
+        {
+            if (note.Contains("лимит устройств", StringComparison.OrdinalIgnoreCase)
+                || note.Contains("лимита устройств", StringComparison.OrdinalIgnoreCase)
+                || note.Contains("превышен лимит", StringComparison.OrdinalIgnoreCase)
+                || note.Contains("limit of devices", StringComparison.OrdinalIgnoreCase)
+                || note.Contains("device limit", StringComparison.OrdinalIgnoreCase)
+                || note.Contains("devices limit", StringComparison.OrdinalIgnoreCase)
+                || note.Contains("hwid limit", StringComparison.OrdinalIgnoreCase)
+                || note.Contains("too many devices", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

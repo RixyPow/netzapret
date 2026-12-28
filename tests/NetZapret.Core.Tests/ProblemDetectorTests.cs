@@ -858,6 +858,50 @@ public sealed class ProblemDetectorTests
         Assert.NotNull(ProblemDetector.FromEngineStartFailure("Не удалось запустить движки", "Конфиг не собрался: неожиданный сбой сборки."));
     }
 
+    /// <summary>
+    /// Отчёт NZ-771601 (28.12): когда панель подписки отдала только заглушки
+    /// (например, «⬆️ Информация выше ⬆️» и «❌ Достигнут лимит устройств»),
+    /// сообщение включает оба текста и подсказку про лимит устройств, а
+    /// <see cref="ProblemDetector.FromEngineStartFailure"/> не предлагает слать отчёт.
+    /// </summary>
+    [Fact]
+    public void PanelStubsOnlyEngineStartFailureShowsDeviceLimitHintAndDoesNotOfferReport()
+    {
+        var header = new Subscriptions.ProxyServer
+        {
+            Protocol = Subscriptions.ProxyProtocol.Vless,
+            Tag = "⬆️ Информация выше ⬆️",
+            Host = "0.0.0.0",
+            Port = 443,
+            Credential = "00000000-0000-0000-0000-000000000000",
+        };
+        var limit = header with { Tag = "❌ Достигнут лимит устройств" };
+
+        var msg = Proxy.SingBoxConfigCompiler.DescribeNoUsableServers([header, limit]);
+        Assert.Contains("⬆️ Информация выше ⬆️", msg);
+        Assert.Contains("❌ Достигнут лимит устройств", msg);
+        Assert.Contains("заглушка", msg);
+        Assert.Contains("личном кабинете", msg);
+
+        Assert.True(ProblemDetector.IsPanelStubsOnlyMessage(msg));
+        Assert.Null(ProblemDetector.FromEngineStartFailure("Не удалось запустить движки", msg));
+
+        // Если среди отброшенных есть реальный неподдерживаемый сервер (не только заглушки),
+        // предложение отправить отчёт сохраняется.
+        var unsupported = new Subscriptions.ProxyServer
+        {
+            Protocol = Subscriptions.ProxyProtocol.Vless,
+            Tag = "BadFlow",
+            Host = "203.0.113.10",
+            Port = 443,
+            Credential = "11111111-1111-1111-1111-111111111111",
+            Flow = "unknown-flow",
+        };
+        var mixedMsg = Proxy.SingBoxConfigCompiler.DescribeNoUsableServers([header, unsupported]);
+        Assert.False(ProblemDetector.IsPanelStubsOnlyMessage(mixedMsg));
+        Assert.NotNull(ProblemDetector.FromEngineStartFailure("Не удалось запустить движки", mixedMsg));
+    }
+
     private static SupervisorState State(params ServiceState[] services) => new()
     {
         SupervisorProcessId = Environment.ProcessId,
