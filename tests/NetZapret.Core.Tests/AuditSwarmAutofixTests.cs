@@ -83,7 +83,7 @@ public sealed class AuditSwarmAutofixTests
     {
         var requests = new List<string>();
         var html = "<html><body>Проверка безопасности: подтвердите, что вы человек"
-            + new string(' ', 20_000) + "</body></html>";
+            + new string(' ', 26_000) + "</body></html>";
         var htmlBytes = Encoding.UTF8.GetBytes(html);
 
         var result = await RunOnLoopbackAsync(
@@ -118,7 +118,7 @@ public sealed class AuditSwarmAutofixTests
             + "<body>Проверка безопасности: подтвердите, что вы человек"
             + new string(' ', 2_000) + "</body></html>";
         var htmlBytes = Encoding.UTF8.GetBytes(html);
-        var assetBytes = new byte[38_000];
+        var assetBytes = new byte[50_000];
         Array.Fill(assetBytes, (byte)'j');
 
         var result = await RunOnLoopbackAsync(

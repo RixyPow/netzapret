@@ -74,16 +74,18 @@ public static class Signatures
 
     public const int FreezeTo = 20_000;
 
-    /// <summary>Пределы поздней заморозки — 20–28 КБ (<see cref="LateFreeze"/>).</summary>
+    /// <summary>Пределы поздней заморозки — 20–40 КБ (<see cref="LateFreeze"/>).</summary>
     /// <remarks>
     /// 20.09 26 011 Б у itch.io и x.ai я записал теснотой самой проверки: в тишине
     /// оба дочитались. 27.10 это опровергнуто — curl в одиночку встаёт ровно там же.
     /// 23.12 у reporank.net (Cloudflare 104.21.16.1 / 104.21.32.1) поток замерзал
     /// на 22–24 КБ — граница снижена с 25 500 до 20 001 без мёртвого зазора после <see cref="FreezeTo"/>.
+    /// 28.12 верхняя граница поднята с 28 000 до 40 960 Б (40 КБ): по замерам Zapret BlockCheck
+    /// 95 % обрывов по объёму укладываются до 40 КБ.
     /// </remarks>
     public const int LateFreezeFrom = 20_001;
 
-    public const int LateFreezeTo = 28_000;
+    public const int LateFreezeTo = 40_960;
 
     /// <summary>Сколько закрытых имён на одном адресе — уже узел, а не совпадение.</summary>
     public const int NodeFloor = 3;
@@ -128,8 +130,8 @@ public static class Signatures
     public static Signature LateFreeze { get; } = new()
     {
         Id = "freeze-26k",
-        Title = $"Поток замер на {LateFreezeFrom / 1000}–{LateFreezeTo / 1000} КБ",
-        Meaning = "Рукопожатие прошло, страница пошла — и встала на 20–28 КБ (например 24 082, 26 011 или 27 380 Б). "
+        Title = $"Поток замер на {LateFreezeFrom / 1000}–{LateFreezeTo / 1024} КБ",
+        Meaning = "Рукопожатие прошло, страница пошла — и встала на 20–40 КБ (например 24 082, 26 011, 27 380 или 36 000 Б). "
             + "У разных сайтов число повторяется, и curl в одиночку встаёт там же — это не медленный сайт и не теснота проверки, "
             + "а заморозка по объёму одного соединения, как у полутора десятков килобайт, только позже. Встречалась у сайтов "
             + "на Cloudflare (104.21.x, 104.26.x).",
@@ -138,7 +140,67 @@ public static class Signatures
         Origin = "27.10 — itch.io 26 011 Б (curl: 25 140 Б тела), seriesgraph.com 26 011 Б (curl: 24 796 Б тела "
             + "и 1 209 Б заголовков), firstlook.gg 27 380 Б; itch.io и firstlook.gg вылечило наложение 4pda "
             + "(itch.io после него — 229 374 Б за 0,6 с). 23.12 — reporank.net (104.21.16.1 / 104.21.32.1) "
-            + "замерзал на 24 082 Б и на втором запросе keep-alive после 301 → /en/.",
+            + "замерзал на 24 082 Б; 28.12 потолок расширен до 40 КБ (40 960 Б) по наблюдениям Zapret BlockCheck.",
+    };
+
+    public static Signature Throttled { get; } = new()
+    {
+        Id = "throttled-16k",
+        Title = "Поток замедлен после 16 КБ",
+        Meaning = "Рукопожатие и первые 16 КБ прошли, но дальше скорость потока упала ниже 24 КБ/с. "
+            + "Так ТСПУ душит трафик ограничителем скорости (троттлинг): соединение не рвётся целиком, "
+            + "но в браузере страница, картинки или видео грузятся мучительно долго.",
+        Remedy = "подобрать рецепт десинка с подделкой разрешённого имени («Автоподбор» в «Маршрутах» или «Сайт не открывается?»), "
+            + "иначе перевести сайт на VPN.",
+        Origin = "28.12 — добавлено по почерку ограничителя скорости ТСПУ после 16 КБ (аналогично Zapret BlockCheck): "
+            + "при цежении данных ниже 24 КБ/с старый порог тишины в 3 с не срабатывал и сайт выглядел «доступным».",
+    };
+
+    public static Signature CaptivePortal { get; } = new()
+    {
+        Id = "captive-portal",
+        Title = "Сеть перехватывает запросы (страница входа или оплаты)",
+        Meaning = "Контрольный HTTP-запрос проверки подключения (Windows/Google) перенаправляется на чужой адрес "
+            + "или получает HTML-заглушку. Так бывает при неоплаченном тарифе, блокировке лицевого счёта "
+            + "или незавершённой авторизации в гостевом Wi-Fi — обход тут ни при чём.",
+        Remedy = "откройте любой обычный HTTP-сайт в браузере, завершите вход в Wi-Fi или проверьте баланс у провайдера, "
+            + "затем повторите проверку.",
+        Origin = "28.12 — проверка проверочного узла msftconnecttest / gstatic мимо десинка и туннеля, "
+            + "чтобы неоплаченный интернет не выглядел массовой поломкой NetZapret.",
+    };
+
+    public static Signature ProviderOutage { get; } = new()
+    {
+        Id = "provider-outage",
+        Title = "Похоже, нет интернета у провайдера",
+        Meaning = "Не ответили не только проверяемые сервисы, но и все базовые российские свидетели "
+            + "(ya.ru, vk.com, dzen.ru) напрямую мимо десинка и туннеля. Значит, лежит сам канал провайдера "
+            + "или роутер, а не обход NetZapret.",
+        Remedy = "ничего не менять в маршрутах и пресетах — проверьте кабель, Wi-Fi, роутер и состояние сети у провайдера.",
+        Origin = "28.12 — контрольная сверка трёх российских свидетелей мимо winws2 и TUN при массовом отказе "
+            + "(дополняет случай 29.09 с массовым отказом).",
+    };
+
+    public static Signature HttpDpiRedirect { get; } = new()
+    {
+        Id = "http-dpi-redirect",
+        Title = "Порт 80 перенаправляет на заглушку провайдера",
+        Meaning = "Порт 443 закрыт, а при обращении к порту 80 пришёл быстрый HTTP-редирект на чужой адрес "
+            + "(страницу-заглушку провайдера). Это явный перехват незашифрованного трафика на стороне оператора.",
+        Remedy = "обычно одновременно режут и HTTPS на этом узле — проверьте другой DNS, запасной адрес или переведите сайт на VPN.",
+        Origin = "28.12 — разбор заголовка Location в ответе порта 80 (почерк HTTP DPI-инъекции из Zapret BlockCheck).",
+    };
+
+    public static Signature CertUntrusted { get; } = new()
+    {
+        Id = "cert-untrusted",
+        Title = "Недоверенный или просроченный сертификат",
+        Meaning = "Соединение и рукопожатие прошли и сертификат выписан на верное имя (подмены DNS нет), "
+            + "но Windows не доверяет его издателю (например, сертификат Минцифры / Russian Trusted CA либо "
+            + "самоподписанный) или у сертификата истёк срок действия. В браузере такой сайт может показать предупреждение.",
+        Remedy = "маршрут и VPN тут не помогут — проверьте системную дату/время на ПК; для российских банков и госсайтов "
+            + "с сертификатом Минцифры нужен браузер с его поддержкой или корневой сертификат Russian Trusted Root CA.",
+        Origin = "28.12 — проверка цепочки доверия в колбэке SslStream (без лишних соединений; с фильтрацией ошибок CRL/OCSP).",
     };
 
     public static Signature SharedNode { get; } = new()
@@ -257,8 +319,9 @@ public static class Signatures
     /// <summary>Все почерки — в том порядке, в каком их показывают.</summary>
     public static IReadOnlyList<Signature> All { get; } =
     [
-        MassFailure, DeadPin, DesyncBroke, ShieldExcluded, Freeze, LateFreeze,
-        SharedNode, CdnSubnet, PartlySilent, EchHidden, QuicSilent, VideoNodesLossy,
+        CaptivePortal, ProviderOutage, MassFailure, DeadPin, DesyncBroke, ShieldExcluded,
+        Freeze, LateFreeze, Throttled, HttpDpiRedirect,
+        SharedNode, CdnSubnet, PartlySilent, EchHidden, QuicSilent, CertUntrusted, VideoNodesLossy,
     ];
 
     /// <summary>
@@ -267,12 +330,33 @@ public static class Signatures
     /// <param name="hosts">Файл hosts целиком (<see cref="HostsFile.Read"/>); <c>null</c> — не читали.</param>
     /// <param name="video">Замер зарубежных узлов видео (<see cref="VideoNodes"/>); <c>null</c> — не мерили.</param>
     /// <param name="bypasses">Какие имена выведены из-под десинка щитом (<see cref="HostsFile.DescribeDesyncExclusions"/>).</param>
+    /// <param name="witness">Сведения контрольной проверки канала провайдера (<see cref="NetworkWitness"/>); <c>null</c> — не запускалась.</param>
     public static IReadOnlyList<SignatureFinding> Find(
         IReadOnlyList<TargetReport> reports,
         IReadOnlyDictionary<string, List<IPAddress>>? hosts = null,
         VideoNodesReport? video = null,
-        IReadOnlyDictionary<string, DesyncBypass>? bypasses = null)
+        IReadOnlyDictionary<string, DesyncBypass>? bypasses = null,
+        NetworkWitnessReport? witness = null)
     {
+        // Если сеть перехватывает контрольный адрес на страницу входа/оплаты —
+        // всё остальное в прогоне лишено смысла.
+        if (witness is { CaptivePortal.Detected: true })
+        {
+            var cp = witness.CaptivePortal;
+            return
+            [
+                new SignatureFinding
+                {
+                    Signature = CaptivePortal,
+                    Headline = cp.RedirectHost is { Length: > 0 } rh
+                        ? $"{CaptivePortal.Title}: {rh}"
+                        : CaptivePortal.Title,
+                    Hosts = reports.Select(r => r.Host).Distinct(StringComparer.OrdinalIgnoreCase).Take(12).ToList(),
+                    Lines = [cp.Detail ?? "перехват проверочного адреса сети"],
+                },
+            ];
+        }
+
         // Мимо туннеля: через туннель адрес подменный, и узел, пин или байты
         // говорят о трубе, а не о сайте.
         var direct = reports.Where(r => !r.Tunnelled).ToList();
@@ -285,6 +369,36 @@ public static class Signatures
         {
             var mute = direct.Where(r => r.Kind is BlockKind.Full or BlockKind.HttpsPort).ToList();
 
+            if (witness is { LooksLikeProviderOutage: true })
+            {
+                var witnessLines = witness.RussianWitnesses
+                    .Select(w => $"{w.Host} — не ответил ({w.Detail ?? "таймаут"})")
+                    .ToList();
+                witnessLines.Add($"из прогона не ответили {silentAll} из {direct.Count}");
+
+                return
+                [
+                    new SignatureFinding
+                    {
+                        Signature = ProviderOutage,
+                        Headline = $"{ProviderOutage.Title} (свидетели 0 из {witness.RussianWitnesses.Count})",
+                        Hosts = mute.Select(r => r.Host).ToList(),
+                        Lines = witnessLines,
+                    },
+                ];
+            }
+
+            var lines = new List<string>
+            {
+                string.Join(", ", mute.Select(r => r.Host).Take(12)) + (mute.Count > 12 ? " …" : ""),
+            };
+
+            if (witness is { AnyRussianAlive: true })
+            {
+                var aliveNames = string.Join(", ", witness.RussianWitnesses.Where(w => w.Ok).Select(w => w.Host));
+                lines.Add($"при этом российские свидетели отвечают ({witness.RussianAliveCount} из {witness.RussianWitnesses.Count}: {aliveNames}) — сам интернет есть, сбой на зарубежном канале или в настройке обхода");
+            }
+
             return
             [
                 new SignatureFinding
@@ -292,7 +406,25 @@ public static class Signatures
                     Signature = MassFailure,
                     Headline = $"{MassFailure.Title}: {silentAll} из {direct.Count}",
                     Hosts = mute.Select(r => r.Host).ToList(),
-                    Lines = [string.Join(", ", mute.Select(r => r.Host).Take(12)) + (mute.Count > 12 ? " …" : "")],
+                    Lines = lines,
+                },
+            ];
+        }
+
+        // Даже на небольшом прогоне (< MassFloor), если все прямые цели легли и все 3 российских
+        // свидетеля не ответили — это обрыв канала провайдера, а не блокировка.
+        if (witness is { LooksLikeProviderOutage: true } && direct.Count > 0 && silentAll == direct.Count)
+        {
+            return
+            [
+                new SignatureFinding
+                {
+                    Signature = ProviderOutage,
+                    Headline = $"{ProviderOutage.Title} (свидетели 0 из {witness.RussianWitnesses.Count})",
+                    Hosts = direct.Select(r => r.Host).ToList(),
+                    Lines = witness.RussianWitnesses
+                        .Select(w => $"{w.Host} — не ответил ({w.Detail ?? "таймаут"})")
+                        .ToList(),
                 },
             ];
         }
@@ -305,11 +437,14 @@ public static class Signatures
         found.AddRange(DesyncBrokenNames(direct, taken));
         found.AddRange(ShieldExcludedNames(direct, bypasses, taken));
         found.AddRange(Freezes(direct));
+        found.AddRange(ThrottledNames(direct));
+        found.AddRange(HttpDpiRedirectNames(direct));
         found.AddRange(SharedNodes(direct, taken));
         found.AddRange(CdnSubnets(direct, taken));
         found.AddRange(PartlySilentNames(direct));
         found.AddRange(EchHiddenNames(direct));
         found.AddRange(QuicSilentNames(direct, hostsLookup));
+        found.AddRange(CertUntrustedNames(reports));
         found.AddRange(VideoNodesFinding(video));
 
         return found;
@@ -374,8 +509,68 @@ public static class Signatures
             Hosts = silent.Select(r => r.Host).ToList(),
             Lines = silent.Select(r => $"{r.Host} — по TCP доступен, {r.Quic!.Detail}"
                 + (r.Answered is { } a ? $" ({a})" : string.Empty)
-                + (Pinned(r) ? "; адрес из hosts — посредник везёт только TCP, поможет лишь выключить QUIC в браузере" : string.Empty))
+                + (Pinned(r)
+                    ? "; адрес из hosts — посредник везёт только TCP, поможет лишь выключить QUIC в браузере"
+                    : r.QuicBlockedByName == false
+                        ? "; подделка QUIC по имени не поможет — выключите QUIC в браузере"
+                        : string.Empty))
                 .ToList(),
+        };
+    }
+
+    private static IEnumerable<SignatureFinding> ThrottledNames(List<TargetReport> reports)
+    {
+        var throttled = reports.Where(r => r.Kind == BlockKind.Throttled).ToList();
+        if (throttled.Count == 0)
+            yield break;
+
+        yield return new SignatureFinding
+        {
+            Signature = Throttled,
+            Headline = Throttled.Title,
+            Hosts = throttled.Select(r => r.Host).ToList(),
+            Lines = throttled.Select(r =>
+            {
+                var rate = r.Data.TailKbps is { } k ? $"{k:0.#} КБ/с" : "ниже 24 КБ/с";
+                var got = r.Data.Received is { } b ? $", {b:N0} Б" : string.Empty;
+                return $"{r.Host} — {rate}{got}";
+            }).ToList(),
+        };
+    }
+
+    private static IEnumerable<SignatureFinding> HttpDpiRedirectNames(List<TargetReport> reports)
+    {
+        var redirected = reports.Where(r => r.Http.HttpRedirectTarget is { Length: > 0 }).ToList();
+        if (redirected.Count == 0)
+            yield break;
+
+        yield return new SignatureFinding
+        {
+            Signature = HttpDpiRedirect,
+            Headline = HttpDpiRedirect.Title,
+            Hosts = redirected.Select(r => r.Host).ToList(),
+            Lines = redirected.Select(r => $"{r.Host} — порт 80 перенаправляет на {r.Http.HttpRedirectTarget}").ToList(),
+        };
+    }
+
+    private static IEnumerable<SignatureFinding> CertUntrustedNames(IReadOnlyList<TargetReport> reports)
+    {
+        var untrusted = reports
+            .Where(r => r.CertIssue != CertTrustIssue.None && !r.Spoof.Spoofed)
+            .ToList();
+
+        if (untrusted.Count == 0)
+            yield break;
+
+        yield return new SignatureFinding
+        {
+            Signature = CertUntrusted,
+            Headline = CertUntrusted.Title,
+            Hosts = untrusted.Select(r => r.Host).ToList(),
+            Lines = untrusted.Select(r =>
+                $"{r.Host} — {r.CertIssueDetail ?? (r.CertIssue == CertTrustIssue.Expired ? "срок сертификата истёк" : "недоверенный издатель")}")
+                .ToList(),
+            Calm = true,
         };
     }
 
@@ -469,7 +664,7 @@ public static class Signatures
     {
         var groups = reports
             .Where(r => r.Kind is BlockKind.Full or BlockKind.HttpsPort or BlockKind.TlsDpi or BlockKind.Stall
-                    or BlockKind.TlsWhiteOnly or BlockKind.TlsByAddress or BlockKind.LongHello
+                    or BlockKind.Throttled or BlockKind.TlsWhiteOnly or BlockKind.TlsByAddress or BlockKind.LongHello
                 && !taken.Contains(r.Host))
             .Select(r => (Node: r.Answered ?? r.Addresses.FirstOrDefault(), Report: r))
             .Where(x => x.Node is not null)
@@ -523,7 +718,7 @@ public static class Signatures
         {
             if (taken.Contains(r.Host)
                 || r.Kind is not (BlockKind.Full or BlockKind.HttpsPort or BlockKind.TlsDpi
-                    or BlockKind.Stall or BlockKind.TlsWhiteOnly or BlockKind.TlsByAddress or BlockKind.LongHello))
+                    or BlockKind.Stall or BlockKind.Throttled or BlockKind.TlsWhiteOnly or BlockKind.TlsByAddress or BlockKind.LongHello))
             {
                 continue;
             }
@@ -587,7 +782,7 @@ public static class Signatures
                 continue;
 
             if (r.Kind is not (BlockKind.Full or BlockKind.HttpsPort or BlockKind.TlsDpi or BlockKind.Stall
-                or BlockKind.TlsWhiteOnly or BlockKind.TlsByAddress or BlockKind.LongHello))
+                or BlockKind.Throttled or BlockKind.TlsWhiteOnly or BlockKind.TlsByAddress or BlockKind.LongHello))
             {
                 continue;
             }

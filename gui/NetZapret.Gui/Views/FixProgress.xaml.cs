@@ -351,6 +351,10 @@ public partial class FixProgress : UserControl
         RouteTry.Vpn => "Через VPN",
         RouteTry.Around => "Мимо десинка",
         RouteTry.Dns => step.Path.StartsWith("DNS ", StringComparison.Ordinal) ? step.Path : "Другие DNS-резолверы",
+        RouteTry.SmallWindow => "Малое окно TLS (nz_first2)",
+        RouteTry.SubnetNeighbour => step.Path.StartsWith("соседний", StringComparison.Ordinal)
+            ? "Соседний адрес /24 " + step.Path[(step.Path.LastIndexOf(' ') + 1)..]
+            : "Соседи в подсети /24",
         RouteTry.CloudflareSpare => step.Path.StartsWith("запасной", StringComparison.Ordinal)
             ? "Запасной адрес Cloudflare " + step.Path[(step.Path.LastIndexOf(' ') + 1)..]
             : "Пин в hosts",

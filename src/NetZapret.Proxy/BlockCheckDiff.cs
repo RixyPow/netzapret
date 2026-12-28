@@ -237,4 +237,144 @@ public static class BlockCheckDiff
     private static bool IsOpenVerdict(string verdict) =>
         verdict.StartsWith("доступен", StringComparison.OrdinalIgnoreCase)
         || verdict.StartsWith("открывается", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Сравнивает парный A/B-прогон «без обхода (порты пробы) → с обходом» по одним и тем же целям.
+    /// </summary>
+    public static AbComparison CompareAb(
+        IReadOnlyList<TargetReport> withoutBypass,
+        IReadOnlyList<TargetReport> withBypass)
+    {
+        var beforeByHost = new Dictionary<string, TargetReport>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in withoutBypass)
+            beforeByHost.TryAdd(item.Host, item);
+
+        var openedByBypass = new List<string>();
+        var brokenByBypass = new List<string>();
+        var stillClosed = new List<string>();
+        var openBoth = new List<string>();
+        var changed = new List<string>();
+        int total = 0;
+
+        foreach (var after in withBypass)
+        {
+            if (!beforeByHost.TryGetValue(after.Host, out var before))
+                continue;
+
+            // Пропускаем маркеры без A-записи и не-HTTPS узлы, если они не открылись ни там, ни там.
+            if (!before.Opens && !after.Opens
+                && before.Kind is BlockKind.NoAddress or BlockKind.NotHttps or BlockKind.Handshake
+                && after.Kind is BlockKind.NoAddress or BlockKind.NotHttps or BlockKind.Handshake)
+            {
+                continue;
+            }
+
+            total++;
+            var beforeText = before.Describe();
+            var afterText = after.Describe();
+            var ipNote = FormatAbIps(before, after);
+
+            if (!before.Opens && after.Opens)
+            {
+                openedByBypass.Add($"{after.Host}{ipNote}: «{beforeText}» → {afterText}");
+            }
+            else if (before.Opens && !after.Opens)
+            {
+                brokenByBypass.Add($"{after.Host}{ipNote}: {beforeText} → «{afterText}»");
+            }
+            else if (before.Opens && after.Opens)
+            {
+                openBoth.Add(after.Host);
+            }
+            else
+            {
+                stillClosed.Add($"{after.Host}{ipNote}: «{beforeText}» → «{afterText}»");
+                if (!string.Equals(beforeText, afterText, StringComparison.OrdinalIgnoreCase))
+                    changed.Add($"{after.Host}{ipNote}: «{beforeText}» → «{afterText}»");
+            }
+        }
+
+        return new AbComparison(
+            OpenedByBypass: openedByBypass,
+            BrokenByBypass: brokenByBypass,
+            StillClosed: stillClosed,
+            OpenBoth: openBoth,
+            Changed: changed,
+            Total: total);
+    }
+
+    private static string FormatAbIps(TargetReport before, TargetReport after)
+    {
+        var bIp = before.Answered ?? before.Addresses.FirstOrDefault();
+        var aIp = after.Tunnelled ? "VPN" : (after.Answered ?? after.Addresses.FirstOrDefault());
+
+        if (string.IsNullOrWhiteSpace(bIp) && string.IsNullOrWhiteSpace(aIp))
+            return string.Empty;
+
+        if (string.Equals(bIp, aIp, StringComparison.OrdinalIgnoreCase))
+            return $" ({bIp})";
+
+        return $" ({bIp ?? "—"} → {aIp ?? "—"})";
+    }
+}
+
+/// <summary>Итог парного A/B-прогона «без обхода → с обходом».</summary>
+public sealed record AbComparison(
+    IReadOnlyList<string> OpenedByBypass,
+    IReadOnlyList<string> BrokenByBypass,
+    IReadOnlyList<string> StillClosed,
+    IReadOnlyList<string> OpenBoth,
+    IReadOnlyList<string> Changed,
+    int Total)
+{
+    public int ClosedWithoutBypass => OpenedByBypass.Count + StillClosed.Count;
+
+    public string SummaryLine
+    {
+        get
+        {
+            if (Total == 0)
+                return "A/B-сравнение: нет общих проверяемых целей.";
+
+            var parts = new List<string>
+            {
+                $"без обхода закрыто {ClosedWithoutBypass}",
+                $"с обходом открылось {OpenedByBypass.Count}",
+            };
+
+            if (BrokenByBypass.Count > 0)
+                parts.Add($"сломалось обходом {BrokenByBypass.Count}");
+
+            if (StillClosed.Count > 0)
+                parts.Add($"осталось закрыто {StillClosed.Count}");
+
+            return $"A/B ({Total} имён): {string.Join(", ", parts)} (открыты в обоих: {OpenBoth.Count}).";
+        }
+    }
+
+    public string Describe(int maxPerGroup = 15)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine(SummaryLine);
+
+        AppendGroup(sb, "Открылись с обходом:", OpenedByBypass, maxPerGroup);
+        AppendGroup(sb, "Сломались с обходом (мешает секция/маршрут):", BrokenByBypass, maxPerGroup);
+        AppendGroup(sb, "Остались закрыты:", StillClosed, maxPerGroup);
+
+        return sb.ToString().TrimEnd();
+    }
+
+    private static void AppendGroup(StringBuilder sb, string title, IReadOnlyList<string> items, int max)
+    {
+        if (items.Count == 0)
+            return;
+
+        sb.AppendLine();
+        sb.AppendLine(title);
+        foreach (var item in items.Take(max))
+            sb.AppendLine("  " + item);
+
+        if (items.Count > max)
+            sb.AppendLine($"  … и ещё {items.Count - max}");
+    }
 }

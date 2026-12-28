@@ -54,8 +54,8 @@ public sealed class SignaturesTests
     }
 
     /// <summary>
-    /// Поздняя заморозка — 20–28 КБ (reporank.net 24 082 Б, itch.io 26 011 Б, firstlook.gg 27 380 Б);
-    /// своим почерком, не теснотой.
+    /// Поздняя заморозка — 20–40 КБ (reporank.net 24 082 Б, itch.io 26 011 Б, firstlook.gg 27 380 Б,
+    /// обрывы до 40 КБ); своим почерком, не теснотой.
     /// </summary>
     [Fact]
     public void TheLateFreezeIsItsOwnSignature()
@@ -66,13 +66,14 @@ public sealed class SignaturesTests
             Report("itch.io", BlockKind.Stall, received: 26_011),
             Report("seriesgraph.com", BlockKind.Stall, received: 26_011),
             Report("firstlook.gg", BlockKind.Stall, received: 27_380),
+            Report("late40k.example", BlockKind.Stall, received: 40_000),
             Report("twitchcon.com", BlockKind.Stall, received: 16_384),
-            Report("slow.example", BlockKind.Stall, received: 40_000),
+            Report("slow.example", BlockKind.Stall, received: 55_000),
         ]);
 
         var late = Assert.Single(found, f => f.Signature == Signatures.LateFreeze);
 
-        Assert.Equal(["reporank.net", "itch.io", "seriesgraph.com", "firstlook.gg"], late.Hosts);
+        Assert.Equal(["reporank.net", "itch.io", "seriesgraph.com", "firstlook.gg", "late40k.example"], late.Hosts);
         Assert.Contains("4pda", Signatures.LateFreeze.Remedy);
         Assert.Equal(["twitchcon.com"], Assert.Single(found, f => f.Signature == Signatures.Freeze).Hosts);
     }

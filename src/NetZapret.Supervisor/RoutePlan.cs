@@ -62,6 +62,18 @@ public enum RouteTry
     /// </summary>
     /// <remarks>Не шаг плана: так подбор узнаёт, не закрыл ли имя сам десинк (<see cref="SiteFixer"/>).</remarks>
     Around,
+
+    /// <summary>
+    /// Проба малого окна TCP (<c>nz_first2</c>) при <see cref="BlockKind.TlsByAddress"/>:
+    /// отличает фильтр по первому пакету ответа TLS (<c>16 03 03</c>) от жёсткого бана IP.
+    /// </summary>
+    SmallWindow,
+
+    /// <summary>
+    /// Поиск рабочего соседа в подсети <c>/24</c> (<c>±1..±8</c>) по совпадению сертификата SAN
+    /// (<see cref="SubnetNeighbourProbe"/>) для любых многоузловых CDN и хостингов.
+    /// </summary>
+    SubnetNeighbour,
 }
 
 /// <summary>Один шаг плана: что пробовать и почему.</summary>
@@ -121,6 +133,8 @@ public sealed record RoutePlan(IReadOnlyList<RoutePlanStep> Steps, string? Advic
     /// <param name="servicePin">У имени есть пин сервиса (<see cref="RouteTry.ServicePin"/>).</param>
     /// <param name="relay">Имя можно прибить к посреднику (<see cref="RouteTry.RelayPin"/>): не подсеть.</param>
     /// <param name="dns">Пробовать ли другие DNS-резолверы (<see cref="RouteTry.Dns"/>), где смена DNS может починить доступ.</param>
+    /// <param name="subnetNeighbour">Искать ли рабочий соседний адрес в той же <c>/24</c> (<see cref="RouteTry.SubnetNeighbour"/>) для не-Cloudflare адресов.</param>
+    /// <param name="smallWindow">Пробовать ли малое окно TCP (<see cref="RouteTry.SmallWindow"/>) при <see cref="BlockKind.TlsByAddress"/>.</param>
     public static RoutePlan For(
         TargetReport report,
         RoutingMode route,
@@ -129,7 +143,9 @@ public sealed record RoutePlan(IReadOnlyList<RoutePlanStep> Steps, string? Advic
         bool cloudflare = false,
         bool servicePin = false,
         bool relay = false,
-        bool dns = false)
+        bool dns = false,
+        bool subnetNeighbour = false,
+        bool smallWindow = false)
     {
         var steps = new List<RoutePlanStep>();
         bool vpn = tunnel && route != RoutingMode.Proxy;
@@ -168,15 +184,24 @@ public sealed record RoutePlan(IReadOnlyList<RoutePlanStep> Steps, string? Advic
                 steps.Add(new(RouteTry.CloudflareSpare, [], why));
         }
 
+        void Neighbour(string why)
+        {
+            if (subnetNeighbour && !cloudflare && route != RoutingMode.Proxy)
+                steps.Add(new(RouteTry.SubnetNeighbour, [], why));
+        }
+
         switch (report.Kind)
         {
             case BlockKind.None:
                 return new([], report.Quic is { Ok: false }
-                    ? "По TCP имя открывается, но QUIC с тем же адресом молчит — браузер ждёт HTTP/3. "
-                        + "Поможет подделка QUIC по имени либо выключить QUIC в браузере (chrome://flags/#enable-quic)."
+                    ? report.QuicBlockedByName == false
+                        ? "По TCP имя открывается, но этот узел не отвечает по QUIC (или UDP 443 закрыт по адресу) — "
+                            + "подделка QUIC по имени тут не поможет, выключите QUIC в браузере (chrome://flags/#enable-quic)."
+                        : "По TCP имя открывается, но QUIC с тем же адресом молчит — браузер ждёт HTTP/3. "
+                            + "Поможет подделка QUIC по имени либо выключить QUIC в браузере (chrome://flags/#enable-quic)."
                     : null);
 
-            case BlockKind.TlsDpi or BlockKind.Stall or BlockKind.TlsWhiteOnly:
+            case BlockKind.TlsDpi or BlockKind.Stall or BlockKind.Throttled or BlockKind.TlsWhiteOnly:
                 if (desync)
                 {
                     // Белому списку щит не поможет: подсеть не пускает чужие имена
@@ -189,7 +214,11 @@ public sealed record RoutePlan(IReadOnlyList<RoutePlanStep> Steps, string? Advic
 
                     steps.Add(new(RouteTry.Recipes,
                         report.Kind == BlockKind.TlsDpi ? ClientHelloOrder : WhiteNameOrder,
-                        report.Kind == BlockKind.TlsWhiteOnly ? "подделка разрешённого имени" : "рецепт на рукопожатие"));
+                        report.Kind == BlockKind.TlsWhiteOnly
+                            ? "подделка разрешённого имени"
+                            : report.Kind == BlockKind.Throttled
+                                ? "рецепт против замедления после 16 КБ"
+                                : "рецепт на рукопожатие"));
                 }
 
                 Dns("десинк не помог — проверить, не даёт ли другой DNS узел CDN в чистой подсети");
@@ -199,8 +228,12 @@ public sealed record RoutePlan(IReadOnlyList<RoutePlanStep> Steps, string? Advic
                 return new(steps, null);
 
             case BlockKind.TlsByAddress or BlockKind.Full or BlockKind.HttpsPort:
+                if (smallWindow && report.Kind == BlockKind.TlsByAddress && desync && route != RoutingMode.Proxy)
+                    steps.Add(new(RouteTry.SmallWindow, [], "проверить, не режут ли ответ TLS по окну (16 03 03) вместо жёсткого бана IP"));
+
                 Dns("режут адрес или мёртвый узел CDN — проверить, не даёт ли другой DNS рабочий узел");
                 Spare("режут адрес, а сайт на Cloudflare — он отвечает и на запасном");
+                Neighbour("режут адрес — проверить соседние адреса в той же подсети /24 по сертификату сайта");
                 Service("режут адрес — у сервиса есть другие узлы");
                 Relay("режут адрес — посредник ходит к сервису сам");
                 Vpn("режут адрес — десинку тут нечего прятать");

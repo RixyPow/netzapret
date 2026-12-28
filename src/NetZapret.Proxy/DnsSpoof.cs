@@ -1,8 +1,22 @@
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 
 namespace NetZapret.Proxy;
+
+/// <summary>Проблема доверия к сертификату (без подмены имени — спокойное предупреждение).</summary>
+public enum CertTrustIssue
+{
+    /// <summary>Сертификат действителен и выдан доверенным центром.</summary>
+    None,
+
+    /// <summary>Срок действия сертификата истёк или ещё не наступил.</summary>
+    Expired,
+
+    /// <summary>Сертификат не проходит цепочку доверия (самоподписанный, Минцифры / Russian Trusted CA и т. п.).</summary>
+    UntrustedCa,
+}
 
 /// <summary>Что выяснилось про ответ DNS.</summary>
 public enum DnsVerdict
@@ -280,6 +294,98 @@ public static class DnsSpoof
         // судят. Чужой сертификат предъявляют именно в рукопожатии, и его
         // отсутствие означает незнание, а не отсутствие подмены.
         return DnsSpoofResult.Unknown;
+    }
+
+    /// <summary>
+    /// Проверяет доверие и срок действия сертификата по данным колбэка <see cref="SslStream"/>
+    /// без единого лишнего соединения. Несовпадение имени (подмену) игнорирует — за него отвечает
+    /// <see cref="Judge"/>; ошибки недоступности CRL/OCSP тоже игнорирует, чтобы не давать ложных
+    /// срабатываний при заблокированных серверах отзыва.
+    /// </summary>
+    public static (CertTrustIssue Issue, string? Detail) InspectCertificateTrust(
+        X509Certificate? certificate,
+        X509Chain? chain,
+        SslPolicyErrors errors,
+        DateTime? nowUtc = null)
+    {
+        if (certificate is null)
+            return (CertTrustIssue.None, null);
+
+        X509Certificate2? owned = null;
+        var cert2 = certificate as X509Certificate2;
+        if (cert2 is null)
+        {
+            try
+            {
+                owned = new X509Certificate2(certificate);
+                cert2 = owned;
+            }
+            catch (Exception)
+            {
+                return (CertTrustIssue.None, null);
+            }
+        }
+
+        try
+        {
+            var now = (nowUtc ?? DateTime.UtcNow).ToUniversalTime();
+            var notAfter = cert2.NotAfter.ToUniversalTime();
+            var notBefore = cert2.NotBefore.ToUniversalTime();
+
+            if (now > notAfter)
+                return (CertTrustIssue.Expired, $"срок сертификата истёк {notAfter:dd.MM.yyyy}");
+
+            if (now < notBefore)
+                return (CertTrustIssue.Expired, $"сертификат ещё не действует (с {notBefore:dd.MM.yyyy})");
+
+            if (chain?.ChainStatus is { Length: > 0 } chainStatuses)
+            {
+                if (chainStatuses.Any(s => (s.Status & X509ChainStatusFlags.NotTimeValid) != 0))
+                    return (CertTrustIssue.Expired, $"срок сертификата истёк {notAfter:dd.MM.yyyy}");
+            }
+
+            if (errors.HasFlag(SslPolicyErrors.RemoteCertificateChainErrors))
+            {
+                const X509ChainStatusFlags TrustErrors =
+                    X509ChainStatusFlags.UntrustedRoot
+                    | X509ChainStatusFlags.PartialChain
+                    | X509ChainStatusFlags.CtlNotSignatureValid
+                    | X509ChainStatusFlags.NotSignatureValid
+                    | X509ChainStatusFlags.InvalidBasicConstraints
+                    | X509ChainStatusFlags.Revoked;
+
+                bool hasTrustError = chain?.ChainStatus is not { Length: > 0 } statuses
+                    || statuses.Any(s => (s.Status & TrustErrors) != 0);
+
+                if (hasTrustError)
+                {
+                    var issuer = IssuerLabel(cert2);
+                    bool selfSigned = !string.IsNullOrWhiteSpace(cert2.Subject)
+                        && string.Equals(cert2.Subject, cert2.Issuer, StringComparison.OrdinalIgnoreCase);
+
+                    var detail = selfSigned
+                        ? $"самоподписанный сертификат ({issuer})"
+                        : $"недоверенный издатель ({issuer})";
+
+                    return (CertTrustIssue.UntrustedCa, detail);
+                }
+            }
+
+            return (CertTrustIssue.None, null);
+        }
+        finally
+        {
+            owned?.Dispose();
+        }
+    }
+
+    private static string IssuerLabel(X509Certificate2 certificate)
+    {
+        var simple = certificate.GetNameInfo(X509NameType.SimpleName, forIssuer: true);
+        if (!string.IsNullOrWhiteSpace(simple))
+            return simple;
+
+        return string.IsNullOrWhiteSpace(certificate.Issuer) ? "неизвестный центр" : certificate.Issuer;
     }
 
     /// <summary>Чьё имя стоит в сертификате — коротко.</summary>

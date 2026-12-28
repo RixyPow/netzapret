@@ -932,6 +932,44 @@ public static class WinwsCommandLine
         return TunnelCapture.OnlyProbes(arguments) ? arguments : null;
     }
 
+    /// <summary>
+    /// Строка пробного winws2 с малым окном TCP (<c>nz_first2:syn:always</c> + <c>nz_first2</c>)
+    /// строго на один IP-адрес и порты пробы (<see cref="Core.ProbePorts"/>).
+    /// </summary>
+    /// <remarks>
+    /// Отличает фильтр по первому пакету ответа сервера TLS (<c>16 03 03</c>, октябрь 2026)
+    /// от жёсткого бана IP-адреса: если с окном в 2 байта до первых байт ответа сервер открывается,
+    /// то сам адрес достижим и блокировка снимается малым окном, а не только VPN.
+    /// </remarks>
+    public static IReadOnlyList<string>? SmallWindowProbeLine(
+        ZapretPreset preset,
+        IPAddress targetIp,
+        string? zapretRoot = null)
+    {
+        if (zapretRoot is not null)
+        {
+            var luaFile = Path.Combine(zapretRoot, "lua", "nz-video.lua");
+            if (!File.Exists(luaFile))
+                return null;
+        }
+
+        var (globals, _) = SplitGlobals(preset.GlobalArguments);
+
+        if (!globals.Contains(YoutubeAddon.LuaInit))
+            globals.Add(YoutubeAddon.LuaInit);
+
+        var arguments = new List<string>(globals)
+        {
+            "--name=NetZapret: проба малого окна",
+            "--filter-tcp=443",
+            $"--ipset-ip={targetIp}",
+            "--lua-desync=nz_first2:syn:always",
+            "--lua-desync=nz_first2",
+        };
+
+        return TunnelCapture.OnlyProbes(arguments) ? arguments : null;
+    }
+
     /// <summary>Свой профиль — имена, которым выбран рецепт.</summary>
     private static List<string> OwnProfile(OwnDesyncProfile profile, string? excludeList, bool shielded)
     {

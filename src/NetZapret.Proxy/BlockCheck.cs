@@ -293,6 +293,16 @@ public enum BlockKind
     /// </para>
     /// </remarks>
     LongHello,
+
+    /// <summary>
+    /// Рукопожатие и первые 16 КБ проходят, но дальше скорость потока жёстко режется ТСПУ (троттлинг).
+    /// </summary>
+    /// <remarks>
+    /// Поток не замолкает на 3 с целиком (поэтому не попадает в <see cref="Stall"/>), а цедится
+    /// крошечными порциями ниже 24 КБ/с после первых 16 КБ — страница или видео висят в браузере,
+    /// хотя простая проверка чтения без замера хвоста называла бы сайт «доступным».
+    /// </remarks>
+    Throttled,
 }
 
 /// <summary>Открывается ли имя — ступенью, без вида блокировки (<see cref="TargetReport.Reach"/>).</summary>
@@ -423,6 +433,21 @@ public sealed record ProbeOutcome
     /// <see cref="BlockKind.None"/>, но <see cref="TargetReport.Opens"/> = <c>false</c>.
     /// </remarks>
     public bool ServerError { get; init; }
+
+    /// <summary>
+    /// Поток не оборвался, но после первых 16 КБ скорость упала ниже порога троттлинга ТСПУ
+    /// (<see cref="BlockCheck.ThrottleMaxBytesPerSec"/>).
+    /// </summary>
+    public bool Throttled { get; init; }
+
+    /// <summary>Измеренная скорость хвоста после 16 КБ в КБ/с, когда сработал <see cref="Throttled"/>.</summary>
+    public double? TailKbps { get; init; }
+
+    /// <summary>
+    /// Чужой хост или адрес переадресации на порту 80 (заглушка провайдера по HTTP DPI);
+    /// <c>null</c> — перехвата по 80 порту не обнаружено.
+    /// </summary>
+    public string? HttpRedirectTarget { get; init; }
 
     public string Describe() => Ok
         ? "ок"
@@ -573,6 +598,23 @@ public sealed record TargetReport
     public ProbeOutcome? Quic { get; init; }
 
     /// <summary>
+    /// Уточнение при молчащем QUIC контрольной пробой с <see cref="BlockCheck.NameProbeNeutral"/>:
+    /// <c>true</c> — контрольное имя отвечает (QUIC режут по SNI),
+    /// <c>false</c> — контрольное тоже молчит (узел не держит QUIC либо UDP/443 закрыт по IP),
+    /// <c>null</c> — не проверялось.
+    /// </summary>
+    public bool? QuicBlockedByName { get; init; }
+
+    /// <summary>
+    /// Проблема доверия к сертификату (просрочен или недоверенный издатель вроде Russian Trusted CA).
+    /// На <see cref="Kind"/> и <see cref="Opens"/> не влияет — показывается спокойным почерком.
+    /// </summary>
+    public CertTrustIssue CertIssue { get; init; } = CertTrustIssue.None;
+
+    /// <summary>Подробность проблемы сертификата (<see cref="CertIssue"/>), если она есть.</summary>
+    public string? CertIssueDetail { get; init; }
+
+    /// <summary>
     /// Адреса из ответа DNS, на которых TCP прошёл, а TLS провалился, после чего
     /// сайт открылся на соседнем адресе пула (<see cref="Answered"/>).
     /// </summary>
@@ -677,6 +719,7 @@ public sealed record TargetReport
         BlockKind.TlsByAddress => "рукопожатие режут по адресу",
         BlockKind.Forbidden => "сайт отказал, причину не назвал",
         BlockKind.LongHello => "режут длинное приветствие браузера",
+        BlockKind.Throttled => "замедление после 16 КБ",
         _ => "нет адреса у имени",
     };
 
@@ -702,7 +745,7 @@ public sealed record TargetReport
         BlockKind.None when Data.BotWall || Data.ServerError => Reach.Unknown,
         BlockKind.None => Quic is { Ok: false } ? Reach.Limited : Reach.Open,
         BlockKind.NoAddress or BlockKind.Handshake or BlockKind.NotHttps => Reach.Unknown,
-        BlockKind.Stall or BlockKind.Forbidden => Reach.Limited,
+        BlockKind.Stall or BlockKind.Throttled or BlockKind.Forbidden => Reach.Limited,
         BlockKind.TlsDpi when EchHelloAccepted => Reach.Limited,
         _ => Reach.Closed,
     };
@@ -721,12 +764,15 @@ public sealed record TargetReport
         {
             BlockKind.None when Data.BotWall => "проверка на робота",
             BlockKind.None when Data.ServerError => Data.StatusCode is { } sc ? $"ошибка {sc}" : "сервер молчит",
-            BlockKind.None => Quic is { Ok: false } ? "QUIC молчит" : null,
+            BlockKind.None => Quic is { Ok: false }
+                ? (QuicBlockedByName == false ? "нет QUIC на узле" : "QUIC молчит")
+                : null,
             BlockKind.TlsDpi => "DPI по TLS",
             BlockKind.TunnelFailed => "туннель не довёз",
             BlockKind.ForeignFakeIp => "чужой VPN",
             BlockKind.RouterFakeIp => "подмена роутера",
             BlockKind.Stall => "заморозка",
+            BlockKind.Throttled => "замедление",
             BlockKind.HttpsPort => "порт 443 закрыт",
             BlockKind.Full => "закрыт полностью",
             BlockKind.Sinkhole => "заглушка",
@@ -821,6 +867,7 @@ public sealed record TargetReport
         BlockKind.RouterFakeIp => "на роутере (Podkop и подобные): поднять в нём VPN либо выключить подмену DNS — "
             + "десинк на ПК тут ни при чём",
         BlockKind.Stall => "другой рецепт десинка, иначе VPN",
+        BlockKind.Throttled => "другой рецепт десинка (подделка разрешённого имени), иначе VPN",
         BlockKind.HttpsPort => "только VPN",
         BlockKind.Full => "только VPN",
         BlockKind.Sinkhole => "только VPN",
@@ -861,7 +908,7 @@ public sealed record TargetReport
         BlockKind.TunnelFailed => "другой сервер подписки",
         BlockKind.ForeignFakeIp => "закрыть другой VPN-клиент",
         BlockKind.RouterFakeIp => "выключить подмену DNS на роутере",
-        BlockKind.Stall => "другой рецепт десинка или VPN",
+        BlockKind.Stall or BlockKind.Throttled => "другой рецепт десинка или VPN",
         BlockKind.HttpsPort or BlockKind.Full or BlockKind.Sinkhole => "только VPN",
         BlockKind.Dns => "другой DNS или снять пин",
         BlockKind.GeoBlock when PinFirst => "пин на посредника или VPN не в России",
@@ -928,17 +975,35 @@ public static class BlockCheck
 
     /// <summary>
     /// Минимальный объём данных в одном TCP-соединении, выше которого заморозка ТСПУ
-    /// уже успела бы сработать (12–28 КБ с запасом на заголовки и TLS).
+    /// уже успела бы сработать (12–40 КБ с запасом на заголовки и TLS).
     /// </summary>
     /// <remarks>
     /// Замер 23.12 на <c>reporank.net</c> (<c>104.21.16.1</c> / <c>104.21.32.1</c>):
     /// сжатый <c>/en/</c> весит 23 625 Б, CSS — 19 640 Б, JS — 17 614 Б, поэтому
     /// в отдельных сокетах все три проходили ниже порога, а в одном keep-alive
     /// соединении (как в Chrome по HTTP/2) поток замирал ровно на ~24 КБ.
-    /// Порог 36 КБ совпадает с пробой Discord CDN (<c>DiscordNodes</c>) и перекрывает
-    /// и раннюю (12–20 КБ), и позднюю (20–28 КБ) заморозку.
+    /// С 28.12 порог поднят с 36 КБ до 48 КБ, чтобы перекрывать и позднюю заморозку
+    /// вплоть до 40 КБ (<see cref="Signatures.LateFreezeTo"/>).
     /// </remarks>
-    internal const int FreezeProbeFloor = 36 * 1024;
+    internal const int FreezeProbeFloor = 48 * 1024;
+
+    /// <summary>Порог начала замера троттлинга ТСПУ: первые 16 КБ обычно идут без замедления.</summary>
+    internal const int ThrottleThresholdBytes = 16 * 1024;
+
+    /// <summary>Порог скорости хвоста после 16 КБ (24 КБ/с), ниже которого поток считается замедленным ТСПУ.</summary>
+    internal const double ThrottleMaxBytesPerSec = 24.0 * 1024;
+
+    /// <summary>Минимальная длительность хвоста после 16 КБ, чтобы отсечь случайные сетевые колебания.</summary>
+    internal static readonly TimeSpan ThrottleMinTailTime = TimeSpan.FromSeconds(2);
+
+    /// <summary>Порог досрочного завершения сильно замедленного потока, чтобы не тянуть 256 КБ полминуты.</summary>
+    internal static readonly TimeSpan ThrottleEarlyStopTime = TimeSpan.FromSeconds(4.5);
+
+    /// <summary>Минимальный объём хвоста после 16 КБ при обычном завершении ответа.</summary>
+    internal const int ThrottleMinTailBytes = 8 * 1024;
+
+    /// <summary>Минимальное число отдельных чтений хвоста (отсекает одиночную паузу генерации на сервере).</summary>
+    internal const int ThrottleMinTailReads = 3;
 
     /// <summary>Нейтральное чужое имя — для пробы «режут имя или адрес».</summary>
     /// <remarks>
@@ -988,6 +1053,7 @@ public static class BlockCheck
     {
         private readonly ConcurrentDictionary<IPAddress, Lazy<Task<(BlockKind Kind, string Said)>>> _names = new();
         private readonly ConcurrentDictionary<IPAddress, Lazy<Task<bool>>> _shortHello = new();
+        private readonly ConcurrentDictionary<IPAddress, Lazy<Task<ProbeOutcome?>>> _quicNeutral = new();
         private readonly ConcurrentDictionary<string, Lazy<Task<IReadOnlySet<string>>>> _doh = new(StringComparer.OrdinalIgnoreCase);
         private readonly Lazy<IReadOnlyList<NetZapret.Core.Diagnostics.OtherTunnel>> _foreignTunnels = new(
             () => NetZapret.Core.Diagnostics.OtherVpnScan.Tunnels(new SingBoxOptions().TunInterfaceName));
@@ -1013,6 +1079,15 @@ public static class BlockCheck
             CancellationToken cancellationToken)
         {
             var lazy = _shortHello.GetOrAdd(address, _ => new Lazy<Task<bool>>(() => probe(runToken)));
+            return lazy.Value.WaitAsync(cancellationToken);
+        }
+
+        internal Task<ProbeOutcome?> QuicNeutralForAsync(
+            IPAddress address,
+            Func<CancellationToken, Task<ProbeOutcome?>> probe,
+            CancellationToken cancellationToken)
+        {
+            var lazy = _quicNeutral.GetOrAdd(address, _ => new Lazy<Task<ProbeOutcome?>>(() => probe(runToken)));
             return lazy.Value.WaitAsync(cancellationToken);
         }
 
@@ -1067,10 +1142,11 @@ public static class BlockCheck
         Session? session = null,
         bool checkWithoutDesync = false)
     {
-        var report = await ProbeAsync(host, service, cancellationToken, throughTunnel, session: session);
+        var (report, alternateTlsIps) = await ProbeWithAlternatesAsync(
+            host, service, cancellationToken, throughTunnel, session: session);
 
         if (report.Kind != BlockKind.None)
-            report = await NamesAsync(report, cancellationToken, session);
+            report = await NamesAsync(report, cancellationToken, session, alternateTlsIps);
 
         if (report.Kind == BlockKind.Full && !report.Tunnelled && session?.HealthPort is not null)
             report = await ConfirmNotHttpsViaTunnelAsync(report, session, cancellationToken);
@@ -1398,7 +1474,8 @@ public static class BlockCheck
     private static async Task<TargetReport> NamesAsync(
         TargetReport report,
         CancellationToken cancellationToken,
-        Session? session = null)
+        Session? session = null,
+        IReadOnlyList<IPAddress>? alternateTlsIps = null)
     {
         // С общим именем ECH тот же адрес уже ответил — это и была проба
         // с чужим именем, и ответ известен: режут своё.
@@ -1410,29 +1487,106 @@ public static class BlockCheck
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        var (kind, said) = session is not null
-            ? await session.NamesForAsync(via, ct => AskNamesAsync(name => BrowserHello.AskAsync(via, name, Timeout, ct)), cancellationToken)
-            : await AskNamesAsync(name => BrowserHello.AskAsync(via, name, Timeout, cancellationToken));
+        Task<(BlockKind Kind, string Said)> AskAtAsync(IPAddress address) =>
+            session is not null
+                ? session.NamesForAsync(address, ct => AskNamesAsync(name => BrowserHello.AskAsync(address, name, Timeout, ct)), cancellationToken)
+                : AskNamesAsync(name => BrowserHello.AskAsync(address, name, Timeout, cancellationToken));
+
+        Task<bool> ShortHelloAtAsync(IPAddress address) =>
+            session is not null
+                ? session.ShortHelloForAsync(
+                    address,
+                    async ct => Reached(await BrowserHello.AskAsync(address, NameProbeNeutral, Timeout, ct, compact: true)),
+                    cancellationToken)
+                : CheckShortHelloDirectAsync(address, cancellationToken);
+
+        return await RefineNamesWithAlternatesAsync(
+            report, via, alternateTlsIps, AskAtAsync, ShortHelloAtAsync, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<bool> CheckShortHelloDirectAsync(IPAddress address, CancellationToken cancellationToken) =>
+        Reached(await BrowserHello.AskAsync(address, NameProbeNeutral, Timeout, cancellationToken, compact: true).ConfigureAwait(false));
+
+    /// <summary>
+    /// Уточняет «DPI по TLS» чужими именами на основном адресе <paramref name="via"/>, а если первый адрес
+    /// оказался заблокирован по IP (<see cref="BlockKind.TlsByAddress"/>) и есть запасные TCP-живые адреса
+    /// из DNS (<paramref name="alternateTlsIps"/>), проверяет чужие имена на них (до 2 адресов).
+    /// </summary>
+    /// <remarks>
+    /// На доменах с частичной блокировкой IP-пула (например, часть адресов Google/Cloudflare в бане по IP,
+    /// а соседний режут только по SNI) проверка одного первого адреса ошибочно приговаривала весь домен к VPN.
+    /// </remarks>
+    internal static async Task<TargetReport> RefineNamesWithAlternatesAsync(
+        TargetReport report,
+        IPAddress via,
+        IReadOnlyList<IPAddress>? alternateTlsIps,
+        Func<IPAddress, Task<(BlockKind Kind, string Said)>> askAt,
+        Func<IPAddress, Task<bool>> shortHelloAt,
+        CancellationToken cancellationToken)
+    {
+        var (kind, said) = await askAt(via).ConfigureAwait(false);
 
         // Чужие имена спрошены длинным приветствием и не прошли — «режут адрес».
         // Но если короткое с тем же чужим именем проходит, режут не адрес, а длину
         // (BlockKind.LongHello), и совет «только VPN» был бы неверен.
-        if (kind == BlockKind.TlsByAddress && CloudflareNet.Contains(via))
+        if (kind == BlockKind.TlsByAddress && CloudflareNet.Contains(via) && await shortHelloAt(via).ConfigureAwait(false))
         {
-            bool shortOk = session is not null
-                ? await session.ShortHelloForAsync(
-                    via,
-                    async ct => Reached(await BrowserHello.AskAsync(via, NameProbeNeutral, Timeout, ct, compact: true)),
-                    cancellationToken)
-                : Reached(await BrowserHello.AskAsync(via, NameProbeNeutral, Timeout, cancellationToken, compact: true));
-
-            if (shortOk)
+            return report with
             {
-                return report with
+                Kind = BlockKind.LongHello,
+                Tls = report.Tls with { Detail = Join(report.Tls.Detail, $"{said}; {ShortPassed}") },
+            };
+        }
+
+        if (kind == BlockKind.TlsByAddress && alternateTlsIps is { Count: > 0 })
+        {
+            var ipBlocked = new List<string>(report.TlsFailedAddresses);
+            void RememberBlocked(IPAddress ip)
+            {
+                var text = ip.ToString();
+                if (!ipBlocked.Contains(text, StringComparer.Ordinal))
+                    ipBlocked.Add(text);
+            }
+
+            RememberBlocked(via);
+
+            foreach (var altIp in alternateTlsIps.Where(a => !a.Equals(via)).Take(2))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var (altKind, altSaid) = await askAt(altIp).ConfigureAwait(false);
+
+                if (altKind is BlockKind.TlsDpi or BlockKind.TlsWhiteOnly)
                 {
-                    Kind = BlockKind.LongHello,
-                    Tls = report.Tls with { Detail = Join(report.Tls.Detail, $"{said}; {ShortPassed}") },
-                };
+                    return report with
+                    {
+                        Kind = altKind,
+                        Answered = altIp.ToString(),
+                        TlsFailedAddresses = ipBlocked,
+                        Tls = report.Tls with
+                        {
+                            Detail = Join(report.Tls.Detail,
+                                $"{via} режут по адресу, а на соседнем {altIp}: {altSaid}"),
+                        },
+                    };
+                }
+
+                if (altKind == BlockKind.TlsByAddress && CloudflareNet.Contains(altIp)
+                    && await shortHelloAt(altIp).ConfigureAwait(false))
+                {
+                    return report with
+                    {
+                        Kind = BlockKind.LongHello,
+                        Answered = altIp.ToString(),
+                        TlsFailedAddresses = ipBlocked,
+                        Tls = report.Tls with
+                        {
+                            Detail = Join(report.Tls.Detail,
+                                $"{via} режут по адресу, а на соседнем {altIp}: {altSaid}; {ShortPassed}"),
+                        },
+                    };
+                }
+
+                RememberBlocked(altIp);
             }
         }
 
@@ -1555,6 +1709,10 @@ public static class BlockCheck
         var pinFirst = CountryClosed.Covers(host) && PinnedTo(host, [address]) is null;
         (kind, data) = ClosedByCountry(kind, data, pinFirst);
 
+        var certIssue = walk.Spoof.Verdict == DnsVerdict.ForeignCertificate
+            ? CertTrustIssue.None
+            : walk.CertIssue;
+
         return new TargetReport
         {
             Host = host,
@@ -1565,6 +1723,8 @@ public static class BlockCheck
             Data = data,
             Kind = kind,
             Spoof = walk.Spoof,
+            CertIssue = certIssue,
+            CertIssueDetail = certIssue == CertTrustIssue.None ? null : walk.CertIssueDetail,
             Addresses = [address.ToString()],
             Answered = walk.Answered?.ToString(),
             PinFirst = pinFirst,
@@ -1731,6 +1891,10 @@ public static class BlockCheck
             };
         }
 
+        var certIssue = walk.Spoof.Verdict == DnsVerdict.ForeignCertificate
+            ? CertTrustIssue.None
+            : walk.CertIssue;
+
         return new TargetReport
         {
             Host = host,
@@ -1746,6 +1910,8 @@ public static class BlockCheck
             Data = data,
             Kind = kind,
             Spoof = walk.Spoof,
+            CertIssue = certIssue,
+            CertIssueDetail = certIssue == CertTrustIssue.None ? null : walk.CertIssueDetail,
             Tunnelled = true,
             ExpectedTunnel = true,
         };
@@ -1777,6 +1943,20 @@ public static class BlockCheck
     /// <param name="session">Разделяемый кэш одного прогона (DoH, список чужих туннелей).</param>
     /// <param name="fastVerdict">Быстрый ответ «открывается ли» без диагностических допросов при отказе (<see cref="CheckDirectOpensAsync"/>).</param>
     private static async Task<TargetReport> ProbeAsync(
+        string host,
+        string? service,
+        CancellationToken cancellationToken,
+        bool throughTunnel,
+        bool followed = false,
+        bool trial = false,
+        bool honestDns = false,
+        Session? session = null,
+        bool fastVerdict = false) =>
+        (await ProbeWithAlternatesAsync(
+            host, service, cancellationToken, throughTunnel,
+            followed, trial, honestDns, session, fastVerdict).ConfigureAwait(false)).Report;
+
+    private static async Task<(TargetReport Report, IReadOnlyList<IPAddress> AlternateTlsIps)> ProbeWithAlternatesAsync(
         string host,
         string? service,
         CancellationToken cancellationToken,
@@ -1832,7 +2012,7 @@ public static class BlockCheck
 
             if (honest.Count > 0)
             {
-                return new TargetReport
+                return (new TargetReport
                 {
                     Host = host,
                     Service = service,
@@ -1848,7 +2028,7 @@ public static class BlockCheck
                     // по нему видно, чего от имени ждали.
                     Tunnelled = false,
                     ExpectedTunnel = throughTunnel,
-                };
+                }, []);
             }
 
             if (v6Addresses.Count > 0)
@@ -1864,7 +2044,7 @@ public static class BlockCheck
                 // просто маркер зоны вроде akamai.net, и лечить нечего.
                 var alias = await DohCanonicalNameAsync(host, cancellationToken);
 
-                return new TargetReport
+                return (new TargetReport
                 {
                     Host = host,
                     Service = service,
@@ -1877,7 +2057,7 @@ public static class BlockCheck
                     Kind = alias is null ? BlockKind.NoAddress : BlockKind.BrokenCname,
                     Tunnelled = false,
                     ExpectedTunnel = throughTunnel,
-                };
+                }, []);
             }
         }
 
@@ -1886,7 +2066,7 @@ public static class BlockCheck
 
         if (real.All(IsStub))
         {
-            return new TargetReport
+            return (new TargetReport
             {
                 Host = host,
                 Service = service,
@@ -1907,7 +2087,7 @@ public static class BlockCheck
                 // он не является, и соединение по нему пошло бы напрямую.
                 Tunnelled = false,
                 ExpectedTunnel = throughTunnel,
-            };
+            }, []);
         }
 
         // Через туннель или мимо — решает адрес, в который разрешилось имя,
@@ -1926,6 +2106,7 @@ public static class BlockCheck
         // по нему подряд, как у браузера.
         var walk = await WalkAsync(host, real, cancellationToken, maxTargets: trial || fastVerdict ? 3 : 5);
         var tlsFailedAddresses = new List<string>();
+        var tlsFailedAlternateIps = new List<IPAddress>();
 
         // Если на первом ответившем по TCP адресе рукопожатие TLS сорвалось, а DNS
         // отдал несколько IPv4 (типично для Cloudflare / Discord / fandom.com: на одном
@@ -1948,6 +2129,7 @@ public static class BlockCheck
                     if (altWalk.Tls.Ok)
                     {
                         tlsFailedAddresses.AddRange(failedIps);
+                        tlsFailedAlternateIps.Clear();
                         walk = altWalk with
                         {
                             Tcp = originalSilent.Count > 0
@@ -1958,7 +2140,10 @@ public static class BlockCheck
                     }
 
                     if (altWalk.Tcp.Ok)
+                    {
                         failedIps.Add(altIp.ToString());
+                        tlsFailedAlternateIps.Add(altIp);
+                    }
                 }
             }
         }
@@ -2049,7 +2234,7 @@ public static class BlockCheck
             {
                 var missing = await DohCanonicalNameAsync(host, cancellationToken);
 
-                return new TargetReport
+                return (new TargetReport
                 {
                     Host = host,
                     Service = service,
@@ -2062,7 +2247,7 @@ public static class BlockCheck
                     Kind = missing is null ? BlockKind.NoAddress : BlockKind.BrokenCname,
                     Tunnelled = viaTunnel,
                     ExpectedTunnel = throughTunnel,
-                };
+                }, []);
             }
 
             // Адрес есть, но только домашний или петля — так записан сам домен:
@@ -2073,7 +2258,7 @@ public static class BlockCheck
             // адресу не пойдёт ни с какого сервера.
             if (PrivateOnly(exists) is { } home)
             {
-                return new TargetReport
+                return (new TargetReport
                 {
                     Host = host,
                     Service = service,
@@ -2084,7 +2269,7 @@ public static class BlockCheck
                     Kind = BlockKind.NoAddress,
                     Tunnelled = viaTunnel,
                     ExpectedTunnel = throughTunnel,
-                };
+                }, []);
             }
         }
 
@@ -2111,7 +2296,7 @@ public static class BlockCheck
 
             if (await FindWorkingAlternativeAsync(host, mine, cancellationToken) is { } alt)
             {
-                return new TargetReport
+                return (new TargetReport
                 {
                     Host = host,
                     Service = service,
@@ -2129,7 +2314,7 @@ public static class BlockCheck
                     // ни говорили правила.
                     Tunnelled = false,
                     ExpectedTunnel = throughTunnel,
-                };
+                }, []);
             }
         }
 
@@ -2142,15 +2327,15 @@ public static class BlockCheck
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var there = await ProbeAsync(
+            var (there, thereAlts) = await ProbeWithAlternatesAsync(
                 next, service, cancellationToken, throughTunnel,
                 followed: true, trial: trial, honestDns: honestDns, session: session, fastVerdict: fastVerdict);
 
-            return there with
+            return (there with
             {
                 Host = host,
                 Data = there.Data with { Detail = $"переадресует на {next}: {there.Data.Detail ?? there.Data.Describe()}" },
-            };
+            }, thereAlts);
         }
 
         // Закрыто по имени — а каким именем пойдёт браузер? С ECH открытым
@@ -2173,6 +2358,30 @@ public static class BlockCheck
         var quic = !viaTunnel && !trial && !fastVerdict && kind == BlockKind.None && !data.ServerError && offersHttp3 && answered is not null
             ? await QuicProbe.AskAsync(answered, host, Timeout, cancellationToken)
             : null;
+
+        // Если QUIC на целевом имени молчит — контрольная проба с нейтральным SNI
+        // (кэшируется по IP в сессии), чтобы отличить резку QUIC по имени от узла без QUIC / блока UDP/443 по IP.
+        bool? quicBlockedByName = null;
+        if (quic is { Ok: false } && !viaTunnel && !trial && !fastVerdict && answered is not null)
+        {
+            var neutralQuic = session is not null
+                ? await session.QuicNeutralForAsync(
+                    answered,
+                    ct => QuicProbe.AskAsync(answered, NameProbeNeutral, Timeout, ct),
+                    cancellationToken).ConfigureAwait(false)
+                : await QuicProbe.AskAsync(answered, NameProbeNeutral, Timeout, cancellationToken).ConfigureAwait(false);
+
+            if (neutralQuic is not null)
+            {
+                quicBlockedByName = neutralQuic.Ok;
+                quic = quic with
+                {
+                    Detail = Join(quic.Detail, neutralQuic.Ok
+                        ? $"с {NameProbeNeutral} QUIC отвечает — режут по имени"
+                        : $"с {NameProbeNeutral} тоже молчит — узел без QUIC или UDP 443 закрыт по адресу"),
+                };
+            }
+        }
 
         // Через туннель вердикт о подмене не выносится, и это важно.
         // Проксируемому имени движок выдаёт fakeip из 198.18.0.0/15,
@@ -2200,7 +2409,11 @@ public static class BlockCheck
         var pinFirst = !viaTunnel && !trial && CountryClosed.Covers(host) && PinnedTo(host, real) is null;
         (kind, data) = ClosedByCountry(kind, data, pinFirst);
 
-        return new TargetReport
+        var certIssue = spoof.Verdict == DnsVerdict.ForeignCertificate
+            ? CertTrustIssue.None
+            : walk.CertIssue;
+
+        return (new TargetReport
         {
             Host = host,
             Service = service,
@@ -2213,6 +2426,9 @@ public static class BlockCheck
             EchName = echName,
             EchHelloAccepted = echAccepted,
             Quic = quic,
+            QuicBlockedByName = quicBlockedByName,
+            CertIssue = certIssue,
+            CertIssueDetail = certIssue == CertTrustIssue.None ? null : walk.CertIssueDetail,
             Spoof = spoof,
 
             Addresses = shown,
@@ -2221,7 +2437,7 @@ public static class BlockCheck
             Tunnelled = viaTunnel,
             ExpectedTunnel = throughTunnel,
             PinFirst = pinFirst,
-        };
+        }, tlsFailedAlternateIps);
     }
 
     /// <summary>
@@ -2494,6 +2710,10 @@ public static class BlockCheck
         // не доставил» и причина «сторона не согласовала TLS 1.3 — это её
         // настройка, не фильтр». Так speedtest.net и nflxvideo.net числились
         // мёртвыми, работая.
+        // Замедление через туннель — это скорость сервера подписки, а не троттлинг ТСПУ.
+        if (throughTunnel && kind == BlockKind.Throttled)
+            return BlockKind.None;
+
         return throughTunnel && kind is BlockKind.TlsDpi or BlockKind.Stall
             or BlockKind.Full or BlockKind.HttpsPort
             ? BlockKind.TunnelFailed
@@ -2540,7 +2760,10 @@ public static class BlockCheck
             if (data.Refused)
                 return BlockKind.GeoBlock;
 
-            return data.Forbidden ? BlockKind.Forbidden : BlockKind.None;
+            if (data.Forbidden)
+                return BlockKind.Forbidden;
+
+            return data.Throttled ? BlockKind.Throttled : BlockKind.None;
         }
 
         if (tcp.Ok && tls.Reset)
@@ -2792,6 +3015,12 @@ public static class BlockCheck
         /// в том самом рукопожатии, которое мы и так проводим.
         /// </remarks>
         public DnsSpoofResult Spoof { get; init; } = DnsSpoofResult.Unknown;
+
+        /// <summary>Проблема доверия/срока сертификата (поймана в том же рукопожатии, без лишнего сокета).</summary>
+        public CertTrustIssue CertIssue { get; init; } = CertTrustIssue.None;
+
+        /// <summary>Описание проблемы сертификата.</summary>
+        public string? CertIssueDetail { get; init; }
     }
 
     /// <summary>
@@ -2894,10 +3123,16 @@ public static class BlockCheck
         bool allowRepeat = through is null && !real.Any(ip => TunnelHealth.IsFakeIp(ip));
         string? tlsVersion;
         DnsSpoofResult spoof;
+        CertTrustIssue certIssue = CertTrustIssue.None;
+        string? certIssueDetail = null;
         StreamProbeResult streamResult;
 
         using (var live = client)
-        using (var ssl = new SslStream(live.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true))
+        using (var ssl = new SslStream(live.GetStream(), leaveInnerStreamOpen: false, (_, cert, chain, errors) =>
+        {
+            (certIssue, certIssueDetail) = DnsSpoof.InspectCertificateTrust(cert, chain, errors);
+            return true;
+        }))
         {
             try
             {
@@ -2969,6 +3204,8 @@ public static class BlockCheck
             Tls = new ProbeOutcome { Ok = true, Elapsed = handshake.Elapsed },
             Version = tlsVersion,
             Spoof = spoof,
+            CertIssue = certIssue,
+            CertIssueDetail = certIssueDetail,
             Data = data,
         };
     }
@@ -3377,6 +3614,21 @@ public static class BlockCheck
                 wireBytes += asset.Outcome.Received ?? 0;
                 canReuse = asset.CanReuse;
 
+                if (asset.Outcome.Throttled)
+                {
+                    data = data with
+                    {
+                        Received = wireBytes,
+                        Throttled = true,
+                        TailKbps = asset.Outcome.TailKbps,
+                        Detail = $"страница {data.Received} Б прошла, {Shorten(assetPath)}: {asset.Outcome.Detail}",
+                        Assets = [],
+                        BotWall = false,
+                    };
+                    remaining.Clear();
+                    break;
+                }
+
                 if (wireBytes >= FreezeProbeFloor && !asset.Outcome.Refused && !asset.Outcome.Forbidden)
                 {
                     data = data with
@@ -3429,7 +3681,18 @@ public static class BlockCheck
             if (repeat.Outcome.Ok)
             {
                 wireBytes += repeat.Outcome.Received ?? 0;
-                if (wireBytes >= FreezeProbeFloor)
+                if (repeat.Outcome.Throttled)
+                {
+                    data = data with
+                    {
+                        Received = wireBytes,
+                        Throttled = true,
+                        TailKbps = repeat.Outcome.TailKbps,
+                        Detail = $"повторный запрос в том же соединении: {repeat.Outcome.Detail}",
+                        Assets = [],
+                    };
+                }
+                else if (wireBytes >= FreezeProbeFloor)
                 {
                     // Повторный GET той же капчи не доказывает доступность самого сайта —
                     // BotWall снимается только настоящим подресурсом (шаг 2 / WeighAssetsAsync).
@@ -3461,6 +3724,34 @@ public static class BlockCheck
         return result.Outcome;
     }
 
+    /// <summary>
+    /// Оценивает, замедлен ли поток ТСПУ после первых 16 КБ: требует минимум 3 отдельных чтения,
+    /// длительность хвоста не менее 2 с и скорость хвоста строго ниже 24 КБ/с (при достаточном объёме
+    /// хвоста либо длительности от 4,5 с). Малые страницы и короткий серверный TTFB не срабатывают.
+    /// </summary>
+    internal static (bool Throttled, double? TailKbps) EvaluateTailThrottle(
+        int totalBytes,
+        int bytesAtThreshold,
+        TimeSpan tailElapsed,
+        int tailReads)
+    {
+        if (totalBytes <= ThrottleThresholdBytes || bytesAtThreshold < ThrottleThresholdBytes)
+            return (false, null);
+
+        int tailBytes = totalBytes - bytesAtThreshold;
+        if (tailBytes <= 0 || tailReads < ThrottleMinTailReads || tailElapsed < ThrottleMinTailTime)
+            return (false, null);
+
+        if (tailBytes < ThrottleMinTailBytes && tailElapsed < ThrottleEarlyStopTime)
+            return (false, null);
+
+        double bps = tailBytes / tailElapsed.TotalSeconds;
+        if (bps >= ThrottleMaxBytesPerSec)
+            return (false, null);
+
+        return (true, Math.Round(bps / 1024.0, 1));
+    }
+
     private static async Task<BodyReadResult> ReadBodyCoreAsync(
         Stream stream,
         string host,
@@ -3473,6 +3764,10 @@ public static class BlockCheck
     {
         var stopwatch = Stopwatch.StartNew();
         int total = 0;
+        TimeSpan? passed16KbAt = null;
+        int bytesAt16Kb = 0;
+        int tailReads = 0;
+        bool earlyThrottleStop = false;
 
         try
         {
@@ -3665,6 +3960,29 @@ public static class BlockCheck
 
                 total += read;
 
+                if (passed16KbAt is null)
+                {
+                    if (total >= ThrottleThresholdBytes)
+                    {
+                        passed16KbAt = stopwatch.Elapsed;
+                        bytesAt16Kb = total;
+                    }
+                }
+                else
+                {
+                    tailReads++;
+                    var tailElapsed = stopwatch.Elapsed - passed16KbAt.Value;
+                    if (tailElapsed >= ThrottleEarlyStopTime && tailReads >= ThrottleMinTailReads)
+                    {
+                        var (slow, _) = EvaluateTailThrottle(total, bytesAt16Kb, tailElapsed, tailReads);
+                        if (slow)
+                        {
+                            earlyThrottleStop = true;
+                            break;
+                        }
+                    }
+                }
+
                 if (!headersParsed)
                 {
                     int take = (int)Math.Min(read, HeaderCap - headerAcc.Length);
@@ -3833,12 +4151,19 @@ public static class BlockCheck
                 wall = LooksLikeBotCheck(VisibleText(html));
             }
 
+            var (throttled, tailKbps) = !refused && !forbidden && !challenged && !rateLimited && !serverError
+                && !wall && moved is null && passed16KbAt is { } at16
+                    ? EvaluateTailThrottle(total, bytesAt16Kb, stopwatch.Elapsed - at16, tailReads)
+                    : (false, (double?)null);
+
             var outcome = new ProbeOutcome
             {
                 Ok = true,
                 Refused = refused,
                 Forbidden = forbidden,
                 ServerError = serverError,
+                Throttled = throttled,
+                TailKbps = tailKbps,
                 Elapsed = stopwatch.Elapsed,
                 Detail = refused
                     ? region is not null
@@ -3854,16 +4179,18 @@ public static class BlockCheck
                         ? $"сервер сайта ответил ошибкой {status} — связь исправна, неполадка на стороне сайта"
                     : wall
                         ? $"вместо сайта — проверка на робота, {total} Б: саму страницу проба не видит"
+                    : throttled
+                        ? $"скорость после 16 КБ упала до {tailKbps:0.#} КБ/с ({total} Б за {stopwatch.Elapsed.TotalSeconds:0.0} с)"
                         : promised is { } size ? $"{total} из {size} Б" : $"{total} Б",
                 Received = total,
                 StatusCode = status,
                 Moved = moved,
-                Assets = assets,
+                Assets = throttled ? [] : assets,
                 BotWall = wall,
                 OffersHttp3 = offersHttp3,
             };
 
-            bool canReuse = keepAlive && framedComplete && !serverClose && total < EnoughBytes;
+            bool canReuse = keepAlive && framedComplete && !serverClose && !earlyThrottleStop && !throttled && total < EnoughBytes;
             return new BodyReadResult(outcome, sameHostPath, canReuse, TimedOut: false, CleanEof: cleanEof);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -3959,6 +4286,18 @@ public static class BlockCheck
                     ServerError = false,
                     Detail = $"страница {data.Received} Б прошла, {Shorten(path)}: {asset.Detail}",
                     Assets = [],
+                };
+            }
+
+            if (asset.Ok && asset.Throttled)
+            {
+                return data with
+                {
+                    Throttled = true,
+                    TailKbps = asset.TailKbps,
+                    Detail = $"страница {data.Received} Б прошла, {Shorten(path)}: {asset.Detail}",
+                    Assets = [],
+                    BotWall = false,
                 };
             }
 
@@ -4856,19 +5195,27 @@ public static class BlockCheck
             var stream = client.GetStream();
             await stream.WriteAsync(request, ioTimeout.Token).ConfigureAwait(false);
 
-            var buffer = new byte[512];
+            var buffer = new byte[1024];
             int read = await stream.ReadAsync(buffer, ioTimeout.Token).ConfigureAwait(false);
 
             if (read <= 0)
                 return new ProbeOutcome { Ok = false, Elapsed = stopwatch.Elapsed, Detail = "пустой ответ" };
 
             var head = System.Text.Encoding.ASCII.GetString(buffer, 0, read);
+            var statusLine = head.Split('\r')[0];
+            var status = ParseStatus(buffer, read);
+            var location = HeaderValue(buffer, read, "Location");
+            var foreignRedirect = DetectForeignHttpRedirect(host, status, location);
 
             return new ProbeOutcome
             {
                 Ok = head.StartsWith("HTTP/", StringComparison.Ordinal),
                 Elapsed = stopwatch.Elapsed,
-                Detail = head.Split('\r')[0],
+                StatusCode = status,
+                HttpRedirectTarget = foreignRedirect,
+                Detail = foreignRedirect is not null
+                    ? $"{statusLine} → заглушка {foreignRedirect}"
+                    : statusLine,
             };
         }
         catch (OperationCanceledException) when (effectiveCaller.IsCancellationRequested)
@@ -4886,6 +5233,51 @@ public static class BlockCheck
             };
         }
     }
+
+    /// <summary>
+    /// Распознаёт DPI-редирект провайдера на порту 80 (когда порт 443 закрыт):
+    /// HTTP 3xx на чужой домен по незашифрованному <c>http://</c> либо по характерным
+    /// признакам заглушки оператора (<c>warning.rt.ru</c>, <c>blocked.mgts.ru</c> и т. п.).
+    /// </summary>
+    internal static string? DetectForeignHttpRedirect(string host, int? status, string? location)
+    {
+        if (status is not (301 or 302 or 303 or 307 or 308) || string.IsNullOrWhiteSpace(location))
+            return null;
+
+        var raw = location.Trim();
+        if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri)
+            || uri.Scheme is not ("http" or "https")
+            || string.IsNullOrWhiteSpace(uri.Host))
+        {
+            return null;
+        }
+
+        var fromSite = NetZapret.Core.Connections.WatchEntry.SiteOf(host.Trim().TrimEnd('.'));
+        var toHost = uri.Host.TrimEnd('.');
+        var toSite = NetZapret.Core.Connections.WatchEntry.SiteOf(toHost);
+
+        if (string.Equals(fromSite, toSite, StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        // Обычные сайты с порта 80 перенаправляют на https://; перенаправление по http:// на чужой домен
+        // либо на адрес со словами заглушки/блокировки при закрытом 443 — почерк HTTP DPI.
+        if (uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) || LooksLikeIspStubUri(uri))
+            return toHost.ToLowerInvariant();
+
+        return null;
+    }
+
+    private static bool LooksLikeIspStubUri(Uri uri)
+    {
+        var full = (uri.Host + uri.PathAndQuery).ToLowerInvariant();
+        return IspStubMarkers.Any(full.Contains);
+    }
+
+    private static readonly string[] IspStubMarkers =
+    [
+        "block", "warning", "rkn", "eais", "zapret", "fz139", "restrict",
+        "forbidden", "stub", "captive", "unpaid", "balance", "law", "blackhole",
+    ];
 
     /// <summary>
     /// Переводит отказ на язык, на котором о нём можно думать.

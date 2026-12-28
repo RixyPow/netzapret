@@ -66,7 +66,10 @@ public sealed record SiteFixResult(
         Applied is { } mode
             ? $" → записан маршрут {(Special == RouteSpecial.ServicePin ? "ServicePin" : Special == RouteSpecial.RelayPin ? "RelayPin" : mode.ToString())}"
                 + (Dns is { Length: > 0 } d ? $" (dns: {d})" : string.Empty)
-        : Pinned is { } spare ? $" → прибит к запасному адресу Cloudflare {spare}"
+        : Pinned is { } spare
+            ? CloudflareNet.Contains(spare)
+                ? $" → прибит к запасному адресу Cloudflare {spare}"
+                : $" → прибит к соседнему адресу {spare}"
         : Ours is { } section ? $" → закрывает наш десинк: {section}, маршрут не менялся"
         : " → маршрут не менялся";
 }
@@ -553,6 +556,13 @@ public static class SiteFixer
             solution = hostSolution.Solution;
         }
 
+        bool canSubnetNeighbour = !syntheticProbe && !cloudflare && write
+            && System.Net.IPAddress.TryParse(now.Answered ?? now.Addresses.FirstOrDefault(), out var candidateBadIp)
+            && candidateBadIp.AddressFamily == AddressFamily.InterNetwork
+            && !DnsSpoof.IsPrivate(candidateBadIp)
+            && !DnsSpoof.IsSinkhole(candidateBadIp)
+            && !TunnelHealth.IsFakeIp(candidateBadIp);
+
         // Для синтетической пробы (probe.discord.media) DNS/пины в hosts бессмысленны:
         // реальные голосовые серверы выдаются под звонок, а у самой пробы нет DNS-записи.
         // Для маршрутов по IP-списку (recipes == false) и явных запретов DNS и пин посредника тоже не применимы.
@@ -560,7 +570,9 @@ public static class SiteFixer
             cloudflare: !syntheticProbe && cloudflare,
             servicePin: !syntheticProbe && solution is not null,
             relay: !syntheticProbe && allowRelay && recipes && settings.Mode != OperatingMode.ProxyStrict,
-            dns: !syntheticProbe && allowDns && recipes && settings.Mode != OperatingMode.ProxyStrict);
+            dns: !syntheticProbe && allowDns && recipes && settings.Mode != OperatingMode.ProxyStrict,
+            subnetNeighbour: canSubnetNeighbour,
+            smallWindow: !syntheticProbe && settings.NeedsDesync);
 
         // Сайт отвечает проверкой на робота, а скриптов своей зоны у неё нет
         // или они малы для заморозки: судить не по чему. Другие пути увидели бы ту же
@@ -664,9 +676,10 @@ public static class SiteFixer
         IReadOnlyList<string>? DebugSnapshot() => debug.Count > 0 ? debug : null;
         var plannedSteps = plan.Steps
             .Where(s => (recipes || s.Kind is not (RouteTry.Recipes or RouteTry.Dns))
-                && (write || s.Kind != RouteTry.CloudflareSpare))
+                && (write || s.Kind is not (RouteTry.CloudflareSpare or RouteTry.SubnetNeighbour)))
             .ToList();
         SiteFixResult? deferredDnsAdvice = null;
+        string? smallWindowNote = null;
 
         for (int stepIndex = 0; stepIndex < plannedSteps.Count; stepIndex++)
         {
@@ -675,6 +688,16 @@ public static class SiteFixer
 
             switch (step.Kind)
             {
+                case RouteTry.SmallWindow:
+                {
+                    if (await TrySmallWindowAsync(host, now, state, settings, steps, progress, cancellationToken, trialCtx)
+                        is { } swNote)
+                    {
+                        smallWindowNote = swNote;
+                    }
+                    break;
+                }
+
                 case RouteTry.Dns:
                 {
                     if (await TryDnsAsync(host, now, route, decision.Rule?.Recipe, decision.Rule?.Dns,
@@ -743,7 +766,7 @@ public static class SiteFixer
                 {
                     var skipRecipe = route == RoutingMode.Desync ? decision.Rule?.Recipe : null;
                     if (await TryDesyncAsync(host, step, state, settings, steps, progress, cancellationToken,
-                        skipRecipe: skipRecipe, targetIp: syntheticIp, syntheticProbe: syntheticProbe, trialCtx: trialCtx) is not { } desync)
+                        skipRecipe: skipRecipe, targetIp: syntheticIp, syntheticProbe: syntheticProbe, trialCtx: trialCtx, baseline: now) is not { } desync)
                     {
                         break;
                     }
@@ -784,6 +807,47 @@ public static class SiteFixer
                         + $"Cloudflare {spare} он открывается. Прибил {host} к {spare} в hosts — с десинком, "
                         + "действует уже сейчас. Снять — на вкладке «Файл hosts».",
                         Pinned: spare, DebugLines: DebugSnapshot());
+                }
+
+                case RouteTry.SubnetNeighbour:
+                {
+                    var badIpText = now.Answered ?? now.Addresses.FirstOrDefault();
+                    if (!System.Net.IPAddress.TryParse(badIpText, out var badIp))
+                        break;
+
+                    var skipIps = now.Addresses
+                        .Concat(now.Answered is { Length: > 0 } a ? [a] : Array.Empty<string>())
+                        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                    progress?.Report($"Ищу рабочий соседний адрес для {host} в подсети {badIp}/24…");
+                    var outcome = await SubnetNeighbourProbe.ProbeAsync(host, badIp, skipIps, cancellationToken).ConfigureAwait(false);
+                    if (outcome.Details.Count > 0)
+                        debug.AddRange(outcome.Details);
+
+                    if (outcome.Match is not { } hit)
+                    {
+                        var reason = outcome.TcpAlive == 0
+                            ? $"опрошено {outcome.ProbedTcp} соседей в /24 — ни один не ответил на 443"
+                            : $"ответили {outcome.TcpAlive} из {outcome.ProbedTcp}, проверено {outcome.VerifiedCandidates} — подходящий сертификат не нашёлся";
+                        steps.Add(new("соседи в /24", false, reason, RouteTry.SubnetNeighbour));
+                        break;
+                    }
+
+                    var neighbourIp = hit.Address.ToString();
+                    steps.Add(new($"соседний адрес {neighbourIp}", true,
+                        $"сертификат совпал, открывается (TCP {hit.TcpElapsed.TotalMilliseconds:0} мс)", RouteTry.SubnetNeighbour));
+
+                    if (Pin(host, neighbourIp) is { } failed)
+                    {
+                        steps.Add(new("пин в hosts", false, failed, RouteTry.SubnetNeighbour));
+                        break;
+                    }
+
+                    return new(host, steps, null, false,
+                        $"{host} режут по адресу {badIp}, а соседний адрес {neighbourIp} в той же /24 "
+                        + $"предъявляет сертификат {host} и открывается. Прибил {host} к {neighbourIp} в hosts — "
+                        + "с десинком, действует уже сейчас. Снять — на вкладке «Файл hosts».",
+                        Pinned: neighbourIp, DebugLines: DebugSnapshot());
                 }
 
                 case RouteTry.ServicePin when solution is not null:
@@ -915,11 +979,16 @@ public static class SiteFixer
             return deferredDnsAdvice with { DebugLines = DebugSnapshot() };
 
         var tried = string.Join("; ", steps.Select(s => $"{s.Path} — {s.Detail}"));
-        var advice = plan.Advice
+        var advice = smallWindowNote
+            ?? plan.Advice
             ?? (settings.TunnelCarriesRoutes ? "Возможно, лежит сам сайт." : "Включите туннель — через VPN он, возможно, откроется.");
 
+        var notOpenedPrefix = smallWindowNote is not null
+            ? $"{host} не удалось открыть постоянным маршрутом без малого окна ({tried}), но {smallWindowNote}"
+            : $"{host} не открылся ни одним путём ({tried}). Маршрут не менял. {advice}";
+
         return new(host, steps, null, false,
-            $"{host} не открылся ни одним путём ({tried}). Маршрут не менял. {advice}",
+            notOpenedPrefix,
             Advice: advice,
             DebugLines: debug.Count > 0 ? debug : null);
     }
@@ -1130,6 +1199,13 @@ public static class SiteFixer
 
         if (IsIpBlock(now.Kind))
         {
+            string? swNote = null;
+            if (now.Kind == BlockKind.TlsByAddress && settings.NeedsDesync)
+            {
+                swNote = await TrySmallWindowAsync(host, now, state, settings, steps, progress, cancellationToken, trialCtx)
+                    .ConfigureAwait(false);
+            }
+
             DnsProbeOutcome? dnsOutcome = null;
             List<string>? debug = null;
 
@@ -1173,7 +1249,17 @@ public static class SiteFixer
                 RecordIpBlockDnsStep(dnsOutcome, steps.Add);
             }
 
-            return BuildIpBlockRecipePickResult(host, now, settings, dnsOutcome, steps, debug);
+            var ipResult = BuildIpBlockRecipePickResult(host, now, settings, dnsOutcome, steps, debug);
+            if (swNote is not null && ipResult.Dns is null)
+            {
+                return ipResult with
+                {
+                    Summary = $"{host}: это не жёсткий бан IP, а фильтр по ответу TLS (16 03 03) — {swNote}",
+                    Advice = swNote,
+                };
+            }
+
+            return ipResult;
         }
 
         if (now.Kind is BlockKind.GeoBlock or BlockKind.Forbidden)
@@ -1183,7 +1269,7 @@ public static class SiteFixer
                 Advice: "Выберите путь «Через VPN» или пин посредника в «Маршрутах».");
         }
 
-        if (now.Kind is not (BlockKind.TlsDpi or BlockKind.Stall or BlockKind.TlsWhiteOnly or BlockKind.LongHello))
+        if (now.Kind is not (BlockKind.TlsDpi or BlockKind.Stall or BlockKind.Throttled or BlockKind.TlsWhiteOnly or BlockKind.LongHello))
         {
             var remedy = now.Remedy();
             return new(host, steps, null, false,
@@ -1193,7 +1279,7 @@ public static class SiteFixer
 
         // Если сайт уже идёт под десинком и рвётся на рукопожатии / первых байтах —
         // сначала проверим, не мешает ли ему сам десинк (как в общем подборе RoutePlan).
-        if (!aroundTunnel && route == RoutingMode.Desync && now.Kind is BlockKind.TlsDpi or BlockKind.Stall)
+        if (!aroundTunnel && route == RoutingMode.Desync && now.Kind is BlockKind.TlsDpi or BlockKind.Stall or BlockKind.Throttled)
         {
             progress?.Report($"Пробую {host} напрямую, без десинка…");
             var direct = await TryShieldedAsync(host, keep: false, state, settings, cancellationToken, syntheticIp, syntheticProbe, trialCtx).ConfigureAwait(false);
@@ -1213,7 +1299,7 @@ public static class SiteFixer
         {
             var presetStep = new RoutePlanStep(RouteTry.Preset, [], "десинк пресета");
             if (await TryDesyncAsync(host, presetStep, state, settings, steps, progress, cancellationToken, aroundTunnel,
-                targetIp: syntheticIp, syntheticProbe: syntheticProbe, trialCtx: trialCtx, aroundSession: aroundSession).ConfigureAwait(false) is { } presetOk)
+                targetIp: syntheticIp, syntheticProbe: syntheticProbe, trialCtx: trialCtx, aroundSession: aroundSession, baseline: now).ConfigureAwait(false) is { } presetOk)
             {
                 return new(host, steps, null, true,
                     $"{host} открывается с десинком пресета ({presetOk.Detail}) — отдельный рецепт не нужен.",
@@ -1237,7 +1323,7 @@ public static class SiteFixer
         var skipRecipe = !aroundTunnel && route == RoutingMode.Desync ? decision.Rule?.Recipe : null;
 
         if (await TryDesyncAsync(host, recipesStep, state, settings, steps, progress, cancellationToken, aroundTunnel, skipRecipe,
-            targetIp: syntheticIp, syntheticProbe: syntheticProbe, trialCtx: trialCtx, aroundSession: aroundSession).ConfigureAwait(false) is { } found)
+            targetIp: syntheticIp, syntheticProbe: syntheticProbe, trialCtx: trialCtx, aroundSession: aroundSession, baseline: now).ConfigureAwait(false) is { } found)
         {
             return new(host, steps, null, true,
                 $"{host} открывается с рецептом «{found.Title}» ({found.Detail}).",
@@ -1724,6 +1810,159 @@ public static class SiteFixer
     }
 
     /// <summary>
+    /// Признак того, что поддельный пакет рецепта долетел до самого сервера, а не отвалился на DPI:
+    /// сервер ответил TLS-ошибкой согласования (<see cref="ProbeOutcome.Unsupported"/> / <see cref="BlockKind.Handshake"/>)
+    /// либо мгновенным сбросом там, где без рецепта была тишина. В таком случае стоит сразу
+    /// поднять в очереди чистые разрезы без подделок (<c>!recipe.Fakes</c>).
+    /// </summary>
+    internal static bool FakeLikelyReachedServer(
+        CatalogRecipe recipe,
+        TargetReport? trial,
+        TargetReport? baseline)
+    {
+        if (!recipe.Fakes || trial is null || trial.Opens || !trial.Tcp.Ok || trial.Tls.Ok)
+            return false;
+
+        if (trial.Tls.Unsupported || trial.Kind == BlockKind.Handshake)
+            return true;
+
+        bool baselineWasSilent = baseline is { Tcp.Ok: true, Tls.Ok: false, Tls.Reset: false };
+        return baselineWasSilent
+            && trial.Tls.Reset
+            && trial.Tls.Elapsed < TimeSpan.FromMilliseconds(500);
+    }
+
+    /// <summary>
+    /// Признак того, что рецепт с <c>syndata</c> сломал само TCP-соединение (SYN) на живом адресе.
+    /// </summary>
+    internal static bool SyndataBrokeTcp(
+        CatalogRecipe recipe,
+        TargetReport? trial,
+        TargetReport? baseline) =>
+        trial is { Tcp.Ok: false }
+        && baseline is { Tcp.Ok: true }
+        && recipe.Functions.Any(f => f.Contains("syndata", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Устойчиво переносит оставшиеся чистые рецепты без подделок (<c>!r.Fakes</c>)
+    /// в начало хвоста очереди (начиная с <paramref name="nextIndex"/>), сохраняя относительный порядок.
+    /// </summary>
+    internal static bool PrioritizePlainRecipes(List<CatalogRecipe> queue, int nextIndex)
+    {
+        if (nextIndex < 0 || nextIndex >= queue.Count)
+            return false;
+
+        var plain = new List<CatalogRecipe>();
+        var fakes = new List<CatalogRecipe>();
+
+        for (int i = nextIndex; i < queue.Count; i++)
+        {
+            if (queue[i].Fakes)
+                fakes.Add(queue[i]);
+            else
+                plain.Add(queue[i]);
+        }
+
+        if (plain.Count == 0 || fakes.Count == 0)
+            return false;
+
+        int pos = nextIndex;
+        foreach (var r in plain)
+            queue[pos++] = r;
+        foreach (var r in fakes)
+            queue[pos++] = r;
+
+        return true;
+    }
+
+    /// <summary>
+    /// Пробует малое окно TCP (<c>nz_first2:syn:always</c> + <c>nz_first2</c>) на IP-адресе,
+    /// получившем <see cref="BlockKind.TlsByAddress"/>: отличает фильтр по первому пакету ответа
+    /// сервера (<c>16 03 03</c>) от жёсткого бана IP. Возвращает текст вывода при успехе, иначе <c>null</c>.
+    /// </summary>
+    private static async Task<string?> TrySmallWindowAsync(
+        string host,
+        TargetReport now,
+        SupervisorState state,
+        AppSettings settings,
+        StepLog steps,
+        IProgress<string>? progress,
+        CancellationToken cancellationToken,
+        TrialContext? trialCtx)
+    {
+        var ipText = now.Answered ?? now.Addresses.FirstOrDefault();
+        if (!System.Net.IPAddress.TryParse(ipText, out var ip))
+            return null;
+
+        if (trialCtx?.TrialBrokenReason is { Length: > 0 } priorFailure)
+        {
+            steps.Add(new("малое окно TLS (nz_first2)", false, priorFailure, RouteTry.SmallWindow));
+            return null;
+        }
+
+        if (WhyNoTrial(state, Environment.IsPrivilegedProcess) is { } why)
+        {
+            if (trialCtx is not null)
+                trialCtx.TrialBrokenReason = why;
+            steps.Add(new("малое окно TLS (nz_first2)", false, why, RouteTry.SmallWindow));
+            return null;
+        }
+
+        var ctx = trialCtx ?? new TrialContext(settings);
+        if (!ctx.TryLoad(out var paths, out var preset, out _))
+            return null;
+
+        var line = WinwsCommandLine.SmallWindowProbeLine(preset, ip, paths.Root);
+        if (line is null)
+            return null;
+
+        progress?.Report($"Проверяю {host} ({ip}) с малым окном TCP — вдруг это фильтр по ответу TLS…");
+
+        await RecipeTrial.TrialGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var (trial, failure) = await RecipeTrial.StartRawAsync(paths, line, cancellationToken).ConfigureAwait(false);
+            if (trial is null)
+            {
+                var err = failure ?? "пробный winws2 не поднялся";
+                ctx.TrialBrokenReason = err;
+                steps.Add(new("малое окно TLS (nz_first2)", false, err, RouteTry.SmallWindow));
+                return null;
+            }
+
+            await using (trial)
+            {
+                var report = await BlockCheck.TrialAtAsync(host, ip, cancellationToken).ConfigureAwait(false);
+
+                if (report.Opens || report.Tls.Ok)
+                {
+                    bool isYoutube = host.EndsWith(".googlevideo.com", StringComparison.OrdinalIgnoreCase)
+                        || host.EndsWith(".youtube.com", StringComparison.OrdinalIgnoreCase)
+                        || host.Equals("youtube.com", StringComparison.OrdinalIgnoreCase);
+
+                    var detail = report.Opens
+                        ? $"открылся с малым окном TCP (2 Б) — фильтр по ответу TLS (16 03 03), а не бан IP ({Said(report)})"
+                        : $"рукопожатие TLS прошло с малым окном TCP (2 Б) — фильтр по ответу TLS (16 03 03) ({Said(report)})";
+
+                    steps.Add(new("малое окно TLS (nz_first2)", true, detail, RouteTry.SmallWindow));
+
+                    return isYoutube
+                        ? $"на адресе {ip} стоит фильтр по ответу TLS (16 03 03), а не бан IP: с малым окном TCP (2 Б) он открылся. Запустите «Автонастройку YouTube» на вкладке «Десинк» (добавляет подсеть в nz_first2)."
+                        : $"на адресе {ip} стоит фильтр по ответу TLS (16 03 03), а не жёсткий бан IP: с малым окном TCP (2 Б) он открылся. Для обычного сайта используйте другой DNS, соседний IP или VPN (либо пресет с малым окном).";
+                }
+
+                steps.Add(new("малое окно TLS (nz_first2)", false,
+                    $"с малым окном тоже не прошло ({Said(report)}) — подтверждён блок по IP", RouteTry.SmallWindow));
+                return null;
+            }
+        }
+        finally
+        {
+            RecipeTrial.TrialGate.Release();
+        }
+    }
+
+    /// <summary>
     /// Пробует десинк пробным winws2: пресет целиком либо рецепты по очереди; первый открывший — ответ.
     /// </summary>
     private static async Task<(string? Id, string Title, string Detail)?> TryDesyncAsync(
@@ -1741,7 +1980,8 @@ public static class SiteFixer
         int budget = RecipeBudget,
         bool syntheticProbe = false,
         TrialContext? trialCtx = null,
-        BlockCheck.Session? aroundSession = null)
+        BlockCheck.Session? aroundSession = null,
+        TargetReport? baseline = null)
     {
         string presetLabel = targetLabel is null ? "десинк пресета" : $"{targetLabel} + десинк пресета";
         string label = step.Kind == RouteTry.Preset
@@ -1788,23 +2028,29 @@ public static class SiteFixer
             return outcome.Works ? (null, "десинк пресета", outcome.Detail) : null;
         }
 
-        var runnable = SelectRecipesToTry(
+        // Берём всю очередь годных рецептов без ранней обрезки, чтобы при обнаружении
+        // «подделка дошла до сервера» поднять чистые разрезы (multidisorder / tls-multisplit-sni)
+        // даже из второй половины WhiteNameOrder, сохраняя общий лимит попыток budget.
+        var queue = SelectRecipesToTry(
             step.Recipes,
             skipRecipe,
             providers is null ? null : r => RecipeCatalog.Check(r, preset, providers).Runnable,
-            budget);
+            budget: int.MaxValue).ToList();
 
         var presetZones = ctx.GetZones();
         var ports = PresetPorts.ForDomains(presetZones, [bare]);
         var companions = PresetCompanions.ForDomains(presetZones, [bare]);
+        int maxTries = Math.Min(budget, queue.Count);
         int tried = 0;
+        bool prioritizedPlain = false;
 
-        foreach (var recipe in runnable)
+        for (int i = 0; i < queue.Count && tried < maxTries; i++)
         {
+            var recipe = queue[i];
             cancellationToken.ThrowIfCancellationRequested();
             progress?.Report(targetLabel is null
-                ? $"Пробую {host} с рецептом «{recipe.Title}» ({++tried} из {runnable.Count})…"
-                : $"Пробую {host} через {targetLabel} с рецептом «{recipe.Title}» ({++tried} из {runnable.Count})…");
+                ? $"Пробую {host} с рецептом «{recipe.Title}» ({++tried} из {maxTries})…"
+                : $"Пробую {host} через {targetLabel} с рецептом «{recipe.Title}» ({++tried} из {maxTries})…");
 
             var profile = new OwnDesyncProfile
             {
@@ -1815,11 +2061,29 @@ public static class SiteFixer
             };
 
             var outcome = await TrialAsync(paths, preset, profile, host, cancellationToken, aroundTunnel, targetIp, syntheticProbe, aroundSession);
+            var detail = outcome.Detail;
+
+            if (!outcome.Works && !outcome.Broken)
+            {
+                if (SyndataBrokeTcp(recipe, outcome.Report, baseline))
+                {
+                    detail += " (syndata сломала SYN на живом адресе)";
+                }
+                else if (!prioritizedPlain && FakeLikelyReachedServer(recipe, outcome.Report, baseline))
+                {
+                    if (PrioritizePlainRecipes(queue, i + 1))
+                    {
+                        prioritizedPlain = true;
+                        detail += "; подделка дошла до сервера — пробую чистые разрезы без подделок";
+                    }
+                }
+            }
+
             var stepPath = targetLabel is null ? $"рецепт «{recipe.Title}»" : $"{targetLabel} + рецепт «{recipe.Title}»";
-            steps.Add(new(stepPath, outcome.Works, outcome.Detail, RouteTry.Recipes, recipe.Title));
+            steps.Add(new(stepPath, outcome.Works, detail, RouteTry.Recipes, recipe.Title));
 
             if (outcome.Works)
-                return (recipe.Id, recipe.Title, outcome.Detail);
+                return (recipe.Id, recipe.Title, detail);
 
             // Пробный winws2 не поднялся вовсе — дальше будет то же самое.
             if (outcome.Broken)
@@ -1833,7 +2097,7 @@ public static class SiteFixer
     }
 
     /// <summary>Одна проба пробным winws2; <c>Broken</c> — сам winws2 не поднялся.</summary>
-    private static async Task<(bool Works, string Detail, bool Broken)> TrialAsync(
+    private static async Task<(bool Works, string Detail, bool Broken, TargetReport? Report)> TrialAsync(
         ZapretPaths paths,
         ZapretPreset preset,
         OwnDesyncProfile? recipe,
@@ -1855,7 +2119,7 @@ public static class SiteFixer
             var (trial, failure) = await RecipeTrial.StartAsync(paths, preset, recipe, cancellationToken);
 
             if (trial is null)
-                return (false, failure ?? "пробный winws2 не поднялся", true);
+                return (false, failure ?? "пробный winws2 не поднялся", true, null);
 
             await using (trial)
             {
@@ -1868,7 +2132,7 @@ public static class SiteFixer
                 if (syntheticProbe)
                     report = NormalizeSyntheticProbeReport(report);
 
-                return (report.Opens, Said(report), false);
+                return (report.Opens, Said(report), false, report);
             }
         }
         finally
@@ -2334,11 +2598,11 @@ public static class SiteFixer
                         continue;
                     }
 
-                    // Для 200/206/403 вычитываем до 36 КБ со сторожем 3 с, чтобы поймать заморозку 24 КБ
+                    // Для 200/206/403 вычитываем до 48 КБ со сторожем 3 с, чтобы поймать заморозку 16–40 КБ
                     // на выходе VPN и отличить Cloudflare-капчу на 403 от бана дата-центра.
                     if (code is not (204 or 304) && (code < 300 || code == 403))
                     {
-                        var (body, bytes, stalled, readErr) = await ReadTunnelBodyAsync(response.Content, 36 * 1024, cancellationToken).ConfigureAwait(false);
+                        var (body, bytes, stalled, readErr) = await ReadTunnelBodyAsync(response.Content, 48 * 1024, cancellationToken).ConfigureAwait(false);
                         if (stalled)
                             return new("через VPN", false, $"поток замер через VPN на {bytes} Б", RouteTry.Vpn);
                         if (readErr is not null)
@@ -2945,7 +3209,7 @@ public static class SiteFixer
                 continue;
 
             var effectiveKind = cand.Report.Kind;
-            if (effectiveKind != BlockKind.Stall)
+            if (effectiveKind is not (BlockKind.Stall or BlockKind.Throttled))
             {
                 progress?.Report($"Проверяю, режут ли {cand.Address} ({cand.Label}) по адресу или по имени…");
                 var (tlsKind, tlsDetail) = await BlockCheck.ClassifyTlsAtAsync(ip, cancellationToken).ConfigureAwait(false);
@@ -2958,7 +3222,7 @@ public static class SiteFixer
             }
             else
             {
-                debug.Add($"dns+десинк {cand.Label} ({cand.Address}): заморозка после TLS — пробую рецепты");
+                debug.Add($"dns+десинк {cand.Label} ({cand.Address}): заморозка/замедление после TLS — пробую рецепты");
             }
 
             var targetLabel = $"DNS {cand.Label} ({cand.Address})";
@@ -3247,7 +3511,7 @@ public static class SiteFixer
         bool hasNonPassRecipe = !string.IsNullOrWhiteSpace(existingRecipe)
             && !existingRecipe.Trim().Equals(RecipeCatalog.Pass, StringComparison.OrdinalIgnoreCase);
 
-        foreach (var cand in desyncCandidates.OrderBy(c => c.Report.Kind == BlockKind.Stall ? 0 : 1).Take(MaxComboCandidates))
+        foreach (var cand in desyncCandidates.OrderBy(c => c.Report.Kind is BlockKind.Stall or BlockKind.Throttled ? 0 : 1).Take(MaxComboCandidates))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (trialCtx?.TrialBrokenReason is not null)
@@ -3261,7 +3525,7 @@ public static class SiteFixer
                 effectiveKind = BlockKind.TlsDpi;
                 debug.Add($"пин сервиса {cand.Address}: открывается без десинка — подбираю совместимый рецепт");
             }
-            else if (effectiveKind != BlockKind.Stall)
+            else if (effectiveKind is not (BlockKind.Stall or BlockKind.Throttled))
             {
                 progress?.Report($"Проверяю, режут ли адрес пина {cand.Address} по IP или по имени…");
                 var (tlsKind, tlsDetail) = await BlockCheck.ClassifyTlsAtAsync(cand.Ip, cancellationToken).ConfigureAwait(false);
@@ -3274,7 +3538,7 @@ public static class SiteFixer
             }
             else
             {
-                debug.Add($"пин сервиса {cand.Address}: заморозка после TLS — пробую рецепты");
+                debug.Add($"пин сервиса {cand.Address}: заморозка/замедление после TLS — пробую рецепты");
             }
 
             var targetLabel = $"пин сервиса {cand.Address}";

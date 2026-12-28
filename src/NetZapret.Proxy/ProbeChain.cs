@@ -66,7 +66,7 @@ public static class ProbeChain
             stages.Add(Port80Stage(report.Http));
 
         if (report.Quic is { } quic)
-            stages.Add(QuicStage(quic));
+            stages.Add(QuicStage(quic, report.QuicBlockedByName));
 
         return stages;
     }
@@ -214,6 +214,8 @@ public static class ProbeChain
             var version = ShortTlsVersion(report.Version);
             var detail = (report.Version ?? "рукопожатие прошло")
                 + (report.Tls.Elapsed > TimeSpan.Zero ? $" за {Ms(report.Tls.Elapsed)}" : string.Empty);
+            if (report.CertIssue != CertTrustIssue.None && !string.IsNullOrWhiteSpace(report.CertIssueDetail))
+                detail += $"; {report.CertIssueDetail}";
             return new("TLS", StageTone.Ok, version, detail);
         }
 
@@ -252,6 +254,16 @@ public static class ProbeChain
             var label = report.Data.Received is { } b and > 0 ? FormatBytes(b) : "обрыв";
             return new("Данные", StageTone.Bad, label,
                 report.Data.Detail ?? "поток оборвался после рукопожатия");
+        }
+
+        if (report.Kind == BlockKind.Throttled)
+        {
+            passed = true;
+            var label = report.Data.TailKbps is { } kbps
+                ? string.Format(CultureInfo.InvariantCulture, "{0:0.#} КБ/с", kbps).Replace('.', ',')
+                : "медленно";
+            return new("Данные", StageTone.Warn, label,
+                report.Data.Detail ?? "скорость потока резко упала после 16 КБ");
         }
 
         if (!report.Data.Ok)
@@ -326,6 +338,12 @@ public static class ProbeChain
 
     private static ProbeStage Port80Stage(ProbeOutcome http)
     {
+        if (http.HttpRedirectTarget is { Length: > 0 } target)
+        {
+            var detail = $"порт 80 перенаправляет на чужой адрес ({target}) — похоже на заглушку провайдера";
+            return new("Порт 80", StageTone.Bad, "редирект", detail, Side: true);
+        }
+
         if (http.Ok)
         {
             var time = http.Elapsed > TimeSpan.Zero ? Ms(http.Elapsed) : string.Empty;
@@ -339,7 +357,7 @@ public static class ProbeChain
             http.Detail ?? "порт 80 не отвечает", Side: true);
     }
 
-    private static ProbeStage QuicStage(ProbeOutcome quic)
+    private static ProbeStage QuicStage(ProbeOutcome quic, bool? blockedByName = null)
     {
         if (quic.Ok)
         {
@@ -350,7 +368,14 @@ public static class ProbeChain
             return new("QUIC", StageTone.Ok, time, detail, Side: true);
         }
 
-        return new("QUIC", StageTone.Warn, "молчит",
+        var label = blockedByName switch
+        {
+            true => "по имени",
+            false => "нет на узле",
+            null => "молчит",
+        };
+
+        return new("QUIC", StageTone.Warn, label,
             quic.Detail ?? "сайт объявил HTTP/3, но QUIC не отвечает", Side: true);
     }
 

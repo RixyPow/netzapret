@@ -231,7 +231,11 @@ internal static class SiteFix
                 break;
 
             case null when result.Pinned is { } spare:
-                fix.Outcome(FixProgress.Glyphs.Ok, "Accent", $"{result.Host} прибит к запасному адресу Cloudflare {spare}",
+                var isCf = NetZapret.Proxy.CloudflareNet.Contains(spare);
+                fix.Outcome(FixProgress.Glyphs.Ok, "Accent",
+                    isCf
+                        ? $"{result.Host} прибит к запасному адресу Cloudflare {spare}"
+                        : $"{result.Host} прибит к соседнему адресу {spare}",
                     "На своём адресе сайт режут, на запасном открывается. Действует уже сейчас; снять — на вкладке «Файл hosts».");
                 break;
 

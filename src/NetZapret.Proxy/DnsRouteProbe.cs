@@ -103,12 +103,12 @@ public static class DnsRouteProbe
 
     /// <summary>
     /// Годится ли новый адрес от другого DNS для пробы «другой DNS + десинк (пресет или рецепт)»:
-    /// TCP встал, но рукопожатие сорвалось или поток замёрз (не отказ сайта, не стена робота и не закрытый порт).
+    /// TCP встал, но рукопожатие сорвалось или поток замёрз/замедлился (не отказ сайта, не стена робота и не закрытый порт).
     /// </summary>
     public static bool CanTryDesyncOn(TargetReport report) =>
         report.Tcp.Ok
         && !report.BehindBotWall
-        && report.Kind is BlockKind.TlsDpi or BlockKind.Stall or BlockKind.TlsWhiteOnly;
+        && report.Kind is BlockKind.TlsDpi or BlockKind.Stall or BlockKind.Throttled or BlockKind.TlsWhiteOnly;
 
     /// <summary>
     /// Собирает списки кандидатов DNS (быстрая первая волна и расширенный запас для <c>Dns</c>/<c>Sinkhole</c>).

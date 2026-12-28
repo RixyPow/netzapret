@@ -462,6 +462,12 @@ public partial class CheckView : UserControl
     /// <summary>Сравнение текущего прогона с предыдущим сохранённым отчётом.</summary>
     private static BlockCheckComparison? _comparison;
 
+    /// <summary>Сравнение парного A/B-прогона «без обхода → с обходом».</summary>
+    private static AbComparison? _abComparison;
+
+    /// <summary>Снимок свидетелей сети (captive portal и 3 российских сайта), если проверялся.</summary>
+    private static NetworkWitnessReport? _witness;
+
     private ICollectionView? _view;
     private readonly System.Windows.Threading.DispatcherTimer _searchDebounce = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private CancellationTokenSource? _viewLife;
@@ -542,6 +548,7 @@ public partial class CheckView : UserControl
             ShowTiles();
 
             RunButton.IsEnabled = !_running;
+            AbButton.IsEnabled = !_running;
             StopButton.IsEnabled = _running;
             StopButton.Visibility = _running ? Visibility.Visible : Visibility.Collapsed;
             BypassDesyncCheck.IsChecked = _bypassDesync;
@@ -768,7 +775,28 @@ public partial class CheckView : UserControl
     /// <summary>Обстановка замера одной строкой — для полосы под шапкой.</summary>
     private static string? _setupLine;
 
-    private async void OnRun(object sender, RoutedEventArgs e)
+    private async void OnRun(object sender, RoutedEventArgs e) =>
+        await ExecuteRunAsync(abMode: false);
+
+    private async void OnRunAb(object sender, RoutedEventArgs e)
+    {
+        if (_running)
+            return;
+
+        var state = await Task.Run(() => SupervisorState.Load(SupervisorState.DefaultPath));
+        bool running = state is not null && state.IsSupervisorAlive();
+        bool keepsProbesOut = state?.Services.FirstOrDefault(s => s.Name == "winws2") is { KeepsProbesOut: true };
+
+        if (!running || !keepsProbesOut)
+        {
+            Say("Режим «С обходом и без» требует запущенного десинка с портами пробы (режим «Десинк» или «Гибрид»).");
+            return;
+        }
+
+        await ExecuteRunAsync(abMode: true);
+    }
+
+    private async Task ExecuteRunAsync(bool abMode)
     {
         bool running = false;
         bool interrupted = false;
@@ -778,7 +806,7 @@ public partial class CheckView : UserControl
         {
             running = ShowSetup();
             _measuredWithEngines = running;
-            _measuredBypassDesync = _bypassDesync;
+            _measuredBypassDesync = !abMode && _bypassDesync;
 
             Collected.Clear();
             _markers.Clear();
@@ -796,10 +824,14 @@ public partial class CheckView : UserControl
             _discordProbe = null;
             _tgProbe = null;
             _comparison = null;
+            _abComparison = null;
+            _witness = null;
             _lastBypasses = null;
-            _setupLine = _measuredBypassDesync
-                ? "Прогон мимо десинка (порты пробы) — видно чистую сеть провайдера"
-                : null;
+            _setupLine = abMode
+                ? "A/B-прогон: без обхода (порты пробы) → с обходом, без остановки движков"
+                : _measuredBypassDesync
+                    ? "Прогон мимо десинка (порты пробы) — видно чистую сеть провайдера"
+                    : null;
             _selected = null;
             View.ShowPanel(null);
             View.ShowSetup(running);
@@ -811,6 +843,7 @@ public partial class CheckView : UserControl
             _running = true;
 
             View.RunButton.IsEnabled = false;
+            View.AbButton.IsEnabled = false;
             View.StopButton.IsEnabled = true;
             View.StopButton.Visibility = Visibility.Visible;
             View.BypassDesyncCheck.IsEnabled = false;
@@ -884,12 +917,14 @@ public partial class CheckView : UserControl
                 return;
             }
 
-            Say(_target is not null
-                ? $"Проверяю «{_target.Describe}»: {targets.Count} имён, по каждому четыре пробы."
-                : _deep
-                    ? $"Полная проверка: {targets.Count} имён, по два с каждой части, "
-                      + "по каждому четыре пробы."
-                    : $"Проверяю {targets.Count} — по каждому четыре пробы.");
+            Say(abMode
+                ? $"A/B-проверка ({targets.Count} имён): сначала без обхода (порты пробы), затем с обходом."
+                : _target is not null
+                    ? $"Проверяю «{_target.Describe}»: {targets.Count} имён, по каждому четыре пробы."
+                    : _deep
+                        ? $"Полная проверка: {targets.Count} имён, по два с каждой части, "
+                          + "по каждому четыре пробы."
+                        : $"Проверяю {targets.Count} — по каждому четыре пробы.");
 
             // Обстановка выясняется до проб, а не после. Мёртвый туннель
             // обесценивает вердикты по проксируемым именам, и знать об этом
@@ -898,6 +933,14 @@ public partial class CheckView : UserControl
 
             bool canProbeWithoutDesync = !_measuredBypassDesync && running && settings.NeedsDesync
                 && SupervisorState.Load(SupervisorState.DefaultPath)?.Services.FirstOrDefault(s => s.Name == "winws2") is { KeepsProbesOut: true };
+
+            IReadOnlyList<TargetReport>? withoutBypass = null;
+            if (abMode)
+            {
+                Say($"A/B (1/2) без обхода: проверяю {targets.Count}…");
+                withoutBypass = await RunWithoutBypassPassAsync(targets, token);
+                Say($"A/B (2/2) с обходом: проверяю {targets.Count}…");
+            }
 
             // Основной прогон идёт отдельно от тяжёлых фоновых проб YouTube/Discord/Telegram:
             // раньше они стартовали залпом в одну секунду (8 слотов + 14 задач VideoNodes +
@@ -909,8 +952,11 @@ public partial class CheckView : UserControl
                 running && settings.TunnelCarriesRoutes,
                 token,
                 bypassDesync: _measuredBypassDesync,
-                checkWithoutDesync: canProbeWithoutDesync,
+                checkWithoutDesync: !abMode && canProbeWithoutDesync,
                 desyncActive: running && settings.NeedsDesync && !_measuredBypassDesync);
+
+            if (abMode && withoutBypass is not null)
+                _abComparison = BlockCheckDiff.CompareAb(withoutBypass, _reports);
 
             if (!_measuredBypassDesync && VideoNodes.Concerns(targets.Select(t => t.Host)))
             {
@@ -963,6 +1009,7 @@ public partial class CheckView : UserControl
             }
 
             View.RunButton.IsEnabled = true;
+            View.AbButton.IsEnabled = true;
             View.StopButton.IsEnabled = false;
             View.StopButton.Visibility = Visibility.Collapsed;
             View.BypassDesyncCheck.IsEnabled = true;
@@ -987,6 +1034,41 @@ public partial class CheckView : UserControl
                 Journal.Write("проверка", "не удалось сохранить отчёт: " + ex.GetBaseException().Message);
             }
         }
+    }
+
+    private async Task<IReadOnlyList<TargetReport>> RunWithoutBypassPassAsync(
+        IReadOnlyList<(string Host, string Service)> targets,
+        CancellationToken cancellationToken)
+    {
+        using var slots = new SemaphoreSlim(Parallelism);
+        var session = new BlockCheck.Session(cancellationToken);
+        var bag = new System.Collections.Concurrent.ConcurrentBag<TargetReport>();
+        int done = 0;
+
+        var tasks = targets.Select(target => Task.Run(async () =>
+        {
+            await slots.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var report = await BlockCheck.ProbeAroundTunnelAsync(
+                    target.Host, target.Service, desync: false, cancellationToken, session).ConfigureAwait(false);
+                bag.Add(report);
+
+                int n = Interlocked.Increment(ref done);
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    if (!cancellationToken.IsCancellationRequested)
+                        Say($"A/B (1/2) без обхода: {n} из {targets.Count}…");
+                });
+            }
+            finally
+            {
+                slots.Release();
+            }
+        }, cancellationToken));
+
+        await Task.WhenAll(tasks);
+        return bag.ToList();
     }
 
     /// <summary>
@@ -1192,6 +1274,14 @@ public partial class CheckView : UserControl
                 foreach (var line in tp.Lines)
                     text.AppendLine("  " + line);
             }
+        }
+
+        if (_abComparison is { Total: > 0 } ab)
+        {
+            text.AppendLine();
+            text.AppendLine("СРАВНЕНИЕ A/B (БЕЗ ОБХОДА → С ОБХОДОМ)");
+            text.AppendLine(new string('-', 78));
+            text.AppendLine(ab.Describe(maxPerGroup: 30));
         }
 
         if (_comparison is { CommonHosts: > 0 } cmp)
@@ -1900,13 +1990,39 @@ public partial class CheckView : UserControl
             .Select(r => r.Host)
             .ToList();
 
+        // При массовом отказе (или если упали все прямые цели прогона) проверяем
+        // физический канал (captive portal + 3 российских свидетеля), чтобы отличить
+        // сбой интернета/оплаты от поломки обхода. На здоровых прогонах не тратит время.
+        var directReports = reportsSnapshot.Where(r => !r.Tunnelled).ToList();
+        int directSilent = directReports.Count(r => r.Kind is BlockKind.Full or BlockKind.HttpsPort);
+        bool needWitness = (directReports.Count >= Signatures.MassFloor && directSilent * 2 > directReports.Count)
+            || (directReports.Count > 0 && directReports.All(r => r.Kind is BlockKind.Full or BlockKind.HttpsPort or BlockKind.Dns or BlockKind.TlsByAddress));
+
+        if (needWitness && _work is { IsCancellationRequested: false } witnessWork)
+        {
+            Say("Проверяю канал провайдера и российских свидетелей…");
+            try
+            {
+                _witness = await NetworkWitness.CheckAsync(witnessWork.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                _witness = null;
+            }
+            catch (Exception)
+            {
+                _witness = null;
+            }
+        }
+
         // Разбор почерков, спорящих правил, журнала движка и файла hosts — одним
         // заходом в пуле: раньше Summarise трижды читал hosts и лог в потоке окна.
         var bypassesSnapshot = _lastBypasses;
+        var witnessSnapshot = _witness;
         var summaryData = await Task.Run(() =>
         {
             var hosts = ReadHosts();
-            var findings = Signatures.Find(reportsSnapshot, hosts, videoSnapshot, bypassesSnapshot);
+            var findings = Signatures.Find(reportsSnapshot, hosts, videoSnapshot, bypassesSnapshot, witnessSnapshot);
             var conflicts = engine is not null ? RouteConflicts.Find(engine.RuleSet) : [];
             var complaints = lost.Count > 0 ? EngineLog.Complaints(lost, path: null, since: logMark) : [];
             var pinnedList = Pinned(reportsSnapshot, hosts);
@@ -1919,6 +2035,33 @@ public partial class CheckView : UserControl
         });
 
         _comparison = summaryData.comparison;
+
+        if (_abComparison is { Total: > 0 } ab)
+        {
+            var abLines = new List<string>();
+            if (ab.OpenedByBypass.Count > 0)
+                abLines.Add("Открылись с обходом: " + string.Join(", ", ab.OpenedByBypass.Take(6).Select(x => x.Split(' ')[0]))
+                    + (ab.OpenedByBypass.Count > 6 ? $" и ещё {ab.OpenedByBypass.Count - 6}" : string.Empty));
+            if (ab.BrokenByBypass.Count > 0)
+                abLines.Add("Сломались обходом: " + string.Join(", ", ab.BrokenByBypass.Take(6).Select(x => x.Split(' ')[0]))
+                    + (ab.BrokenByBypass.Count > 6 ? $" и ещё {ab.BrokenByBypass.Count - 6}" : string.Empty));
+            if (ab.StillClosed.Count > 0)
+                abLines.Add("Остались закрыты: " + string.Join(", ", ab.StillClosed.Take(6).Select(x => x.Split(' ')[0]))
+                    + (ab.StillClosed.Count > 6 ? $" и ещё {ab.StillClosed.Count - 6}" : string.Empty));
+
+            var abBrush = ab.BrokenByBypass.Count > 0
+                ? (Brush)FindResource("Danger")
+                : ab.OpenedByBypass.Count > 0 ? (Brush)FindResource("Accent") : (Brush)FindResource("Muted");
+
+            sections.Insert(0, new SectionRow(
+                ab.SummaryLine,
+                string.Join("\n", abLines),
+                abBrush)
+            {
+                Tip = ab.Describe(maxPerGroup: 15),
+                Report = ab.Describe(maxPerGroup: 30),
+            });
+        }
 
         // Почерки — то, чего одно имя не покажет: байты до обрыва, адрес
         // из hosts, общий узел у нескольких имён (Signatures, 14.10). Сразу
@@ -2909,7 +3052,25 @@ public partial class CheckView : UserControl
 
         lines.Add(new("QUIC", report.Quic is not { } quic
             ? "не проверялся"
-            : quic.Ok ? "отвечает" : "молчит — браузер ждёт его и подвисает"));
+            : quic.Ok
+                ? "отвечает"
+                : report.QuicBlockedByName switch
+                {
+                    true => "режется по имени — поможет подделка QUIC или отключение QUIC в браузере",
+                    false => "узел не отвечает по QUIC (или UDP 443 закрыт по адресу) — подделка по имени не поможет",
+                    null => "молчит — браузер ждёт его и подвисает",
+                }));
+
+        if (report.CertIssue != CertTrustIssue.None && !report.Spoof.Spoofed)
+        {
+            lines.Add(new("Сертификат",
+                report.CertIssueDetail ?? (report.CertIssue == CertTrustIssue.Expired
+                    ? "срок действия сертификата истёк"
+                    : "недоверенный издатель")));
+        }
+
+        if (report.Http.HttpRedirectTarget is { Length: > 0 } httpRedirect)
+            lines.Add(new("Порт 80", $"перенаправляет на заглушку {httpRedirect}"));
 
         if (report.TlsFailedAddresses.Count > 0)
             lines.Add(new("Битые IP (TLS)", string.Join(", ", report.TlsFailedAddresses) + " — на них рвался TLS, открыл соседний IP"));
@@ -3623,7 +3784,7 @@ public partial class CheckView : UserControl
             return;
 
         bool stacked = width < 900;
-        bool headerWrapped = width < 960;
+        bool headerWrapped = width < 1120;
         bool compactTiles = width < 720;
         bool mediumPanel = width < 1180;
         double tableWidth = stacked ? width : width - (mediumPanel ? 300 : 360) - 16;

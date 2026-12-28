@@ -1928,4 +1928,33 @@ public sealed class AuditWave3BinariesCrossTests : IDisposable
             }
         }
     }
+
+    [Fact]
+    public void SmallWindowProbeLine_PassesWinws2DryRunAndWinDivertCompile()
+    {
+        var repoRoot = FindRepoRoot();
+        var winws2Exe = FindWinws2Exe();
+        if (repoRoot is null || winws2Exe is null)
+            return;
+
+        var staged = StageZapretRoot(repoRoot);
+        var winDivertDir = Path.Combine(repoRoot, "vendor", "zapret-gui", "exe");
+        var winDivertDll = Path.Combine(winDivertDir, "WinDivert.dll");
+        var presetPath = Path.Combine(repoRoot, "presets", "Universal V15.txt");
+        if (!File.Exists(presetPath))
+            presetPath = Directory.GetFiles(Path.Combine(repoRoot, "presets"), "*.txt").First();
+
+        var preset = new PresetReader().Load(presetPath);
+        var args = WinwsCommandLine.SmallWindowProbeLine(preset, IPAddress.Parse("173.194.164.241"), staged);
+        Assert.NotNull(args);
+
+        var (exitCode, output) = RunWinws2DryRun(winws2Exe, winDivertDir, staged, args!);
+        AssertCleanWinws2Output("SmallWindowProbeLine", exitCode, output, args!);
+
+        var filter = ExtractWinDivertFilter(output);
+        Assert.False(string.IsNullOrWhiteSpace(filter), "SmallWindowProbeLine: не найден windivert filter в выводе --dry-run");
+        Assert.Contains("39100", filter!, StringComparison.Ordinal);
+        AssertWinDivertFilterCompiles(winDivertDll, "SmallWindowProbeLine", filter!);
+        _output.WriteLine($"SmallWindowProbeLine --dry-run OK ({args!.Count} args, filter {filter!.Length} chars)");
+    }
 }

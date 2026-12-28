@@ -123,6 +123,53 @@ public static class Doctor
         return sections;
     }
 
+    /// <summary>
+    /// Преобразует результат живой проверки физического канала (<see cref="NetworkWitness"/>)
+    /// в раздел диагностики (вызывается отдельно от быстрого локального <see cref="Run"/>).
+    /// </summary>
+    public static DoctorSection NetworkFromWitness(NetworkWitnessReport witness)
+    {
+        var lines = new List<DoctorCheck>();
+
+        if (witness.CaptivePortal.Detected)
+        {
+            lines.Add(UserBad(
+                $"Сеть перехватывает запросы (captive portal): {witness.CaptivePortal.Detail}. "
+                + "Откройте обычный HTTP-сайт в браузере, чтобы завершить вход в Wi-Fi или оплатить интернет."));
+        }
+        else
+        {
+            lines.Add(Ok("Перехвата на страницу входа или оплаты (captive portal) не обнаружено."));
+        }
+
+        if (witness.RussianWitnesses.Count > 0)
+        {
+            if (witness.LooksLikeProviderOutage)
+            {
+                var failed = string.Join(", ", witness.RussianWitnesses.Select(w => w.Host));
+                lines.Add(UserBad(
+                    $"Российские свидетели ({failed}) не ответили напрямую мимо обхода — похоже, лежит сам канал провайдера или роутер."));
+            }
+            else if (witness.RussianAliveCount < witness.RussianWitnesses.Count)
+            {
+                var okList = string.Join(", ", witness.RussianWitnesses.Where(w => w.Ok).Select(w => w.Host));
+                var badList = string.Join(", ", witness.RussianWitnesses.Where(w => !w.Ok).Select(w => w.Host));
+                lines.Add(Warn($"Канал провайдера нестабилен: ответили {okList}, но не ответили {badList}."));
+            }
+            else
+            {
+                var okList = string.Join(", ", witness.RussianWitnesses.Select(w => $"{w.Host} ({w.Elapsed.TotalMilliseconds:0} мс)"));
+                lines.Add(Ok($"Канал провайдера жив (мимо обхода): {okList}."));
+            }
+        }
+
+        return new DoctorSection("Канал провайдера", lines);
+    }
+
+    /// <summary>Живая проверка канала провайдера (captive portal и 3 российских свидетеля) мимо обхода.</summary>
+    public static async Task<DoctorSection> CheckNetworkAsync(CancellationToken cancellationToken) =>
+        NetworkFromWitness(await NetworkWitness.CheckAsync(cancellationToken).ConfigureAwait(false));
+
     /// <summary>Итог одной строкой — тот, что окно пишет над списком.</summary>
     public static string Verdict(IReadOnlyList<DoctorSection> sections)
     {

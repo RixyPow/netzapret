@@ -193,7 +193,7 @@ public sealed class SameSiteRedirectTests
     {
         var requests = new List<string>();
         var htmlBytes = Encoding.UTF8.GetBytes("<link rel=\"stylesheet\" href=\"/assets/app.css\">" + new string('a', 23_000));
-        var cssBytes = new byte[19_000];
+        var cssBytes = new byte[28_000];
         Array.Fill(cssBytes, (byte)'c');
 
         var result = await RunOnLoopbackAsync(

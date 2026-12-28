@@ -71,7 +71,7 @@ try
         "voice" or "голос" => Voice(),
         "youtube" or "ютуб" => await DispatchYoutubeAsync(args.Skip(1).ToList(), ct),
         "discord" or "дискорд" => await DispatchDiscordAsync(args.Skip(1).ToList(), ct),
-        "doctor" or "диагностика" => DoctorCommand(),
+        "doctor" or "диагностика" => await DoctorCommand(args.Skip(1).ToList(), ct),
         "watch" or "наблюдение" => await Watch(args.Skip(1).ToList(), ct),
         null or "help" or "--help" or "-h" => Help(),
         _ => Unknown(command),
@@ -518,9 +518,13 @@ async Task<int> Watch(List<string> options, CancellationToken token)
 
 // Те же проверки, что раздел «Диагностика» окна и doctor.txt в отчёте.
 // Права не проверяются: nz идёт без администратора намеренно.
-int DoctorCommand()
+async Task<int> DoctorCommand(List<string> arguments, CancellationToken token)
 {
-    var sections = Doctor.Run(AppSettings.Load(AppSettings.DefaultPath), elevation: false);
+    bool checkNet = arguments.RemoveAll(a => a is "--net" or "--network") > 0;
+    var sections = Doctor.Run(AppSettings.Load(AppSettings.DefaultPath), elevation: false).ToList();
+
+    if (checkNet)
+        sections.Add(await Doctor.CheckNetworkAsync(token));
 
     Console.Write(Doctor.Describe(sections));
 
@@ -1268,79 +1272,147 @@ async Task<int> CheckSite(List<string> arguments, CancellationToken token)
 {
     bool flaky = arguments.RemoveAll(a => a is "--flaky" or "--3x") > 0;
     bool direct = arguments.RemoveAll(a => a is "--direct" or "--no-desync") > 0;
+    bool ab = arguments.RemoveAll(a => a is "--ab") > 0;
 
     var unknownFlag = arguments.FirstOrDefault(a => a.StartsWith("--", StringComparison.Ordinal));
     if (unknownFlag is not null)
     {
-        Console.Error.WriteLine($"не знаю параметр «{LogSecrets.Scrub(unknownFlag)}». Используйте: nz check <сайт> [--flaky] [--direct]");
+        Console.Error.WriteLine($"не знаю параметр «{LogSecrets.Scrub(unknownFlag)}». Используйте: nz check <сайт…> [--ab] [--flaky] [--direct]");
         return 2;
     }
 
-    var input = string.Join(' ', arguments).Trim();
-
-    if (input.Length == 0)
+    if (arguments.Count == 0)
     {
-        Console.Error.WriteLine("Укажите имя сайта: nz check <сайт> [--flaky] [--direct]");
+        Console.Error.WriteLine("Укажите имя сайта: nz check <сайт…> [--ab] [--flaky] [--direct]");
         return 2;
     }
 
-    var host = SiteFixer.HostOf(input);
-    if (host is null)
+    var hosts = new List<string>();
+    foreach (var raw in arguments)
     {
-        Console.Error.WriteLine($"Не понял адрес «{LogSecrets.Scrub(input)}». Укажите домен, например youtube.com.");
-        return 2;
+        var parsed = SiteFixer.HostOf(raw);
+        if (parsed is null)
+        {
+            Console.Error.WriteLine($"Не понял адрес «{LogSecrets.Scrub(raw)}». Укажите домен, например youtube.com.");
+            return 2;
+        }
+        hosts.Add(parsed);
     }
 
     var settings = AppSettings.Load(AppSettings.DefaultPath);
     var state = SupervisorState.Load(SupervisorState.DefaultPath);
     bool running = state is not null && state.IsSupervisorAlive();
-    bool canProbeWithoutDesync = !direct && running && settings.NeedsDesync
-        && state?.Services.FirstOrDefault(s => s.Name == "winws2") is { KeepsProbesOut: true };
+    bool keepsProbesOut = state?.Services.FirstOrDefault(s => s.Name == "winws2") is { KeepsProbesOut: true };
+    bool canProbeWithoutDesync = !direct && !ab && running && settings.NeedsDesync && keepsProbesOut;
 
-    bool throughTunnel = false;
+    NetZapret.Core.Rules.RuleEngine? ruleEngine = null;
     if (!direct && running && settings.TunnelCarriesRoutes)
     {
         try
         {
-            var (engine, _) = NetZapret.Zapret.RuleSetExpander.LoadFor(settings);
-            var mode = engine.Evaluate(NetZapret.Core.Connections.ConnectionEvent.Describe(host)).Mode;
-            throughTunnel = settings.Engines.Effective(mode, tunnelUp: settings.TunnelCarriesRoutes) == RoutingMode.Proxy;
+            (ruleEngine, _) = NetZapret.Zapret.RuleSetExpander.LoadFor(settings);
         }
         catch (Exception)
         {
         }
     }
 
+    bool IsThroughTunnel(string h) =>
+        ruleEngine is not null
+        && settings.Engines.Effective(
+            ruleEngine.Evaluate(NetZapret.Core.Connections.ConnectionEvent.Describe(h)).Mode,
+            tunnelUp: settings.TunnelCarriesRoutes) == RoutingMode.Proxy;
+
     int? healthPort = !direct && running && settings.TunnelCarriesRoutes
         && state?.Services.Any(s => s.Name == "sing-box" && s.Health is ServiceHealth.Healthy or ServiceHealth.Degraded) == true
             ? NetZapret.Proxy.EnginePorts.CurrentHealthPort()
             : null;
+
+    if (ab)
+    {
+        if (!running || !keepsProbesOut)
+        {
+            Console.Error.WriteLine("Режим --ab требует запущенного десинка с портами пробы.");
+            return 2;
+        }
+
+        var directSession = new NetZapret.Proxy.BlockCheck.Session(token);
+        var withSession = new NetZapret.Proxy.BlockCheck.Session(token, healthPort);
+        var withoutReports = new List<NetZapret.Proxy.TargetReport>(hosts.Count);
+        var withReports = new List<NetZapret.Proxy.TargetReport>(hosts.Count);
+
+        Console.WriteLine($"A/B-проверка ({hosts.Count} имён): без обхода (порты пробы) → с обходом");
+        Console.WriteLine();
+
+        foreach (var h in hosts)
+        {
+            var before = await NetZapret.Proxy.BlockCheck.ProbeAroundTunnelAsync(h, null, desync: false, token, directSession);
+            var after = await NetZapret.Proxy.BlockCheck.CheckAsync(h, null, token, IsThroughTunnel(h), session: withSession, checkWithoutDesync: false);
+            withoutReports.Add(before);
+            withReports.Add(after);
+
+            var bIp = before.Answered ?? before.Addresses.FirstOrDefault() ?? "—";
+            var aIp = after.Tunnelled ? "VPN" : (after.Answered ?? after.Addresses.FirstOrDefault() ?? "—");
+            var bMs = before.Tls.Ok ? $"{before.Tls.Elapsed.TotalMilliseconds:0} мс" : $"{before.Tcp.Elapsed.TotalMilliseconds:0} мс";
+            var aMs = after.Tls.Ok ? $"{after.Tls.Elapsed.TotalMilliseconds:0} мс" : $"{after.Tcp.Elapsed.TotalMilliseconds:0} мс";
+            Console.WriteLine($"{h}:");
+            Console.WriteLine($"  без обхода [{bIp}, {bMs}]: {before.Describe()}" + (before.Why is { Length: > 0 } bw ? $" — {bw}" : string.Empty));
+            Console.WriteLine($"  с обходом  [{aIp}, {aMs}]: {after.Describe()}" + (after.Why is { Length: > 0 } aw ? $" — {aw}" : string.Empty));
+            if (after.Quic is { Ok: false })
+                Console.WriteLine($"  QUIC:      {after.Quic.Detail}");
+            if (after.CertIssue != NetZapret.Proxy.CertTrustIssue.None && !after.Spoof.Spoofed)
+                Console.WriteLine($"  сертиф.:   {after.CertIssueDetail}");
+        }
+
+        var cmp = NetZapret.Proxy.BlockCheckDiff.CompareAb(withoutReports, withReports);
+        Console.WriteLine();
+        Console.WriteLine(cmp.Describe(maxPerGroup: 30));
+        return cmp.BrokenByBypass.Count == 0 && cmp.StillClosed.Count == 0 ? 0 : 1;
+    }
+
     var session = !direct ? new NetZapret.Proxy.BlockCheck.Session(token, healthPort) : null;
+    int exitCode = 0;
 
-    var report = direct
-        ? await NetZapret.Proxy.BlockCheck.ProbeAroundTunnelAsync(host, null, desync: false, token)
-        : flaky
-            ? await NetZapret.Proxy.BlockCheck.CheckFlakyAsync(host, null, token, throughTunnel, tries: 3, checkWithoutDesync: canProbeWithoutDesync, healthPort: healthPort)
-            : await NetZapret.Proxy.BlockCheck.CheckAsync(host, null, token, throughTunnel, session: session, checkWithoutDesync: canProbeWithoutDesync);
+    foreach (var host in hosts)
+    {
+        if (hosts.Count > 1)
+            Console.WriteLine(new string('-', 60));
 
-    Console.WriteLine($"сайт:    {report.Host}");
-    Console.WriteLine($"режим:   {(direct ? "мимо десинка (порты пробы)" : report.Tunnelled ? "через VPN (TUN)" : running ? "с десинком / напрямую" : "движки остановлены")}");
-    Console.WriteLine($"вердикт: {report.Describe()}"
-        + (report.IsFlaky ? $" (через раз: {report.FlakyPassed} из {report.FlakyTries})" : report.FlakyTries is > 1 ? $" ({report.FlakyPassed} из {report.FlakyTries})" : string.Empty));
-    Console.WriteLine($"стадии:  TCP={report.Tcp.Describe()}, TLS={report.DescribeTls()}, 80={report.Http.Describe()}, Данные={report.DescribeData()}");
+        bool throughTunnel = !direct && IsThroughTunnel(host);
+        var report = direct
+            ? await NetZapret.Proxy.BlockCheck.ProbeAroundTunnelAsync(host, null, desync: false, token)
+            : flaky
+                ? await NetZapret.Proxy.BlockCheck.CheckFlakyAsync(host, null, token, throughTunnel, tries: 3, checkWithoutDesync: canProbeWithoutDesync, healthPort: healthPort)
+                : await NetZapret.Proxy.BlockCheck.CheckAsync(host, null, token, throughTunnel, session: session, checkWithoutDesync: canProbeWithoutDesync);
 
-    if (report.Addresses.Count > 0)
-        Console.WriteLine($"адреса:  {string.Join(", ", report.Addresses)}" + (report.Answered is not null ? $" (ответил {report.Answered})" : string.Empty));
-    if (report.TlsFailedAddresses.Count > 0)
-        Console.WriteLine($"TLS упал на: {string.Join(", ", report.TlsFailedAddresses)}");
-    if (report.WorksWithoutDesync)
-        Console.WriteLine($"ВНИМАНИЕ: мимо десинка отвечает ({report.WithoutDesyncDetail ?? "конфликт секции пресета"})");
-    if (report.Why is { Length: > 0 } why)
-        Console.WriteLine($"причина: {why}");
-    if (report.Actionable || report.ServerUnresponsive)
-        Console.WriteLine($"совет:   {report.Remedy()}");
+        Console.WriteLine($"сайт:    {report.Host}");
+        Console.WriteLine($"режим:   {(direct ? "мимо десинка (порты пробы)" : report.Tunnelled ? "через VPN (TUN)" : running ? "с десинком / напрямую" : "движки остановлены")}");
+        Console.WriteLine($"вердикт: {report.Describe()}"
+            + (report.IsFlaky ? $" (через раз: {report.FlakyPassed} из {report.FlakyTries})" : report.FlakyTries is > 1 ? $" ({report.FlakyPassed} из {report.FlakyTries})" : string.Empty));
+        Console.WriteLine($"стадии:  TCP={report.Tcp.Describe()}, TLS={report.DescribeTls()}, 80={report.Http.Describe()}, Данные={report.DescribeData()}");
 
-    return report.Kind == NetZapret.Proxy.BlockKind.None && !report.ServerUnresponsive ? 0 : 1;
+        if (report.Addresses.Count > 0)
+            Console.WriteLine($"адреса:  {string.Join(", ", report.Addresses)}" + (report.Answered is not null ? $" (ответил {report.Answered})" : string.Empty));
+        if (report.TlsFailedAddresses.Count > 0)
+            Console.WriteLine($"TLS упал на: {string.Join(", ", report.TlsFailedAddresses)}");
+        if (report.Quic is { } q)
+            Console.WriteLine($"QUIC:    {q.Detail}");
+        if (report.Http.HttpRedirectTarget is { Length: > 0 } redir)
+            Console.WriteLine($"порт 80: редирект на заглушку {redir}");
+        if (report.CertIssue != NetZapret.Proxy.CertTrustIssue.None && !report.Spoof.Spoofed)
+            Console.WriteLine($"сертиф.: {report.CertIssueDetail}");
+        if (report.WorksWithoutDesync)
+            Console.WriteLine($"ВНИМАНИЕ: мимо десинка отвечает ({report.WithoutDesyncDetail ?? "конфликт секции пресета"})");
+        if (report.Why is { Length: > 0 } why)
+            Console.WriteLine($"причина: {why}");
+        if (report.Actionable || report.ServerUnresponsive)
+            Console.WriteLine($"совет:   {report.Remedy()}");
+
+        if (report.Kind != NetZapret.Proxy.BlockKind.None || report.ServerUnresponsive)
+            exitCode = 1;
+    }
+
+    return exitCode;
 }
 
 int Help()
@@ -1351,16 +1423,16 @@ int Help()
     Console.WriteLine("  nz start | stop | restart [--no-wait]");
     Console.WriteLine("               запустить, погасить, перезапустить движки — просьбой к открытому окну");
     Console.WriteLine("               (оно делает то же, что его кнопки); ждёт, пока движки поднимутся");
-    Console.WriteLine("  nz doctor    те же проверки, что раздел «Диагностика» окна");
+    Console.WriteLine("  nz doctor [--net]  те же проверки, что раздел «Диагностика» окна (--net: канал провайдера)");
     Console.WriteLine("  nz where <имя|программа.exe|адрес>");
     Console.WriteLine("               куда пойдёт и через что разрешится имя: по правилам,");
     Console.WriteLine("               выключателям, hosts и конфигу работающего движка");
     Console.WriteLine("  nz routes [fix]");
     Console.WriteLine("               противоречия с пинами и перекрытия приоритета в своих маршрутах;");
     Console.WriteLine("               fix — автоматически поднять более специфичные правила выше общих");
-    Console.WriteLine("  nz check <сайт> [--flaky] [--direct]");
-    Console.WriteLine("               быстрая проверка одного сайта тем же BlockCheck, что окно;");
-    Console.WriteLine("               --flaky (3× стабильность), --direct (мимо десинка, порты пробы)");
+    Console.WriteLine("  nz check <сайт…> [--ab] [--flaky] [--direct]");
+    Console.WriteLine("               быстрая проверка сайтов тем же BlockCheck, что окно;");
+    Console.WriteLine("               --ab (без обхода → с обходом), --flaky (3×), --direct (мимо десинка)");
     Console.WriteLine("  nz fix <сайт>  не открывается: по симптому подбирает путь — напрямую,");
     Console.WriteLine("               десинк с рецептом, VPN — и записывает сработавший;");
     Console.WriteLine("               рецепты пробуются только из терминала администратора");

@@ -207,16 +207,17 @@ public sealed class PageAssetsTests
 
     /// <summary>
     /// Подресурс нужен маленькой странице с ответом 200. Отказ и переадресация
-    /// уже сказали своё, а страница от <see cref="BlockCheck.FreezeProbeFloor"/> (36 КБ)
-    /// и больше показала бы заморозку сама (с учётом 24–28 КБ на Cloudflare, reporank.net 23.12).
+    /// уже сказали своё, а страница от <see cref="BlockCheck.FreezeProbeFloor"/> (48 КБ)
+    /// и больше показала бы заморозку сама (с учётом 24–40 КБ на Cloudflare).
     /// Проверка на робота с ответом 200 — тоже маленькая страница: её скрипт
     /// у lolz.team замерзал на 16 092 Б (05.11).
     /// </summary>
     [Theory]
     [InlineData(200, false, null, 148, true)]
     [InlineData(200, false, null, 23_625, true)]
-    [InlineData(200, false, null, 36_863, true)]
-    [InlineData(200, false, null, 36_864, false)]
+    [InlineData(200, false, null, 36_864, true)]
+    [InlineData(200, false, null, 49_151, true)]
+    [InlineData(200, false, null, 49_152, false)]
     [InlineData(200, true, null, 148, false)]
     [InlineData(200, false, "www.example.com", 148, false)]
     [InlineData(403, false, null, 148, false)]

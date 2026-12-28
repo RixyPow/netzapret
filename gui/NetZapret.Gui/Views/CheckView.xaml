@@ -188,8 +188,13 @@
                 </Border>
 
                 <CheckBox x:Name="BypassDesyncCheck" Content="Мимо десинка"
-                          VerticalAlignment="Center" Margin="0,0,12,4" Click="OnBypassDesync"
+                          VerticalAlignment="Center" Margin="0,0,10,4" Click="OnBypassDesync"
                           ToolTip="Прогнать с портов пробы (39100–39199) в обход winws2 без остановки движков — видно чистую сеть провайдера" />
+
+                <Button x:Name="AbButton" Style="{StaticResource Ghost}" Content="С обходом и без"
+                        gui:ButtonGlyph.Lead="&#xE8AB;"
+                        Click="OnRunAb" Margin="0,0,8,4"
+                        ToolTip="Прогнать выбранный охват дважды подряд без остановки движков: сперва мимо десинка (порты пробы), затем с обходом — и сравнить результат" />
 
                 <Button x:Name="StopButton" Style="{StaticResource Ghost}" Content="Прервать"
                         gui:ButtonGlyph.Lead="&#xE71A;"
