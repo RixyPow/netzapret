@@ -307,6 +307,13 @@
                             </Button>
                             <Button x:Name="SupportLink" Style="{StaticResource Ghost}" Content="Поддержать"
                                     gui:ButtonGlyph.Lead="&#xEB51;" Click="OnLink" Margin="0,0,8,8" />
+                            <Button x:Name="ClaudeHubLink" Style="{StaticResource Ghost}" Click="OnLink" Margin="0,0,8,8"
+                                    ToolTip="ClaudeHub — подписки на Claude Code и Codex без VPN (партнёрская ссылка, триал: TRY-8G7W6C)">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Style="{StaticResource LineShape}" Data="{StaticResource ClaudeMark}" Fill="#D97757" />
+                                    <TextBlock Text="ClaudeHub" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
                         </WrapPanel>
 
                         <Border Height="1" Background="{DynamicResource Border}" Margin="0,8,0,14" />

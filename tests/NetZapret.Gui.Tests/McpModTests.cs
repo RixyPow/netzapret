@@ -1320,7 +1320,7 @@ public sealed class McpModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.4.1.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "mcp-1.4.2.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -1328,7 +1328,7 @@ public sealed class McpModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var mcp = Assert.Single(mods, m => m.Id == "mcp");
 
-        Assert.Equal("1.4.1", mcp.Version);
+        Assert.Equal("1.4.2", mcp.Version);
         Assert.Equal(mcp.Version, McpProtocolHandler.ModVersion);
         Assert.Equal(ModTrust.Official, mcp.Trust);
         Assert.Equal(1, mcp.ApiVersion);
@@ -1947,11 +1947,13 @@ public sealed class McpModTests
                 {
                     var view = mod.CreateSettingsView();
                     var card = FindByName<Border>(view, "PartnerCard");
+                    var logo = FindByName<System.Windows.Shapes.Path>(view, "PartnerLogo");
                     var promoBtn = FindByName<Button>(view, "CopyPartnerPromoButton");
                     var openBtn = FindByName<Button>(view, "OpenPartnerButton");
                     var dismissBtn = FindByName<Button>(view, "DismissPartnerButton");
 
                     Assert.NotNull(card);
+                    Assert.NotNull(logo);
                     Assert.NotNull(promoBtn);
                     Assert.NotNull(openBtn);
                     Assert.NotNull(dismissBtn);
@@ -2002,7 +2004,7 @@ public sealed class McpModTests
     {
         public int ApiVersion => 2;
         public string HostVersion => "1.14.1";
-        public ModMetadata Mod { get; } = new("mcp", "MCP для ИИ-агентов", "1.4.1", "RixyPow", null, modDir, dataDir);
+        public ModMetadata Mod { get; } = new("mcp", "MCP для ИИ-агентов", "1.4.2", "RixyPow", null, modDir, dataDir);
         public bool IsDarkTheme => true;
         public IModAutomation? Automation => automation;
 #pragma warning disable CS0067

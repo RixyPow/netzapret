@@ -45,6 +45,9 @@ public static class About
 
     public const string Support = "https://t.me/tribute/app?startapp=g6vq";
 
+    /// <summary>Партнёрская ссылка на ClaudeHub (подписки Claude Code / Codex без VPN).</summary>
+    public const string ClaudeHub = "https://claude-hub.ru/?ref=8g7w6csz";
+
     /// <summary>
     /// Состав поставки, в порядке важности для работы.
     /// </summary>

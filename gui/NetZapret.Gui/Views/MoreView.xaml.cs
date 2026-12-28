@@ -902,6 +902,7 @@ public partial class MoreView : UserControl
         TelegramLink.Tag = About.Telegram;
         SloykaLink.Tag = About.SloykaTelegram;
         SupportLink.Tag = About.Support;
+        ClaudeHubLink.Tag = About.ClaudeHub;
 
         Components.ItemsSource = About.Components;
     }
