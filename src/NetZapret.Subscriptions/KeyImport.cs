@@ -12,6 +12,7 @@ namespace NetZapret.Subscriptions;
 /// <param name="ServerCount">Сколько всего серверов нашлось в <paramref name="SubscriptionBody"/>.</param>
 /// <param name="UsableCount">Сколько серверов из <paramref name="SubscriptionBody"/> поддерживает sing-box.</param>
 /// <param name="SubscriptionFormat">Короткое имя формата для подписи в окне добавления.</param>
+/// <param name="SubscriptionUrls">Внешние ссылки подписок, найденные внутри конфига (например, <c>proxy-providers:</c> в mihomo YAML).</param>
 public sealed record ImportFound(
     IReadOnlyList<string> Keys,
     string? SubscriptionUrl,
@@ -20,7 +21,8 @@ public sealed record ImportFound(
     string? SubscriptionBody = null,
     int ServerCount = 0,
     int UsableCount = 0,
-    string? SubscriptionFormat = null);
+    string? SubscriptionFormat = null,
+    IReadOnlyList<MihomoProxyProvider>? SubscriptionUrls = null);
 
 /// <summary>
 /// Ключи и подписки из буфера, файла и QR-кода.
@@ -85,7 +87,7 @@ public static class KeyImport
             return ParseLocalSubscription(trimmed, "Xray JSON");
 
         if (MihomoConfigParser.LooksLikeConfig(trimmed))
-            return ParseLocalSubscription(trimmed, "mihomo / Clash Meta");
+            return ParseMihomoSubscription(trimmed);
 
         var keys = KeyRing.Split(text);
 
@@ -108,6 +110,12 @@ public static class KeyImport
         // Base64-подписка файлом или из буфера (без «://» в открытом виде).
         if (!trimmed.Contains("://", StringComparison.Ordinal))
         {
+            if (Base64.DecodeToString(trimmed)?.Trim().TrimStart('\uFEFF').Trim() is { Length: > 0 } decoded
+                && MihomoConfigParser.LooksLikeConfig(decoded))
+            {
+                return ParseMihomoSubscription(decoded);
+            }
+
             var (servers, _) = SubscriptionParser.ParseBody(trimmed);
 
             if (servers.Count > 0)
@@ -121,6 +129,39 @@ public static class KeyImport
         }
 
         return new([], null, "ни ключей, ни ссылки подписки");
+    }
+
+    private static ImportFound ParseMihomoSubscription(string body)
+    {
+        var parsed = MihomoConfigParser.ParseDetailed(body);
+
+        if (parsed.Servers.Count > 0)
+        {
+            return new([], null, null,
+                SubscriptionBody: body,
+                ServerCount: parsed.Servers.Count,
+                UsableCount: parsed.Servers.Count(s => s.IsUsableOutbound),
+                SubscriptionFormat: "mihomo / Clash Meta",
+                SubscriptionUrls: parsed.Providers.Count > 0 ? parsed.Providers : null);
+        }
+
+        if (parsed.Providers.Count == 1)
+        {
+            return new([], parsed.Providers[0].Url, null,
+                Note: parsed.Providers[0].Name,
+                SubscriptionFormat: "mihomo / Clash Meta (proxy-providers)",
+                SubscriptionUrls: parsed.Providers);
+        }
+
+        if (parsed.Providers.Count > 1)
+        {
+            return new([], null, null,
+                SubscriptionFormat: "mihomo / Clash Meta (proxy-providers)",
+                SubscriptionUrls: parsed.Providers);
+        }
+
+        return new([], null,
+            "файл mihomo / Clash Meta не разбирается: " + (parsed.Errors.FirstOrDefault() ?? "серверов нет"));
     }
 
     private static ImportFound ParseLocalSubscription(string body, string format)

@@ -23,6 +23,23 @@ public static class SecretPasteGuard
         incomingLength > SafePasswordBoxLimit
         || (long)currentLength + incomingLength > SafePasswordBoxLimit;
 
+    /// <summary>
+    /// Есть ли внутри вставляемого текста переносы строк (кроме ведущих/хвостовых).
+    /// Однострочный <see cref="PasswordBox"/> при обычной вставке молча обрезает
+    /// всё после первого перевода строки — так ломалась вставка YAML/JSON и списков ключей короче 60 КБ.
+    /// </summary>
+    public static bool HasInternalLineBreak(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return false;
+
+        return text.Trim('\r', '\n', ' ', '\t').IndexOfAny(['\r', '\n']) >= 0;
+    }
+
+    /// <summary>Нужно ли перехватить вставку вместо штатной записи в <see cref="PasswordBox"/>.</summary>
+    public static bool ShouldIntercept(int currentLength, string incoming) =>
+        WouldExceedLimit(currentLength, incoming.Length) || HasInternalLineBreak(incoming);
+
     /// <summary>Извлекает текст из буфера события вставки; <c>null</c>, если текста нет.</summary>
     public static string? ExtractText(IDataObject? data)
     {
@@ -39,10 +56,10 @@ public static class SecretPasteGuard
     }
 
     /// <summary>
-    /// Ставит <see cref="PasswordBox.MaxLength"/> и перехватывает слишком длинную вставку
-    /// через <see cref="DataObject.PastingEvent"/>.
+    /// Ставит <see cref="PasswordBox.MaxLength"/> и перехватывает слишком длинную
+    /// или многострочную вставку через <see cref="DataObject.PastingEvent"/>.
     /// </summary>
-    public static void Attach(PasswordBox box, Action<string> onOversizedPaste)
+    public static void Attach(PasswordBox box, Action<string> onInterceptedPaste)
     {
         box.MaxLength = SafePasswordBoxLimit;
 
@@ -52,11 +69,11 @@ public static class SecretPasteGuard
             if (incoming is null)
                 return;
 
-            if (!WouldExceedLimit(box.Password.Length, incoming.Length))
+            if (!ShouldIntercept(box.Password.Length, incoming))
                 return;
 
             e.CancelCommand();
-            onOversizedPaste(incoming);
+            onInterceptedPaste(incoming);
         });
     }
 }

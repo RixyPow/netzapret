@@ -38,8 +38,19 @@ public partial class SubscriptionEditWindow : Window
         _isLocal = isLocal;
         NameBox.Text = name;
 
-        SecretPasteGuard.Attach(UrlBox, _ =>
-            Say("Вставленный текст слишком длинный для ссылки подписки. Если это файл подписки или список ключей — выберите файл или добавьте через «+»."));
+        SecretPasteGuard.Attach(UrlBox, pasted =>
+        {
+            // Если вставили YAML mihomo с одной ссылкой в proxy-providers — сразу подставим её.
+            var found = KeyImport.FromText(pasted);
+            if (found.SubscriptionUrl is { } url && url.Length <= SecretPasteGuard.SafePasswordBoxLimit)
+            {
+                UrlBox.Password = url;
+                Problem.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            Say("Вставлен многострочный текст или файл, а не одна ссылка. Если это файл подписки или список ключей — добавьте его через «+».");
+        });
 
         if (isLocal)
         {

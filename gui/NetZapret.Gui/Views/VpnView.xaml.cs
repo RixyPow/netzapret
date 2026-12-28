@@ -2513,14 +2513,20 @@ public partial class VpnView : UserControl, IConfigRefreshable
 
         if (request.Kind == AddKind.Keys)
             AddKeys(request.Input, request.InPool);
+        else if (request.Kind == AddKind.MultipleSubscriptions && request.ExtraSubscriptions is { Count: > 0 } multi)
+            AddMultipleSubscriptions(multi, request.InPool);
         else if (request.Kind == AddKind.LocalSubscription)
-            AddLocalSubscription(request.Input, request.Name, request.InPool);
+            AddLocalSubscription(request.Input, request.Name, request.InPool, request.ExtraSubscriptions);
         else
             AddSubscription(request.Input, request.Name, request.InPool);
     }
 
     /// <summary>Локальный файл подписки — копией в config\subscriptions\ и отдельной записью в книгу.</summary>
-    private void AddLocalSubscription(string body, string? name, bool inPool)
+    private void AddLocalSubscription(
+        string body,
+        string? name,
+        bool inPool,
+        IReadOnlyList<MihomoProxyProvider>? extraSubscriptions = null)
     {
         try
         {
@@ -2534,11 +2540,102 @@ public partial class VpnView : UserControl, IConfigRefreshable
             }
 
             var url = LocalSubscriptions.Save(body);
-            AddSubscription(url, name, inPool);
+            book.Entries.Add(new SubscriptionEntry { Name = name, Url = url, InPool = inPool });
+
+            int addedExtra = AppendUniqueProviders(book, extraSubscriptions, inPool);
+            book.Save();
+
+            if (inPool)
+            {
+                SubscriptionBook.SetWorking(url, true);
+                var note = addedExtra > 0
+                    ? $"Подписка «{name}» и ещё {addedExtra} из proxy-providers в работе"
+                    : $"Подписка «{name}» в работе";
+                this.OfferToast(note);
+            }
+            else
+            {
+                Status.Text = addedExtra > 0
+                    ? $"Подписка «{name}» и ещё {addedExtra} из proxy-providers добавлены на паузе — включите их, когда понадобятся."
+                    : $"Подписка «{name}» добавлена на паузе — включите её, когда понадобится.";
+            }
+
+            _ = LoadAsync();
         }
         catch (Exception ex)
         {
             Status.Text = "Не удалось сохранить файл подписки: " + ex.GetBaseException().Message;
+        }
+    }
+
+    /// <summary>Несколько подписок из <c>proxy-providers:</c> конфига mihomo — одним сохранением книги.</summary>
+    private void AddMultipleSubscriptions(IReadOnlyList<MihomoProxyProvider> providers, bool inPool)
+    {
+        try
+        {
+            var book = SubscriptionBook.Load();
+            int added = AppendUniqueProviders(book, providers, inPool);
+
+            if (added == 0)
+            {
+                Status.Text = "Все ссылки подписок из этого файла уже добавлены.";
+                return;
+            }
+
+            book.Save();
+
+            if (inPool)
+            {
+                var firstUrl = book.Entries[^added].Url;
+                SubscriptionBook.SetWorking(firstUrl, true);
+                this.OfferToast($"Добавлено подписок из конфига: {added}");
+            }
+            else
+            {
+                Status.Text = $"Добавлено подписок из конфига на паузе: {added}.";
+            }
+
+            _ = LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Status.Text = "Не удалось добавить подписки из конфига: " + ex.GetBaseException().Message;
+        }
+    }
+
+    private static int AppendUniqueProviders(
+        SubscriptionBook book,
+        IReadOnlyList<MihomoProxyProvider>? providers,
+        bool inPool)
+    {
+        if (providers is null || providers.Count == 0)
+            return 0;
+
+        int added = 0;
+        foreach (var provider in providers)
+        {
+            if (book.Entries.Any(e => string.Equals(e.Url, provider.Url, StringComparison.Ordinal)))
+                continue;
+
+            var baseName = string.IsNullOrWhiteSpace(provider.Name) ? book.FreeName() : provider.Name.Trim();
+            var name = UniqueBookName(book, baseName);
+            book.Entries.Add(new SubscriptionEntry { Name = name, Url = provider.Url, InPool = inPool });
+            added++;
+        }
+
+        return added;
+    }
+
+    private static string UniqueBookName(SubscriptionBook book, string baseName)
+    {
+        if (!book.Entries.Any(e => string.Equals(e.Name, baseName, StringComparison.OrdinalIgnoreCase)))
+            return baseName;
+
+        for (int n = 2; ; n++)
+        {
+            var candidate = $"{baseName} {n}";
+            if (!book.Entries.Any(e => string.Equals(e.Name, candidate, StringComparison.OrdinalIgnoreCase)))
+                return candidate;
         }
     }
 

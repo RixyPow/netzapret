@@ -7,19 +7,26 @@ using NetZapret.Subscriptions;
 
 namespace NetZapret.Gui.Views;
 
-/// <summary>Что добавлять: подписку по ссылке, локальный файл подписки или ключи.</summary>
+/// <summary>Что добавлять: подписку по ссылке, локальный файл подписки, несколько ссылок из конфига или ключи.</summary>
 public enum AddKind
 {
     Subscription,
     Keys,
     LocalSubscription,
+    MultipleSubscriptions,
 }
 
 /// <summary>Выбор в окне добавления.</summary>
 /// <param name="Name">Имя подписки; <c>null</c> — придумать. У ключей не бывает.</param>
 /// <param name="Input">Ссылка подписки (обёртки развёрнуты), тело локальной подписки либо ключи строками.</param>
 /// <param name="InPool">Сразу в работу.</param>
-public sealed record AddRequest(AddKind Kind, string? Name, string Input, bool InPool);
+/// <param name="ExtraSubscriptions">Дополнительные ссылки подписок из <c>proxy-providers:</c> конфига mihomo.</param>
+public sealed record AddRequest(
+    AddKind Kind,
+    string? Name,
+    string Input,
+    bool InPool,
+    IReadOnlyList<MihomoProxyProvider>? ExtraSubscriptions = null);
 
 /// <summary>
 /// Добавление подписки или ключей — отдельным окном, как в Happ.
@@ -57,6 +64,7 @@ public partial class SubscriptionAddWindow : Window
 
         SecretPasteGuard.Attach(UrlBox, pasted => Fill(pasted, name: null, where: "Вставлено"));
         SecretPasteGuard.Attach(KeysBox, OnOversizedKeysPaste);
+        UrlBox.PasswordChanged += OnUrlPasswordChanged;
         KeysBox.PasswordChanged += OnKeysPasswordChanged;
 
         Loaded += (_, _) =>
@@ -72,6 +80,8 @@ public partial class SubscriptionAddWindow : Window
             CancelSafely(Interlocked.Exchange(ref _lookup, null));
             _largeKeys = null;
             _localBody = null;
+            _extraSubscriptions = null;
+            _lastImportError = null;
         };
     }
 
@@ -91,6 +101,7 @@ public partial class SubscriptionAddWindow : Window
 
         SubscriptionFields.Visibility = KeysChosen ? Visibility.Collapsed : Visibility.Visible;
         KeyFields.Visibility = KeysChosen ? Visibility.Visible : Visibility.Collapsed;
+        _lastImportError = null;
         Problem.Visibility = Visibility.Collapsed;
     }
 
@@ -154,6 +165,56 @@ public partial class SubscriptionAddWindow : Window
             FromFile(dialog.FileName);
     }
 
+    private void OnDragOver(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetDataPresent(DataFormats.FileDrop)
+            && e.Data.GetData(DataFormats.FileDrop) is string[] { Length: > 0 })
+        {
+            e.Effects = DragDropEffects.Copy;
+            e.Handled = true;
+            return;
+        }
+
+        e.Effects = DragDropEffects.None;
+    }
+
+    private void OnDropFile(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetDataPresent(DataFormats.FileDrop)
+            && e.Data.GetData(DataFormats.FileDrop) is string[] { Length: > 0 } files)
+        {
+            e.Handled = true;
+            FromFile(files[0]);
+        }
+    }
+
+    private static readonly HashSet<string> ImportFileExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".yaml", ".yml", ".json", ".conf", ".txt", ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp",
+    };
+
+    /// <summary>
+    /// Если пользователь вставил из буфера путь к локальному файлу подписки
+    /// (например, через «Копировать путь» в Проводнике), открываем этот файл напрямую.
+    /// </summary>
+    private static string? TryLocalFilePath(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return null;
+
+        var trimmed = text.Trim();
+        if (trimmed.IndexOfAny(['\r', '\n']) >= 0 || trimmed.Length > 512)
+            return null;
+
+        if (trimmed.Length >= 2 && ((trimmed[0] == '"' && trimmed[^1] == '"') || (trimmed[0] == '\'' && trimmed[^1] == '\'')))
+            trimmed = trimmed[1..^1].Trim();
+
+        if (!Path.IsPathRooted(trimmed) || !ImportFileExtensions.Contains(Path.GetExtension(trimmed)))
+            return null;
+
+        return File.Exists(trimmed) ? trimmed : null;
+    }
+
     private void FromFile(string path)
     {
         try
@@ -177,7 +238,7 @@ public partial class SubscriptionAddWindow : Window
 
                 if (text is null)
                 {
-                    Say("На картинке QR-кода не нашлось.");
+                    SayImportError("На картинке QR-кода не нашлось.");
                     return;
                 }
 
@@ -188,7 +249,7 @@ public partial class SubscriptionAddWindow : Window
             // Файл подписки или ключ — килобайты, редко до нескольких мегабайт.
             if (new FileInfo(path).Length > LocalSubscriptions.MaxFileBytes)
             {
-                Say("Файл слишком большой для подписки или ключа.");
+                SayImportError("Файл слишком большой для подписки или ключа.");
                 return;
             }
 
@@ -196,12 +257,21 @@ public partial class SubscriptionAddWindow : Window
         }
         catch (Exception ex)
         {
-            Say("Файл не читается: " + ex.GetBaseException().Message);
+            SayImportError("Файл не читается: " + ex.GetBaseException().Message);
         }
     }
 
     /// <summary>Тело локальной подписки из файла или буфера (mihomo YAML, Xray JSON, base64).</summary>
     private string? _localBody;
+
+    /// <summary>Ссылки подписок из <c>proxy-providers:</c> конфига mihomo.</summary>
+    private IReadOnlyList<MihomoProxyProvider>? _extraSubscriptions;
+
+    /// <summary>
+    /// Причина последней неудачи импорта из файла или буфера: сохраняем, чтобы
+    /// последующее нажатие «Добавить» при пустом поле ссылки не затирало её общей ошибкой про URL.
+    /// </summary>
+    private string? _lastImportError;
 
     /// <summary>
     /// Большой список ключей длиннее <see cref="SecretPasteGuard.SafePasswordBoxLimit"/>:
@@ -211,11 +281,19 @@ public partial class SubscriptionAddWindow : Window
     private string? _largeKeys;
     private bool _suppressKeysChanged;
 
-    private void SetLocalBody(string? body)
+    private void SetLocalOrMultiState(string? body, IReadOnlyList<MihomoProxyProvider>? extraSubscriptions)
     {
         _localBody = body;
-        UrlSection.Visibility = body is null ? Visibility.Visible : Visibility.Collapsed;
-        LocalSection.Visibility = body is null ? Visibility.Collapsed : Visibility.Visible;
+        _extraSubscriptions = extraSubscriptions;
+        bool hideUrl = body is not null || (extraSubscriptions is { Count: > 1 });
+        UrlSection.Visibility = hideUrl ? Visibility.Collapsed : Visibility.Visible;
+        LocalSection.Visibility = hideUrl ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OnUrlPasswordChanged(object sender, RoutedEventArgs e)
+    {
+        if (UrlBox.Password.Length > 0)
+            _lastImportError = null;
     }
 
     private void SetLargeKeys(string? keys)
@@ -238,7 +316,10 @@ public partial class SubscriptionAddWindow : Window
     private void OnKeysPasswordChanged(object sender, RoutedEventArgs e)
     {
         if (!_suppressKeysChanged && KeysBox.Password.Length > 0)
+        {
             _largeKeys = null;
+            _lastImportError = null;
+        }
     }
 
     private void OnOversizedKeysPaste(string pasted)
@@ -250,7 +331,8 @@ public partial class SubscriptionAddWindow : Window
 
     private void OnUseUrlInstead(object sender, RoutedEventArgs e)
     {
-        SetLocalBody(null);
+        SetLocalOrMultiState(null, null);
+        _lastImportError = null;
         Found.Visibility = Visibility.Collapsed;
         UrlBox.Focus();
     }
@@ -265,15 +347,22 @@ public partial class SubscriptionAddWindow : Window
     /// </remarks>
     private void Fill(string? text, string? name, string where)
     {
+        if (where != "В файле" && TryLocalFilePath(text) is { } filePath)
+        {
+            FromFile(filePath);
+            return;
+        }
+
         var found = KeyImport.FromText(text, name);
 
         if (found.SubscriptionBody is { } body)
         {
             _lookup?.Cancel();
+            _lastImportError = null;
             SetLargeKeys(null);
             KindBox.SelectedIndex = 0;
             UrlBox.Password = string.Empty;
-            SetLocalBody(body);
+            SetLocalOrMultiState(body, found.SubscriptionUrls);
 
             var current = NameBox.Text.Trim();
             if (!string.IsNullOrWhiteSpace(name) && (current.Length == 0 || current == _autoName))
@@ -287,14 +376,18 @@ public partial class SubscriptionAddWindow : Window
             var extra = found.UsableCount < found.ServerCount
                 ? $" (sing-box поддерживает {found.UsableCount})"
                 : string.Empty;
+            var providersNote = found.SubscriptionUrls is { Count: > 0 } providers
+                ? $" и {Count(providers.Count, "ссылка", "ссылки", "ссылок")} из proxy-providers"
+                : string.Empty;
 
-            Show($"{where}: {label}, {count}{extra}. Нажмите «Добавить».");
+            Show($"{where}: {label}, {count}{extra}{providersNote}. Нажмите «Добавить».");
             return;
         }
 
         if (found.Keys.Count > 0)
         {
-            SetLocalBody(null);
+            _lastImportError = null;
+            SetLocalOrMultiState(null, null);
             KindBox.SelectedIndex = 1;
             var joined = string.Join("\n", found.Keys);
             if (joined.Length > SecretPasteGuard.SafePasswordBoxLimit)
@@ -317,24 +410,49 @@ public partial class SubscriptionAddWindow : Window
         {
             if (url.Length > SecretPasteGuard.SafePasswordBoxLimit)
             {
-                Say("Ссылка подписки слишком длинная.");
+                SayImportError("Ссылка подписки слишком длинная.");
                 return;
             }
 
+            _lastImportError = null;
             SetLargeKeys(null);
-            SetLocalBody(null);
+            SetLocalOrMultiState(null, null);
             KindBox.SelectedIndex = 0;
             UrlBox.Password = url;
 
-            if (NameBox.Text.Trim().Length == 0 && name is not null)
-                NameBox.Text = Unique(name.Trim());
+            var preferredName = !string.IsNullOrWhiteSpace(found.Note) ? found.Note : name;
+            var current = NameBox.Text.Trim();
+            if (!string.IsNullOrWhiteSpace(preferredName) && (current.Length == 0 || current == _autoName))
+            {
+                _autoName = Unique(preferredName.Trim());
+                NameBox.Text = _autoName;
+            }
 
-            Show($"{where}: ссылка подписки. Спрашиваю у панели название…");
+            var sourceLabel = found.SubscriptionFormat is { } fmt ? $"ссылка подписки из {fmt}" : "ссылка подписки";
+            Show($"{where}: {sourceLabel}. Спрашиваю у панели название…");
             _ = LookupAsync(url);
             return;
         }
 
-        Say($"{where} {found.Problem}.");
+        if (found.SubscriptionUrls is { Count: > 1 } multiple)
+        {
+            _lookup?.Cancel();
+            _lastImportError = null;
+            SetLargeKeys(null);
+            KindBox.SelectedIndex = 0;
+            UrlBox.Password = string.Empty;
+            SetLocalOrMultiState(null, multiple);
+
+            var previewNames = string.Join(", ", multiple.Take(4).Select(p => p.Name));
+            if (multiple.Count > 4)
+                previewNames += "…";
+
+            var fmt = found.SubscriptionFormat ?? "конфиг";
+            Show($"{where}: {fmt} — найдено {Count(multiple.Count, "подписка", "подписки", "подписок")} ({previewNames}). Нажмите «Добавить».");
+            return;
+        }
+
+        SayImportError($"{where} {found.Problem}.");
     }
 
     /// <summary>Ссылка, о которой уже спрашивали, — чтобы не спрашивать дважды.</summary>
@@ -448,7 +566,14 @@ public partial class SubscriptionAddWindow : Window
                 return;
             }
 
-            Request = new AddRequest(AddKind.LocalSubscription, localName.Length == 0 ? null : localName, localBody, inPool);
+            Request = new AddRequest(AddKind.LocalSubscription, localName.Length == 0 ? null : localName, localBody, inPool, _extraSubscriptions);
+            DialogResult = true;
+            return;
+        }
+
+        if (!KeysChosen && _extraSubscriptions is { Count: > 1 } multi)
+        {
+            Request = new AddRequest(AddKind.MultipleSubscriptions, null, string.Empty, inPool, multi);
             DialogResult = true;
             return;
         }
@@ -456,6 +581,18 @@ public partial class SubscriptionAddWindow : Window
         // Ключи, вставленные в поле ссылки, — тоже ключи: прежде одно поле
         // принимало и то и другое, и люди так и будут вставлять.
         var input = KeysChosen ? (_largeKeys ?? KeysBox.Password) : UrlBox.Password;
+        if (string.IsNullOrWhiteSpace(input) && _lastImportError is { } savedError)
+        {
+            Say(savedError);
+            return;
+        }
+
+        if (!KeysChosen && TryLocalFilePath(input) is { } filePath)
+        {
+            FromFile(filePath);
+            return;
+        }
+
         var found = KeyImport.FromText(input);
 
         if (found.SubscriptionBody is { } pastedBody)
@@ -468,7 +605,14 @@ public partial class SubscriptionAddWindow : Window
                 return;
             }
 
-            Request = new AddRequest(AddKind.LocalSubscription, localName.Length == 0 ? null : localName, pastedBody, inPool);
+            Request = new AddRequest(AddKind.LocalSubscription, localName.Length == 0 ? null : localName, pastedBody, inPool, found.SubscriptionUrls);
+            DialogResult = true;
+            return;
+        }
+
+        if (found.SubscriptionUrls is { Count: > 1 } pastedMulti)
+        {
+            Request = new AddRequest(AddKind.MultipleSubscriptions, null, string.Empty, inPool, pastedMulti);
             DialogResult = true;
             return;
         }
@@ -529,6 +673,12 @@ public partial class SubscriptionAddWindow : Window
         Problem.Visibility = Visibility.Collapsed;
         Found.Text = text;
         Found.Visibility = Visibility.Visible;
+    }
+
+    private void SayImportError(string text)
+    {
+        _lastImportError = text;
+        Say(text);
     }
 
     private void Say(string text)
