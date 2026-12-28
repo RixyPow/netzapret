@@ -1085,6 +1085,9 @@ public sealed class SingBoxService : SupervisedService
     /// <summary>Проверяли ли уже прямой путь к резолверу в этом запуске.</summary>
     private bool _directDnsMeasured;
 
+    /// <summary>Ответил ли основной прямой резолвер хотя бы раз в последней пробе (для снятия кэш-режима).</summary>
+    private bool _directPrimaryConfirmed;
+
     /// <summary>Удачных проверок прямого пути подряд — для возврата из туннеля.</summary>
     private int _directDnsAnswers;
 
@@ -1109,6 +1112,20 @@ public sealed class SingBoxService : SupervisedService
 
     /// <summary>Какой режим Clash API стоит в движке; <c>null</c> — не ставили, в конфиге режим по умолчанию.</summary>
     private string? _dnsMode;
+
+    /// <summary>
+    /// Прямой резервный режим (<c>dns-spare</c> или <c>dns-tcp</c>), поднятый из кэша
+    /// <c>sing-box</c> и временно оставленный до первой проверки основного резолвера
+    /// (отчёт NZ-99916F, 29.12): не рвём живой резерв на 9–15 с при каждом перезапуске,
+    /// но сразу сверяем выбранный резолвер и не прячем резерв молча (обсуждение №55).
+    /// </summary>
+    private string? _deferredCachedDnsMode;
+
+    /// <summary>Сериализует стартовую фоновую и периодические проверки DNS-сторожа.</summary>
+    private readonly SemaphoreSlim _dnsLock = new(1, 1);
+
+    /// <summary>Задача стартовой прямой проверки DNS, запущенной из <see cref="OnReadyAsync"/> (для тестов).</summary>
+    private volatile Task? _startupDnsProbeTask;
 
     /// <summary>Какой текст DnsDown уже записан в журнал: пишется раз на причину, а не каждые 30 с.</summary>
     private string? _lastDnsDownNotice;
@@ -1154,6 +1171,8 @@ public sealed class SingBoxService : SupervisedService
 
     internal Task RunOnReadyForTestAsync(CancellationToken cancellationToken) => OnReadyAsync(cancellationToken);
 
+    internal Task? StartupDnsProbeTaskForTest => _startupDnsProbeTask;
+
     private long _resumeGraceUntilTicks;
     private bool _resumeNeedsVerify;
     private bool _resumeDnsSuppressNoted;
@@ -1175,6 +1194,7 @@ public sealed class SingBoxService : SupervisedService
 
     private bool ShouldRunFastDnsCheck(bool inResumeGrace) =>
         !_directDnsMeasured
+        || _deferredCachedDnsMode is not null
         || (_dnsAllFailStreak > 0 && _dnsAllFailStreak < EffectiveDnsAllFailThreshold)
         || (_resumeNeedsVerify && inResumeGrace)
         || HasPendingNetworkReturnGrace
@@ -1184,6 +1204,7 @@ public sealed class SingBoxService : SupervisedService
     public override void OnNetworkReturned()
     {
         _networkWasDown = false;
+        _directPrimaryConfirmed = true;
         _dnsAllFailStreak = 0;
         _networkReturnDnsSuppressNoted = false;
         _networkReturnGraceUntilTicks = NetworkReturnGrace > TimeSpan.Zero
@@ -1203,6 +1224,7 @@ public sealed class SingBoxService : SupervisedService
         _networkWasDown = false;
         _networkReturnGraceUntilTicks = 0;
         _networkReturnDnsSuppressNoted = false;
+        _directPrimaryConfirmed = true;
         _dnsAllFailStreak = 0;
         _dnsDownRecheckTicks = 0;
         _directDnsAnswers = 0;
@@ -1276,48 +1298,97 @@ public sealed class SingBoxService : SupervisedService
     /// точка, как у движка без кэша, а не решение о резолвере.
     /// </para>
     /// </remarks>
+    /// <summary>
+    /// Возвращает каноническое имя прямого резервного режима (<c>dns-spare</c> или <c>dns-tcp</c>),
+    /// если его безопасно временно оставить до первой проверки основного резолвера: в текущем
+    /// конфиге эта ступень есть и сторож DNS активен. Иначе <c>null</c> — режим сбрасывается
+    /// в <see cref="SingBoxOptions.DnsRuleMode"/> сразу (обсуждение №55).
+    /// </summary>
+    internal static string? TryCanonicalDeferredCachedMode(string mode, bool dnsWatched, DnsUpstream? upstream)
+    {
+        if (!dnsWatched || upstream is null)
+            return null;
+
+        if (string.Equals(mode, SingBoxOptions.DnsSpareMode, StringComparison.OrdinalIgnoreCase))
+            return upstream.Spare is not null ? SingBoxOptions.DnsSpareMode : null;
+
+        if (string.Equals(mode, SingBoxOptions.DnsTcpMode, StringComparison.OrdinalIgnoreCase))
+            return upstream.TcpFallback ? SingBoxOptions.DnsTcpMode : null;
+
+        return null;
+    }
+
     private async Task<bool> ResetDnsLeversAsync(CancellationToken cancellationToken)
     {
-        using var api = new ClashApi($"127.0.0.1:{_healthPort}", Talk, EngineKeys.Current(_configPath));
-
-        if (await api.ModeAsync(cancellationToken) is not { } mode)
-            return false;
-
-        if (!string.Equals(mode, SingBoxOptions.DnsRuleMode, StringComparison.OrdinalIgnoreCase))
+        await _dnsLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            if (!await api.SetModeAsync(SingBoxOptions.DnsRuleMode, cancellationToken))
+            using var api = new ClashApi($"127.0.0.1:{_healthPort}", Talk, EngineKeys.Current(_configPath));
+
+            if (await api.ModeAsync(cancellationToken) is not { } mode)
                 return false;
 
-            Note($"DNS: движок поднялся в режиме «{mode}» из своего кэша — возвращён обычный, имена у выбранного резолвера.");
+            // Переключатель пути есть только у «авто» с выходом и селектором dns-path; в Split-DNS его нет.
+            var upstream = _directDns ??= DnsUpstream.FromConfig(_configPath);
+
+            if (!string.Equals(mode, SingBoxOptions.DnsRuleMode, StringComparison.OrdinalIgnoreCase))
+            {
+                // Отчёт NZ-99916F (29.12): при мёртвом основном DoH (8.8.4.4) слепой сброс
+                // кэшированного dns-spare → Rule на каждом перезапуске выбивал DNS на 9–15 с.
+                // Прямой резерв (dns-spare / dns-tcp), присутствующий в новом конфиге, оставляем
+                // до первой немедленной пробы основного резолвера: если выбранный резолвер жив
+                // (обсуждение №55), проба сразу вернёт Rule; если мёртв — dns-spare работает
+                // без разрыва, а журнал и карточка показывают резерв.
+                if (TryCanonicalDeferredCachedMode(mode, DnsWatched, upstream) is { } deferred)
+                {
+                    _dnsMode = deferred;
+                    _deferredCachedDnsMode = deferred;
+                    Note($"DNS: движок поднялся в режиме «{deferred}» из своего кэша — проверю выбранный резолвер перед сбросом.");
+                }
+                else
+                {
+                    if (!await api.SetModeAsync(SingBoxOptions.DnsRuleMode, cancellationToken))
+                        return false;
+
+                    _dnsMode = SingBoxOptions.DnsRuleMode;
+                    _deferredCachedDnsMode = null;
+                    Note($"DNS: движок поднялся в режиме «{mode}» из своего кэша — возвращён обычный, имена у выбранного резолвера.");
+                }
+            }
+            else
+            {
+                _dnsMode = SingBoxOptions.DnsRuleMode;
+                _deferredCachedDnsMode = null;
+            }
+
+            if (upstream is not null)
+            {
+                var kind = upstream.TunnelFallback ? "Split-DNS" : (_dnsViaAuto ? "авто" : "прямой");
+                Note($"DNS-сторож ({kind}): основной {DnsSpare.Describe(upstream.Server)}, "
+                    + $"резерв {(upstream.Spare is { } sp ? DnsSpare.Describe(sp.Server) : "нет")}, "
+                    + $"TCP/53={(upstream.TcpFallback ? "да" : "нет")}, "
+                    + $"откат в туннель={(CanFallbackDnsToTunnel ? "да" : "нет")}.");
+            }
+
+            bool hasDnsPath = _dnsViaAuto && (upstream is null || upstream.HasDnsPath);
+
+            if (hasDnsPath && await api.SelectedAsync(SingBoxOptions.DnsPathTag, cancellationToken) is { } path
+                && !string.Equals(path, "direct", StringComparison.Ordinal))
+            {
+                if (!await api.SelectAsync(SingBoxOptions.DnsPathTag, "direct", cancellationToken))
+                    return false;
+
+                Note("DNS (авто): переключатель пути поднялся «через туннель» из кэша движка — возвращён «напрямую».");
+            }
+
+            _dnsViaTunnel = false;
+
+            return true;
         }
-
-        _dnsMode = SingBoxOptions.DnsRuleMode;
-
-        // Переключатель пути есть только у «авто» с выходом и селектором dns-path; в Split-DNS его нет.
-        var upstream = _directDns ??= DnsUpstream.FromConfig(_configPath);
-        if (upstream is not null)
+        finally
         {
-            var kind = upstream.TunnelFallback ? "Split-DNS" : (_dnsViaAuto ? "авто" : "прямой");
-            Note($"DNS-сторож ({kind}): основной {DnsSpare.Describe(upstream.Server)}, "
-                + $"резерв {(upstream.Spare is { } sp ? DnsSpare.Describe(sp.Server) : "нет")}, "
-                + $"TCP/53={(upstream.TcpFallback ? "да" : "нет")}, "
-                + $"откат в туннель={(CanFallbackDnsToTunnel ? "да" : "нет")}.");
+            _dnsLock.Release();
         }
-
-        bool hasDnsPath = _dnsViaAuto && (upstream is null || upstream.HasDnsPath);
-
-        if (hasDnsPath && await api.SelectedAsync(SingBoxOptions.DnsPathTag, cancellationToken) is { } path
-            && !string.Equals(path, "direct", StringComparison.Ordinal))
-        {
-            if (!await api.SelectAsync(SingBoxOptions.DnsPathTag, "direct", cancellationToken))
-                return false;
-
-            Note("DNS (авто): переключатель пути поднялся «через туннель» из кэша движка — возвращён «напрямую».");
-        }
-
-        _dnsViaTunnel = false;
-
-        return true;
     }
 
     /// <summary>Выбранный резолвер не отвечает ни по DoH, ни по TCP, запасной тоже — остаётся туннель.</summary>
@@ -1369,6 +1440,7 @@ public sealed class SingBoxService : SupervisedService
     /// <returns><c>true</c>, если хотя бы одна прямая ступень DNS (основной DoH, TCP или запасной) ответила в этом замере.</returns>
     private async Task<bool> MeasureDirectDnsAsync(CancellationToken cancellationToken)
     {
+        int run = _run;
         if (IsSuspended)
             return false;
 
@@ -1376,7 +1448,8 @@ public sealed class SingBoxService : SupervisedService
         {
             // Физический адаптер пропал: не переносим прежний промах через обрыв кабеля/Wi-Fi
             // и открываем короткое окно стабилизации после возврата сети (отчёт NZ-BBFAEF, 24.12).
-            _dnsAllFailStreak = 0;
+            _directPrimaryConfirmed = true;
+        _dnsAllFailStreak = 0;
             _networkWasDown = true;
             _networkReturnGraceUntilTicks = 0;
             _networkReturnDnsSuppressNoted = false;
@@ -1416,18 +1489,19 @@ public sealed class SingBoxService : SupervisedService
             (answers, primaryBlocked, primaryFailure) = (probe.Ok, probe.BlockedByFirewall, probe.Failure);
         }
 
-        if (IsSuspended)
+        if (IsSuspended || run != _run)
             return false;
 
         if (!answers)
         {
+            _directPrimaryConfirmed = false;
             _directDnsAnswers = 0;
 
             bool tcpOk = ProbeTcpDnsAsync is not null
                 ? await ProbeTcpDnsAsync(cancellationToken)
                 : _directDns is not null && await _directDns.AnswersByTcpAsync(cancellationToken);
 
-            if (IsSuspended)
+            if (IsSuspended || run != _run)
                 return false;
 
             bool spareOk = false;
@@ -1451,14 +1525,15 @@ public sealed class SingBoxService : SupervisedService
                 }
             }
 
-            if (IsSuspended)
+            if (IsSuspended || run != _run)
                 return false;
 
             // Если ответил TCP или запасной — сеть жива, а молчит именно основной DoH:
             // переключаемся сразу, как и прежде.
             if (tcpOk || spareOk)
             {
-                _dnsAllFailStreak = 0;
+                _directPrimaryConfirmed = true;
+        _dnsAllFailStreak = 0;
                 _networkReturnGraceUntilTicks = 0;
                 _networkReturnDnsSuppressNoted = false;
                 _dnsBlockedByFirewall = false;
@@ -1477,7 +1552,8 @@ public sealed class SingBoxService : SupervisedService
             // (инцидент 10.12, отчёты NZ-BBFAEF и NZ-0B7883).
             if (!NetworkUp())
             {
-                _dnsAllFailStreak = 0;
+                _directPrimaryConfirmed = true;
+        _dnsAllFailStreak = 0;
                 _networkWasDown = true;
                 _networkReturnGraceUntilTicks = 0;
                 _networkReturnDnsSuppressNoted = false;
@@ -1541,7 +1617,7 @@ public sealed class SingBoxService : SupervisedService
                 else
                     _dnsNoInternet = false;
 
-                if (IsSuspended)
+                if (IsSuspended || run != _run)
                     return false;
 
                 _dnsForeignTunnel = _dnsNoInternet
@@ -1549,7 +1625,7 @@ public sealed class SingBoxService : SupervisedService
                     : DetectForeignTunnelForDns(hasMockedDnsProbes);
             }
 
-            if (IsSuspended)
+            if (IsSuspended || run != _run)
                 return false;
 
             _lastPrimaryDnsFailure = primaryFailure;
@@ -1560,6 +1636,7 @@ public sealed class SingBoxService : SupervisedService
             return false;
         }
 
+        _directPrimaryConfirmed = true;
         _dnsAllFailStreak = 0;
         _resumeDnsSuppressNoted = false;
         _networkReturnGraceUntilTicks = 0;
@@ -1598,42 +1675,133 @@ public sealed class SingBoxService : SupervisedService
         if (IsSuspended)
             return;
 
-        bool inResumeGrace = InResumeGrace;
-        bool fastDns = ShouldRunFastDnsCheck(inResumeGrace);
-
-        if (_dnsCheckCounter++ % _trafficCheckEvery == 0 || fastDns)
+        await _dnsLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            _directDnsMeasured = true;
-            bool dnsAnswered = await MeasureDirectDnsAsync(cancellationToken);
+            if (IsSuspended)
+                return;
+
+            bool inResumeGrace = InResumeGrace;
+            bool fastDns = ShouldRunFastDnsCheck(inResumeGrace);
+
+            if (_dnsCheckCounter++ % _trafficCheckEvery == 0 || fastDns)
+            {
+                _directDnsMeasured = true;
+                bool dnsAnswered = await MeasureDirectDnsAsync(cancellationToken);
+
+                if (IsSuspended)
+                    return;
+
+                // В режиме без проверки трафика снимаем ускоренный опрос DNS сразу после живого ответа.
+                // В dnsOnly можно досрочно закрыть и окно пробуждения; с туннелем окно остаётся
+                // ради WatchExitAsync, пока переподключаются моды/выходы.
+                if (inResumeGrace && dnsAnswered)
+                {
+                    _resumeNeedsVerify = false;
+                    if (_dnsOnly || !_hasProxyExits)
+                        _resumeGraceUntilTicks = 0;
+                }
+
+                // Туннель спрашиваем, только когда не выручили ни TCP, ни запасной:
+                // его проверка — запрос через сервер подписки.
+                if (tunnel && DnsNeedsTunnel)
+                {
+                    var port = EnginePorts.CurrentHealthPort(_configPath);
+                    _dnsLastOk = ProbeTrafficAsync is not null
+                        ? await ProbeTrafficAsync(port, cancellationToken)
+                        : await CheckTrafficAsync(port, cancellationToken);
+                }
+            }
 
             if (IsSuspended)
                 return;
 
-            // В режиме без проверки трафика снимаем ускоренный опрос DNS сразу после живого ответа.
-            // В dnsOnly можно досрочно закрыть и окно пробуждения; с туннелем окно остаётся
-            // ради WatchExitAsync, пока переподключаются моды/выходы.
-            if (inResumeGrace && dnsAnswered)
-            {
-                _resumeNeedsVerify = false;
-                if (_dnsOnly || !_hasProxyExits)
-                    _resumeGraceUntilTicks = 0;
-            }
-
-            // Туннель спрашиваем, только когда не выручили ни TCP, ни запасной:
-            // его проверка — запрос через сервер подписки.
-            if (tunnel && DnsNeedsTunnel)
-            {
-                var port = EnginePorts.CurrentHealthPort(_configPath);
-                _dnsLastOk = ProbeTrafficAsync is not null
-                    ? await ProbeTrafficAsync(port, cancellationToken)
-                    : await CheckTrafficAsync(port, cancellationToken);
-            }
+            await ApplyDnsPathAsync(tunnel && _dnsLastOk, cancellationToken);
         }
+        finally
+        {
+            _dnsLock.Release();
+        }
+    }
 
+    private async Task<bool> RunDnsCheckLockedAsync(Func<bool> shouldMeasure, bool tunnelOk, CancellationToken cancellationToken)
+    {
         if (IsSuspended)
-            return;
+            return false;
 
-        await ApplyDnsPathAsync(tunnel && _dnsLastOk, cancellationToken);
+        await _dnsLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (IsSuspended)
+                return false;
+
+            bool answered = true;
+            if (shouldMeasure())
+            {
+                _directDnsMeasured = true;
+                answered = await MeasureDirectDnsAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            if (IsSuspended)
+                return false;
+
+            await ApplyDnsPathAsync(tunnelOk, cancellationToken).ConfigureAwait(false);
+            return answered;
+        }
+        finally
+        {
+            _dnsLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Запускает первую прямую проверку DNS в фоне сразу после готовности движка
+    /// (<see cref="OnReadyAsync"/>), не дожидаясь окончания прогрева выходов (<c>_warm</c>)
+    /// и первого 5-секундного тика надзора (отчёт NZ-99916F, 29.12).
+    /// </summary>
+    private void StartStartupDnsProbe(CancellationToken cancellationToken)
+    {
+        int run = _run;
+        var runToken = CurrentRunToken();
+        _startupDnsProbeTask = Task.Run(async () =>
+        {
+            try
+            {
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, runToken);
+                var token = linked.Token;
+
+                await _dnsLock.WaitAsync(token).ConfigureAwait(false);
+                try
+                {
+                    if (run != _run || token.IsCancellationRequested || IsSuspended || _directDnsMeasured)
+                        return;
+
+                    _directDnsMeasured = true;
+                    if (_dnsCheckCounter == 0)
+                        _dnsCheckCounter = 1;
+
+                    await MeasureDirectDnsAsync(token).ConfigureAwait(false);
+
+                    if (run != _run || token.IsCancellationRequested || IsSuspended)
+                        return;
+
+                    // Пока туннель прогревается, проверяем и применяем только прямые ступени
+                    // (основной / TCP / запасной); откат в туннель отработает штатно после _warm.
+                    await ApplyDnsPathAsync(tunnelOk: false, token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _dnsLock.Release();
+                }
+            }
+            catch (OperationCanceledException) when (runToken.IsCancellationRequested || cancellationToken.IsCancellationRequested)
+            {
+            }
+            catch (Exception ex)
+            {
+                Note("стартовая проверка DNS не удалась: " + ex.GetType().Name);
+            }
+        }, CancellationToken.None);
     }
 
     /// <summary>
@@ -1672,6 +1840,17 @@ public sealed class SingBoxService : SupervisedService
         var upstream = _directDns ??= DnsUpstream.FromConfig(_configPath);
         bool splitFallback = upstream?.TunnelFallback == true;
         var step = DnsLadder.Choose(_directDnsOk, _directTcpOk, _spareOk, CanFallbackDnsToTunnel && tunnelOk);
+
+        // Пока движок держит прямой резерв из кэша (dns-spare / dns-tcp), а основной
+        // резолвер ещё ни разу не ответил вживую (проба не прошла, промах 1/3..2/3,
+        // оффлайн или окно сна/сети), не сбрасываем кэш-режим в Rule.
+        if (_deferredCachedDnsMode is not null
+            && step == DnsLadder.Step.Direct
+            && !_directPrimaryConfirmed)
+        {
+            return;
+        }
+
         bool canUseDnsPath = upstream is null || upstream.HasDnsPath;
         bool viaTunnel = !splitFallback && canUseDnsPath && step == DnsLadder.Step.Tunnel;
 
@@ -1696,6 +1875,7 @@ public sealed class SingBoxService : SupervisedService
 
         bool pathChanges = _dnsViaTunnel != viaTunnel;
         bool modeChanges = _dnsMode != mode;
+        string? deferredMode = _deferredCachedDnsMode;
 
         if (pathChanges || modeChanges)
         {
@@ -1725,8 +1905,18 @@ public sealed class SingBoxService : SupervisedService
                 _dnsMode = mode;
             }
 
+            _deferredCachedDnsMode = null;
+
             if (step != DnsLadder.Step.None && (modeKnown || step != DnsLadder.Step.Direct))
-                Note(DnsNote(step, mode));
+                Note(DnsNote(step, mode, deferredMode));
+        }
+        else if (deferredMode is not null)
+        {
+            // Режим из кэша совпал с выбранной ступенью (например, dns-spare остаётся на запасном):
+            // переключение в Clash API не требуется, но строка в журнале и карточка обязательны (обсуждение №55).
+            _deferredCachedDnsMode = null;
+            if (step != DnsLadder.Step.None)
+                Note(DnsNote(step, mode, deferredMode));
         }
 
         ShowDns(step);
@@ -1737,7 +1927,7 @@ public sealed class SingBoxService : SupervisedService
 
     private string? SpareWords => _directDns?.Spare is { } spare ? DnsSpare.Describe(spare.Server) : null;
 
-    private string DnsNote(DnsLadder.Step step, string? clashMode = null)
+    private string DnsNote(DnsLadder.Step step, string? clashMode = null, string? deferredCachedMode = null)
     {
         var prefix = _directDns?.TunnelFallback == true
             ? "DNS (Split-DNS): "
@@ -1745,10 +1935,19 @@ public sealed class SingBoxService : SupervisedService
         var modeTag = !string.IsNullOrWhiteSpace(clashMode) ? $" [clash_mode={clashMode}]" : string.Empty;
 
         if (step == DnsLadder.Step.Direct)
+        {
+            if (!string.IsNullOrWhiteSpace(deferredCachedMode))
+                return prefix + $"резолвер {Primary} отвечает — кэш-режим «{deferredCachedMode}» снят, имена у выбранного резолвера{modeTag}.";
+
             return prefix + $"резолвер {Primary} снова отвечает — имена спрашиваются у него{modeTag}.";
+        }
 
         var detail = FormatDnsFailureSuffix(step);
-        return prefix + DnsLadder.Notice(step, Primary, SpareWords, _dnsBlockedByFirewall, _dnsNoInternet, _dnsForeignTunnel) + detail + modeTag + ".";
+        var kept = !string.IsNullOrWhiteSpace(deferredCachedMode)
+            && string.Equals(deferredCachedMode, clashMode, StringComparison.OrdinalIgnoreCase)
+            ? $" (режим «{deferredCachedMode}» из кэша сохранён)"
+            : string.Empty;
+        return prefix + DnsLadder.Notice(step, Primary, SpareWords, _dnsBlockedByFirewall, _dnsNoInternet, _dnsForeignTunnel) + kept + detail + modeTag + ".";
     }
 
     private string? DetectForeignTunnelForDns(bool hasMockedDnsProbes)
@@ -2044,6 +2243,9 @@ public sealed class SingBoxService : SupervisedService
                 }
             }, CancellationToken.None);
         }
+
+        if (_dnsLeversChecked && DnsWatched && !_directDnsMeasured)
+            StartStartupDnsProbe(cancellationToken);
     }
 
     /// <summary>
@@ -2297,6 +2499,7 @@ public sealed class SingBoxService : SupervisedService
         _directDns = null;
         _directDnsOk = true;
         _directDnsMeasured = false;
+        _directPrimaryConfirmed = false;
         _directDnsAnswers = 0;
 
         // Режим DNS нового движка надзор не знает, пока не спросит
@@ -2307,6 +2510,8 @@ public sealed class SingBoxService : SupervisedService
         _directTcpOk = false;
         _spareOk = false;
         _dnsMode = null;
+        _deferredCachedDnsMode = null;
+        _startupDnsProbeTask = null;
         _dnsLastOk = false;
         _lastDnsDownNotice = null;
         _resumeGraceUntilTicks = 0;
@@ -2314,6 +2519,7 @@ public sealed class SingBoxService : SupervisedService
         _networkWasDown = false;
         _networkReturnGraceUntilTicks = 0;
         _networkReturnDnsSuppressNoted = false;
+        _directPrimaryConfirmed = true;
         _dnsAllFailStreak = 0;
         _dnsDownRecheckTicks = 0;
         _dnsBlockedByFirewall = false;
@@ -2689,13 +2895,10 @@ public sealed class SingBoxService : SupervisedService
 
             if (DnsWatched)
             {
-                if (ShouldRunFastDnsCheck(inResumeGrace) || ++_checkCounter % _trafficCheckEvery == 0)
-                {
-                    _directDnsMeasured = true;
-                    await MeasureDirectDnsAsync(cancellationToken);
-                }
-
-                await ApplyDnsPathAsync(true, cancellationToken);
+                await RunDnsCheckLockedAsync(
+                    () => ShouldRunFastDnsCheck(inResumeGrace) || ++_checkCounter % _trafficCheckEvery == 0,
+                    tunnelOk: true,
+                    cancellationToken);
             }
 
             return ServiceCheck.Healthy;
@@ -2717,13 +2920,10 @@ public sealed class SingBoxService : SupervisedService
         {
             if (DnsWatched)
             {
-                if (ShouldRunFastDnsCheck(inResumeGrace))
-                {
-                    _directDnsMeasured = true;
-                    await MeasureDirectDnsAsync(cancellationToken);
-                }
-
-                await ApplyDnsPathAsync(_lastTrafficOk && !_bypass.Engaged, cancellationToken);
+                await RunDnsCheckLockedAsync(
+                    () => ShouldRunFastDnsCheck(inResumeGrace),
+                    tunnelOk: _lastTrafficOk && !_bypass.Engaged,
+                    cancellationToken);
             }
 
             if (inResumeGrace && !_bypass.Engaged)
@@ -2760,11 +2960,7 @@ public sealed class SingBoxService : SupervisedService
         if (!_lastTrafficOk && inResumeGrace && !_bypass.Engaged)
         {
             if (DnsWatched)
-            {
-                _directDnsMeasured = true;
-                await MeasureDirectDnsAsync(cancellationToken);
-                await ApplyDnsPathAsync(false, cancellationToken);
-            }
+                await RunDnsCheckLockedAsync(static () => true, tunnelOk: false, cancellationToken);
 
             return ServiceCheck.Healthy;
         }
@@ -2796,11 +2992,7 @@ public sealed class SingBoxService : SupervisedService
 
         bool dnsAnswered = true;
         if (DnsWatched)
-        {
-            _directDnsMeasured = true;
-            dnsAnswered = await MeasureDirectDnsAsync(cancellationToken);
-            await ApplyDnsPathAsync(_lastTrafficOk && !_bypass.Engaged, cancellationToken);
-        }
+            dnsAnswered = await RunDnsCheckLockedAsync(static () => true, tunnelOk: _lastTrafficOk && !_bypass.Engaged, cancellationToken);
 
         if (_lastTrafficOk)
         {

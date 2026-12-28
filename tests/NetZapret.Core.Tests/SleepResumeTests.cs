@@ -901,6 +901,355 @@ public sealed class SleepResumeTests : IDisposable
         Assert.Null(ProblemDetector.DetectFromState(state, supervisorAlive: true));
     }
 
+    /// <summary>
+    /// Отчёт NZ-99916F (29.12): при перезапуске с мёртвым основным DoH (8.8.4.4) и живым
+    /// запасным (1.1.1.1) кэшированный <c>dns-spare</c> не сбрасывается вслепую в <c>Rule</c>,
+    /// а стартовая проверка в <c>OnReadyAsync</c> подтверждает резерв без разрыва DNS и сразу
+    /// выставляет уведомление; при последующем оживлении основного — штатный возврат после 2 ответов.
+    /// </summary>
+    [Fact]
+    public async Task SingBoxService_CachedDnsSpareKeptWithoutBlackoutWhenPrimaryStillDead()
+    {
+        const string secret = "cached-spare-dead-primary";
+        var patchedModes = new List<string>();
+        await using var clash = StartStatefulClashMock(secret, SingBoxOptions.DnsSpareMode, patchedModes);
+        var config = WriteSplitDnsHybridConfig(clash.Port, secret);
+        var logPath = Path.Combine(_dir, "singbox-cached-spare-kept.log");
+
+        bool primaryOk = false;
+        bool spareOk = true;
+        int primaryProbes = 0;
+
+        using (var service = new SingBoxService(
+            "sing-box.exe",
+            config,
+            healthPort: clash.Port,
+            trafficPort: null,
+            trafficCheckEvery: 6,
+            bypassWhenDead: false,
+            exitCheckSeconds: 0)
+        {
+            OutputLogPath = logPath,
+            HealthCachePath = Path.Combine(_dir, "health-cached-spare-kept.json"),
+            NetworkUp = () => true,
+            ProbePrimaryDnsAsync = _ => { Interlocked.Increment(ref primaryProbes); return Task.FromResult(primaryOk); },
+            ProbeTcpDnsAsync = _ => Task.FromResult(false),
+            ProbeSpareDnsAsync = _ => Task.FromResult(spareOk),
+        })
+        {
+            // Шаг 1 (готовность, !_warm): ResetDnsLeversAsync НЕ сбрасывает dns-spare → Rule вслепую.
+            Assert.Equal(ServiceCheck.Healthy, await service.CheckFunctionalAsync(CancellationToken.None));
+            lock (patchedModes)
+                Assert.Empty(patchedModes);
+
+            // Шаг 2 (OnReadyAsync): стартовая фоновая проверка сразу подтверждает dns-spare без ожидания _warm.
+            await service.RunOnReadyForTestAsync(CancellationToken.None);
+            Assert.NotNull(service.StartupDnsProbeTaskForTest);
+            await service.StartupDnsProbeTaskForTest!.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Equal(1, Volatile.Read(ref primaryProbes));
+            lock (patchedModes)
+                Assert.Empty(patchedModes);
+            Assert.False(service.DnsDown);
+            Assert.NotNull(service.DnsNotice);
+            Assert.Contains("запасного", service.DnsNotice, StringComparison.Ordinal);
+            Assert.Contains("1.1.1.1", service.DnsNotice, StringComparison.Ordinal);
+
+            // Шаг 3: позже основной резолвер ожил — возврат с живого запасного требует 2 ответа подряд.
+            service.MarkWarmForTest();
+            primaryOk = true;
+            for (int i = 0; i < 6; i++)
+                await service.CheckFunctionalAsync(CancellationToken.None);
+            lock (patchedModes)
+                Assert.Empty(patchedModes);
+
+            for (int i = 0; i < 6 && service.DnsNotice is not null; i++)
+                await service.CheckFunctionalAsync(CancellationToken.None);
+
+            lock (patchedModes)
+                Assert.Equal([SingBoxOptions.DnsRuleMode], patchedModes);
+            Assert.Null(service.DnsNotice);
+        }
+
+        var log = File.ReadAllText(logPath);
+        Assert.Contains("проверю выбранный резолвер перед сбросом", log);
+        Assert.Contains("из кэша сохранён", log);
+        Assert.Contains("[clash_mode=dns-spare]", log);
+    }
+
+    /// <summary>
+    /// Защита инварианта обсуждения №55: если движок поднялся с кэшированным <c>dns-spare</c>,
+    /// но выбранный (или новый) основной резолвер отвечает, стартовая проверка сразу возвращает
+    /// <c>Rule</c> с первого же ответа и снимает кэш-режим.
+    /// </summary>
+    [Fact]
+    public async Task SingBoxService_CachedDnsSpareResetsToRuleImmediatelyWhenPrimaryAlive()
+    {
+        const string secret = "cached-spare-live-primary";
+        var patchedModes = new List<string>();
+        await using var clash = StartStatefulClashMock(secret, SingBoxOptions.DnsSpareMode, patchedModes);
+        var config = WriteSplitDnsHybridConfig(clash.Port, secret);
+        var logPath = Path.Combine(_dir, "singbox-cached-spare-reset.log");
+
+        using (var service = new SingBoxService(
+            "sing-box.exe",
+            config,
+            healthPort: clash.Port,
+            trafficPort: null,
+            trafficCheckEvery: 6,
+            bypassWhenDead: false,
+            exitCheckSeconds: 0)
+        {
+            OutputLogPath = logPath,
+            HealthCachePath = Path.Combine(_dir, "health-cached-spare-reset.json"),
+            NetworkUp = () => true,
+            ProbePrimaryDnsAsync = _ => Task.FromResult(true),
+            ProbeTcpDnsAsync = _ => Task.FromResult(false),
+            ProbeSpareDnsAsync = _ => Task.FromResult(true),
+        })
+        {
+            Assert.Equal(ServiceCheck.Healthy, await service.CheckFunctionalAsync(CancellationToken.None));
+            await service.RunOnReadyForTestAsync(CancellationToken.None);
+            Assert.NotNull(service.StartupDnsProbeTaskForTest);
+            await service.StartupDnsProbeTaskForTest!.WaitAsync(TimeSpan.FromSeconds(5));
+
+            lock (patchedModes)
+                Assert.Equal([SingBoxOptions.DnsRuleMode], patchedModes);
+            Assert.Null(service.DnsNotice);
+            Assert.False(service.DnsDown);
+        }
+
+        var log = File.ReadAllText(logPath);
+        Assert.Contains("кэш-режим «dns-spare» снят", log);
+        Assert.Contains("[clash_mode=Rule]", log);
+    }
+
+    /// <summary>
+    /// Холодный старт в «Гибриде» (NZ-99916F): если основной DoH мёртв уже при первом запуске,
+    /// <c>OnReadyAsync</c> сразу запускает прямую проверку DNS в фоне и переключает на
+    /// <c>dns-spare</c>, не дожидаясь окончания прогрева выходов (<c>_warm</c>) и 5-секундного тика.
+    /// </summary>
+    [Fact]
+    public async Task SingBoxService_ColdStartHybridSwitchesToSpareInOnReadyBeforeWarm()
+    {
+        const string secret = "cold-start-spare";
+        var patchedModes = new List<string>();
+        await using var clash = StartStatefulClashMock(secret, SingBoxOptions.DnsRuleMode, patchedModes);
+        var config = WriteSplitDnsHybridConfig(clash.Port, secret);
+
+        using var service = new SingBoxService(
+            "sing-box.exe",
+            config,
+            healthPort: clash.Port,
+            trafficPort: null,
+            trafficCheckEvery: 6,
+            bypassWhenDead: false,
+            exitCheckSeconds: 0)
+        {
+            HealthCachePath = Path.Combine(_dir, "health-cold-start-spare.json"),
+            NetworkUp = () => true,
+            ProbePrimaryDnsAsync = _ => Task.FromResult(false),
+            ProbeTcpDnsAsync = _ => Task.FromResult(false),
+            ProbeSpareDnsAsync = _ => Task.FromResult(true),
+        };
+
+        // Готовность (!_warm) не блокирует старт пробой DNS.
+        Assert.Equal(ServiceCheck.Healthy, await service.CheckFunctionalAsync(CancellationToken.None));
+        lock (patchedModes)
+            Assert.Empty(patchedModes);
+
+        // OnReadyAsync сразу запускает стартовую проверку прямого DNS и переводит движок на dns-spare.
+        await service.RunOnReadyForTestAsync(CancellationToken.None);
+        Assert.NotNull(service.StartupDnsProbeTaskForTest);
+        await service.StartupDnsProbeTaskForTest!.WaitAsync(TimeSpan.FromSeconds(5));
+
+        lock (patchedModes)
+            Assert.Equal([SingBoxOptions.DnsSpareMode], patchedModes);
+        Assert.False(service.DnsDown);
+        Assert.NotNull(service.DnsNotice);
+        Assert.Contains("запасного", service.DnsNotice, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Кэшированный режим, которого нет в новом конфиге (или <c>dns-tunnel-fallback</c>,
+    /// или режим без сторожа DNS), сбрасывается в <c>Rule</c> сразу в <c>ResetDnsLeversAsync</c>.
+    /// </summary>
+    [Fact]
+    public async Task SingBoxService_UnsupportedCachedModeOrTunnelFallbackResetsImmediately()
+    {
+        var spareOnly = new DnsUpstream("https", "8.8.4.4", "dns.google", "/dns-query")
+        {
+            Spare = new DnsUpstream("https", "1.1.1.1", "cloudflare-dns.com", "/dns-query"),
+            TcpFallback = false,
+            TunnelFallback = true,
+        };
+        var tcpOnly = new DnsUpstream("https", "8.8.4.4", "dns.google", "/dns-query")
+        {
+            Spare = null,
+            TcpFallback = true,
+        };
+
+        Assert.Equal(SingBoxOptions.DnsSpareMode, SingBoxService.TryCanonicalDeferredCachedMode("dns-spare", dnsWatched: true, spareOnly));
+        Assert.Null(SingBoxService.TryCanonicalDeferredCachedMode("dns-spare", dnsWatched: false, spareOnly));
+        Assert.Null(SingBoxService.TryCanonicalDeferredCachedMode("dns-tcp", dnsWatched: true, spareOnly));
+        Assert.Null(SingBoxService.TryCanonicalDeferredCachedMode("dns-tunnel-fallback", dnsWatched: true, spareOnly));
+        Assert.Equal(SingBoxOptions.DnsTcpMode, SingBoxService.TryCanonicalDeferredCachedMode("DNS-TCP", dnsWatched: true, tcpOnly));
+        Assert.Null(SingBoxService.TryCanonicalDeferredCachedMode("dns-spare", dnsWatched: true, tcpOnly));
+
+        // Живой прогон: dns-tunnel-fallback из кэша сбрасывается в Rule сразу при готовности.
+        const string secret = "cached-tunnel-fallback-reset";
+        var patchedModes = new List<string>();
+        await using var clash = StartStatefulClashMock(secret, SingBoxOptions.DnsTunnelFallbackMode, patchedModes);
+        var config = WriteSplitDnsHybridConfig(clash.Port, secret);
+
+        using var service = new SingBoxService("sing-box.exe", config, healthPort: clash.Port, trafficPort: null)
+        {
+            NetworkUp = () => true,
+            ProbePrimaryDnsAsync = _ => Task.FromResult(true),
+        };
+
+        Assert.Equal(ServiceCheck.Healthy, await service.CheckFunctionalAsync(CancellationToken.None));
+        lock (patchedModes)
+            Assert.Equal([SingBoxOptions.DnsRuleMode], patchedModes);
+    }
+
+    /// <summary>
+    /// Если при старте с кэшированным <c>dns-spare</c> молчат все прямые ступени, на промахах
+    /// 1/3 и 2/3 надзор не сбрасывает режим ложно в <c>Rule</c> с записью «отвечает»; сброс
+    /// в <c>Rule</c> и объявление <c>DnsDown</c> происходят только после подтверждённого 3/3.
+    /// </summary>
+    [Fact]
+    public async Task SingBoxService_CachedDnsSpareNotFlippedToRuleDuringAllFailStreak()
+    {
+        const string secret = "cached-spare-all-fail";
+        var patchedModes = new List<string>();
+        await using var clash = StartStatefulClashMock(secret, SingBoxOptions.DnsSpareMode, patchedModes);
+        var config = WriteDnsConfig(clash.Port, secret);
+        var logPath = Path.Combine(_dir, "singbox-cached-spare-all-fail.log");
+
+        using (var service = new SingBoxService("sing-box.exe", config, healthPort: clash.Port, dnsOnly: true, trafficCheckEvery: 6)
+        {
+            OutputLogPath = logPath,
+            NetworkUp = () => true,
+            ProbePrimaryDnsAsync = _ => Task.FromResult(false),
+            ProbeTcpDnsAsync = _ => Task.FromResult(false),
+            ProbeSpareDnsAsync = _ => Task.FromResult(false),
+            ProbeInternetAsync = _ => Task.FromResult(true),
+        })
+        {
+            // Промахи 1/3 и 2/3: ещё не DnsDown и нет ложного сброса кэш-режима в Rule.
+            await service.CheckFunctionalAsync(CancellationToken.None);
+            Assert.False(service.DnsDown);
+            lock (patchedModes)
+                Assert.Empty(patchedModes);
+
+            await service.CheckFunctionalAsync(CancellationToken.None);
+            Assert.False(service.DnsDown);
+            lock (patchedModes)
+                Assert.Empty(patchedModes);
+
+            // Промах 3/3: подтверждён полный отказ — чистим мёртвый кэш-режим в Rule и объявляем DnsDown.
+            await service.CheckFunctionalAsync(CancellationToken.None);
+            Assert.True(service.DnsDown);
+            lock (patchedModes)
+                Assert.Equal([SingBoxOptions.DnsRuleMode], patchedModes);
+        }
+
+        var log = File.ReadAllText(logPath);
+        Assert.DoesNotContain("кэш-режим «dns-spare» снят", log);
+        Assert.DoesNotContain("снова отвечает", log);
+    }
+
+    private string WriteSplitDnsHybridConfig(int clashPort, string secret)
+    {
+        var path = Path.Combine(_dir, $"singbox-split-{Guid.NewGuid():N}.json");
+        File.WriteAllText(path, $$"""
+            {
+              "dns": {
+                "servers": [
+                  { "tag": "dns-tunnel", "type": "https", "server": "8.8.4.4", "detour": "auto", "tls": { "server_name": "dns.google" } },
+                  { "tag": "dns-direct", "type": "https", "server": "8.8.4.4", "tls": { "server_name": "dns.google" } },
+                  { "tag": "remote-spare", "type": "https", "server": "1.1.1.1", "tls": { "server_name": "cloudflare-dns.com" } },
+                  { "tag": "bootstrap", "type": "local" }
+                ],
+                "rules": [
+                  { "clash_mode": "dns-spare", "server": "remote-spare" },
+                  { "clash_mode": "dns-tunnel-fallback", "server": "dns-tunnel" }
+                ],
+                "final": "dns-direct"
+              },
+              "outbounds": [
+                { "type": "selector", "tag": "auto", "outbounds": ["auto-latency", "srv-1"] },
+                { "type": "urltest", "tag": "auto-latency", "outbounds": ["srv-1"] },
+                { "type": "vless", "tag": "srv-1", "server": "198.51.100.1", "server_port": 443 },
+                { "type": "direct", "tag": "direct" }
+              ],
+              "experimental": {
+                "clash_api": {
+                  "external_controller": "127.0.0.1:{{clashPort}}",
+                  "secret": "{{secret}}"
+                }
+              }
+            }
+            """);
+        return path;
+    }
+
+    private static MockHttpServer StartStatefulClashMock(string secret, string initialMode, List<string> patchedModes)
+    {
+        string currentMode = initialMode;
+        return new((requestLine, requestText) =>
+        {
+            if (!requestText.Contains($"Authorization: Bearer {secret}", StringComparison.Ordinal))
+                return "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+            if (requestLine.StartsWith("GET /version ", StringComparison.Ordinal))
+                return "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"version\":\"1.14\"}";
+
+            if (requestLine.StartsWith("GET /configs ", StringComparison.Ordinal))
+            {
+                string body;
+                lock (patchedModes)
+                    body = $"{{\"mode\":\"{currentMode}\"}}";
+                return $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\nConnection: close\r\n\r\n{body}";
+            }
+
+            if (requestLine.StartsWith("PATCH /configs ", StringComparison.Ordinal))
+            {
+                var bodyIdx = requestText.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                var body = bodyIdx >= 0 ? requestText[(bodyIdx + 4)..] : string.Empty;
+                using var doc = System.Text.Json.JsonDocument.Parse(body);
+                if (doc.RootElement.TryGetProperty("mode", out var modeEl) && modeEl.GetString() is { Length: > 0 } newMode)
+                {
+                    lock (patchedModes)
+                    {
+                        currentMode = newMode;
+                        patchedModes.Add(newMode);
+                    }
+                }
+
+                return "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+            }
+
+            if (requestLine.StartsWith("PUT /proxies/", StringComparison.Ordinal))
+                return "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+
+            if (requestLine.StartsWith("GET /proxies/auto-latency ", StringComparison.Ordinal))
+            {
+                const string body = "{\"all\":[\"srv-1\"]}";
+                return $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n{body}";
+            }
+
+            if (requestLine.Contains("/delay", StringComparison.Ordinal))
+            {
+                const string body = "{\"delay\":50}";
+                return $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n{body}";
+            }
+
+            return "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+        });
+    }
+
     private sealed class ResumeFakeService : SupervisedService
     {
         private volatile int _answer = (int)ServiceCheck.Healthy;
@@ -967,12 +1316,10 @@ public sealed class SleepResumeTests : IDisposable
                     {
                         using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
                         using var stream = client.GetStream();
-                        var buffer = new byte[4096];
-                        int read = await stream.ReadAsync(buffer, _stop.Token);
-                        if (read <= 0)
+                        var text = await ReadFullHttpRequestAsync(stream, _stop.Token);
+                        if (text.Length == 0)
                             continue;
 
-                        var text = Encoding.ASCII.GetString(buffer, 0, read);
                         var firstEnd = text.IndexOf("\r\n", StringComparison.Ordinal);
                         var firstLine = firstEnd >= 0 ? text[..firstEnd] : text;
                         var reply = Encoding.ASCII.GetBytes(respond(firstLine, text));
@@ -993,6 +1340,46 @@ public sealed class SleepResumeTests : IDisposable
             try { await _loop.WaitAsync(TimeSpan.FromSeconds(1)); }
             catch (Exception) { }
             _stop.Dispose();
+        }
+
+        private static async Task<string> ReadFullHttpRequestAsync(NetworkStream stream, CancellationToken ct)
+        {
+            using var ms = new MemoryStream();
+            var buffer = new byte[4096];
+            int headerEnd = -1;
+            int contentLength = 0;
+
+            while (true)
+            {
+                int read = await stream.ReadAsync(buffer, ct);
+                if (read <= 0)
+                    break;
+
+                ms.Write(buffer, 0, read);
+                var current = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+                if (headerEnd < 0)
+                {
+                    var idx = current.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                    if (idx >= 0)
+                    {
+                        headerEnd = idx + 4;
+                        foreach (var line in current[..idx].Split("\r\n"))
+                        {
+                            if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase)
+                                && int.TryParse(line["Content-Length:".Length..].Trim(), out var len))
+                            {
+                                contentLength = len;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if (headerEnd >= 0 && ms.Length >= headerEnd + contentLength)
+                    return current;
+            }
+
+            return ms.Length == 0 ? string.Empty : Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
         }
     }
 }
