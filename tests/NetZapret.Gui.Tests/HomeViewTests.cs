@@ -141,7 +141,7 @@ public sealed class HomeViewTests
     }
 
     [Fact]
-    public void QuickControls_chips_reflect_settings_and_warnings()
+    public void QuickControls_chips_reflect_settings_warnings_and_custom_order()
     {
         Sta.Run(() =>
         {
@@ -156,22 +156,64 @@ public sealed class HomeViewTests
                 LocalProxyPort = 2099,
                 DnsLeakGuard = true,
                 KillSwitch = true,
+                HomeQuickSwitches = ["vpn.local_proxy", "desync.game_filter", "vpn.all_traffic", "look.animations"],
             }.With(new EngineChoice { Desync = true, Tunnel = true, IgnoreExclusions = true });
 
             view.ShowQuickControls(settings, null, running: false, tgProxyKeeperRunning: false);
 
-            var gf = (System.Windows.Controls.Primitives.ToggleButton)view.FindName("QuickGameFilterChip");
-            var proxy = (System.Windows.Controls.Primitives.ToggleButton)view.FindName("QuickLocalProxyChip");
-            var proxyText = (System.Windows.Controls.TextBlock)view.FindName("QuickLocalProxyText");
-            var proxyCopy = (System.Windows.Controls.Button)view.FindName("QuickLocalProxyCopy");
-            var allVpn = (System.Windows.Controls.Primitives.ToggleButton)view.FindName("QuickAllVpnChip");
+            Assert.Equal(
+                ["vpn.local_proxy", "desync.game_filter", "vpn.all_traffic", "look.animations"],
+                view.RenderedQuickSwitchIds);
 
-            Assert.True(gf.IsChecked);
-            Assert.True(proxy.IsChecked);
-            Assert.Equal("Прокси :2099", proxyText.Text);
+            var wrap = (System.Windows.Controls.WrapPanel)view.FindName("QuickControlsWrap");
+            // 4 встроенных чипа + ModHomeActions в конце.
+            Assert.Equal(5, wrap.Children.Count);
+
+            // Первый элемент — группа Локального прокси (ToggleButton + кнопка копирования).
+            var proxyGroup = Assert.IsType<System.Windows.Controls.StackPanel>(wrap.Children[0]);
+            var proxyToggle = Assert.IsType<System.Windows.Controls.Primitives.ToggleButton>(proxyGroup.Children[0]);
+            var proxyCopy = Assert.IsType<System.Windows.Controls.Button>(proxyGroup.Children[1]);
+            Assert.True(proxyToggle.IsChecked);
             Assert.Equal(Visibility.Visible, proxyCopy.Visibility);
+            var proxyContent = Assert.IsType<System.Windows.Controls.StackPanel>(proxyToggle.Content);
+            Assert.Equal("Прокси :2099", ((System.Windows.Controls.TextBlock)proxyContent.Children[1]).Text);
+
+            // Третий элемент — «Всё в VPN» с предупреждающим тоном Warn.
+            var allVpn = Assert.IsType<System.Windows.Controls.Primitives.ToggleButton>(wrap.Children[2]);
             Assert.True(allVpn.IsChecked);
             Assert.Equal("Warn", allVpn.Tag);
+        });
+    }
+
+    [Fact]
+    public void QuickSwitchesWindow_loads_filters_and_resets_without_errors()
+    {
+        Sta.Run(() =>
+        {
+            var settings = new AppSettings { HomeQuickSwitches = ["vpn.warp", "look.animations"] };
+            var win = new QuickSwitchesWindow(settings)
+            {
+                Left = -4000, Top = 0, ShowInTaskbar = false,
+            };
+
+            win.Show();
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
+
+            var count = (System.Windows.Controls.TextBlock)win.FindName("SelectedCountText");
+            Assert.Contains("2", count.Text);
+
+            var search = (System.Windows.Controls.TextBox)win.FindName("SearchBox");
+            search.Text = "Game filter";
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
+
+            var emptySearch = (FrameworkElement)win.FindName("EmptySearchText");
+            Assert.Equal(Visibility.Collapsed, emptySearch.Visibility);
+
+            search.Text = "несуществующий_запрос_xyz";
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
+            Assert.Equal(Visibility.Visible, emptySearch.Visibility);
+
+            win.Hide();
         });
     }
 

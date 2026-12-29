@@ -151,10 +151,10 @@
         </Style>
 
         <!--
-            Компактный чип-переключатель «боевых ручек» в подробном виде «Главной».
+            Компактный чип-переключатель в подробном виде «Главной».
             Рамка 1,5 (плашки — window.md), сумма полей 16 и 12 (кратно 4 — BorderThicknessTests).
-            Tag="Warn" перекрашивает активную рамку в предупреждающий тон (например, «Всё в VPN»
-            или включённая, но сейчас неактивная защита).
+            Включённый чип подсвечивается мягкой акцентной заливкой (ActiveTint) и рамкой;
+            Tag="Warn" перекрашивает активную заливку и рамку в предупреждающий тон.
         -->
         <Style x:Key="QuickToggleChip" TargetType="ToggleButton">
             <Setter Property="Cursor" Value="Hand" />
@@ -169,8 +169,14 @@
                     <ControlTemplate TargetType="ToggleButton">
                         <Border x:Name="Shape" Background="Transparent"
                                 BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
-                                CornerRadius="9" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                CornerRadius="9">
+                            <Grid>
+                                <Border x:Name="ActiveTint" CornerRadius="7.5"
+                                        Background="{DynamicResource Accent}" Opacity="0"
+                                        IsHitTestVisible="False" />
+                                <ContentPresenter Margin="{TemplateBinding Padding}"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Grid>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
@@ -180,6 +186,7 @@
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Raised}" />
                                 <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                                <Setter TargetName="ActiveTint" Property="Opacity" Value="0.11" />
                             </Trigger>
                             <MultiTrigger>
                                 <MultiTrigger.Conditions>
@@ -187,6 +194,8 @@
                                     <Condition Property="Tag" Value="Warn" />
                                 </MultiTrigger.Conditions>
                                 <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Warn}" />
+                                <Setter TargetName="ActiveTint" Property="Background" Value="{DynamicResource Warn}" />
+                                <Setter TargetName="ActiveTint" Property="Opacity" Value="0.12" />
                             </MultiTrigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.55" />
@@ -211,8 +220,14 @@
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="Shape" Background="Transparent"
                                 BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
-                                CornerRadius="9" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                CornerRadius="9">
+                            <Grid>
+                                <Border x:Name="ActiveTint" CornerRadius="7.5"
+                                        Background="{DynamicResource Accent}" Opacity="0"
+                                        IsHitTestVisible="False" />
+                                <ContentPresenter Margin="{TemplateBinding Padding}"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Grid>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
@@ -222,6 +237,7 @@
                             <Trigger Property="Tag" Value="Active">
                                 <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Raised}" />
                                 <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                                <Setter TargetName="ActiveTint" Property="Opacity" Value="0.11" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Border}" />
@@ -1173,10 +1189,9 @@
                            Margin="4,10,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
 
                 <!--
-                    Быстрые переключатели («боевые ручки») в подробном виде вместо
-                    редко используемого ряда «Автозапуск + Обновление» (оба есть в «Ещё»,
-                    проверка обновления — кнопкой внизу и в «…», а UpdatePanel появляется
-                    на время закачки или ошибки в обоих видах).
+                    Настраиваемые быстрые переключатели со значками в подробном виде:
+                    пользователь может выбрать любые тумблеры со всей программы и задать
+                    их порядок («Настроить»); UpdatePanel появляется только на время закачки/ошибки.
                 -->
                 <StackPanel Grid.Row="13" x:Name="SettingsRow" Margin="0,8,0,0">
                     <local:Card x:Name="QuickControlsCard" Style="{StaticResource HomeCard}" Padding="16,10" Visibility="Collapsed">
@@ -1185,83 +1200,36 @@
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
 
                                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                                     <TextBlock Text="Быстрые переключатели" Style="{StaticResource Caption}" FontSize="12.5" VerticalAlignment="Center" />
                                     <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                    Content="Частые настройки обхода и установленных модов.&#x0a;&#x0a;Прокси Telegram в режиме «без движков» и моды срабатывают сразу, настройки движков — после их перезапуска." />
+                                                    Content="Настраиваемые переключатели со всей программы и установленных модов.&#x0a;&#x0a;Настройки оформления, прокси Telegram без движков и моды срабатывают сразу; настройки движков — после их перезапуска." />
                                 </StackPanel>
 
                                 <TextBlock Grid.Column="1" x:Name="QuickControlsNotice" Style="{StaticResource Caption}"
                                            FontSize="11.5" Foreground="{DynamicResource Accent}"
                                            HorizontalAlignment="Right" VerticalAlignment="Center"
-                                           Margin="12,0,0,0" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                                           Margin="12,0,10,0" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+
+                                <Button Grid.Column="2" x:Name="QuickControlsConfigButton" Style="{StaticResource Ghost}"
+                                        Content="Настроить" local:ButtonGlyph.Lead="&#xE713;"
+                                        Padding="10,4" FontSize="12" VerticalAlignment="Center"
+                                        Click="OnConfigureQuickSwitches"
+                                        ToolTip="Выбрать, какие переключатели со всей программы показывать на «Главной», и задать их порядок" />
                             </Grid>
 
                             <WrapPanel x:Name="QuickControlsWrap" Orientation="Horizontal" Margin="0,0,-6,-6">
-                                <ToggleButton x:Name="QuickGameFilterChip" Style="{StaticResource QuickToggleChip}"
-                                              Margin="0,0,6,6" Click="OnQuickGameFilter"
-                                              ToolTip="Game filter: расширяет перехват десинка на игровые TCP/UDP-порты (1024–65535). По умолчанию выключен.">
-                                    <StackPanel Orientation="Horizontal">
-                                        <Ellipse x:Name="QuickGameFilterDot" Width="7" Height="7" VerticalAlignment="Center" Fill="{DynamicResource Faint}" Margin="0,0,6,0" />
-                                        <TextBlock Text="Game filter" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </ToggleButton>
-
-                                <ToggleButton x:Name="QuickTgProxyChip" Style="{StaticResource QuickToggleChip}"
-                                              Margin="0,0,6,6" Click="OnQuickTgProxy"
-                                              ToolTip="Прокси Telegram (tg-ws-proxy): обход блокировки Telegram Desktop через WebSocket.">
-                                    <StackPanel Orientation="Horizontal">
-                                        <Ellipse x:Name="QuickTgProxyDot" Width="7" Height="7" VerticalAlignment="Center" Fill="{DynamicResource Faint}" Margin="0,0,6,0" />
-                                        <TextBlock Text="TG Proxy" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </ToggleButton>
-
-                                <StackPanel Orientation="Horizontal" Margin="0,0,6,6">
-                                    <ToggleButton x:Name="QuickLocalProxyChip" Style="{StaticResource QuickToggleChip}"
-                                                  Click="OnQuickLocalProxy"
-                                                  ToolTip="Локальный SOCKS5/HTTP-прокси туннеля: приложения с прописанным прокси пойдут через VPN.">
-                                        <StackPanel Orientation="Horizontal">
-                                            <Ellipse x:Name="QuickLocalProxyDot" Width="7" Height="7" VerticalAlignment="Center" Fill="{DynamicResource Faint}" Margin="0,0,6,0" />
-                                            <TextBlock x:Name="QuickLocalProxyText" Text="Прокси :2080" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                    </ToggleButton>
-                                    <Button x:Name="QuickLocalProxyCopy" Style="{StaticResource ChipIconButton}"
-                                            Content="&#xE8C8;" Margin="4,0,0,0" Click="OnQuickLocalProxyCopy"
-                                            Visibility="Collapsed" ToolTip="Скопировать адрес socks5://127.0.0.1:2080" />
-                                </StackPanel>
-
-                                <ToggleButton x:Name="QuickDnsGuardChip" Style="{StaticResource QuickToggleChip}"
-                                              Margin="0,0,6,6" Click="OnQuickDnsGuard"
-                                              ToolTip="Защита от утечки DNS (WFP): блокирует открытые DNS-запросы (порт 53) мимо движка sing-box.">
-                                    <StackPanel Orientation="Horizontal">
-                                        <Ellipse x:Name="QuickDnsGuardDot" Width="7" Height="7" VerticalAlignment="Center" Fill="{DynamicResource Faint}" Margin="0,0,6,0" />
-                                        <TextBlock Text="Щит DNS" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </ToggleButton>
-
-                                <ToggleButton x:Name="QuickKillSwitchChip" Style="{StaticResource QuickToggleChip}"
-                                              Margin="0,0,6,6" Click="OnQuickKillSwitch"
-                                              ToolTip="Kill switch (WFP): при падении туннеля закрывает выход в сеть, чтобы не раскрыть домашний адрес.">
-                                    <StackPanel Orientation="Horizontal">
-                                        <Ellipse x:Name="QuickKillSwitchDot" Width="7" Height="7" VerticalAlignment="Center" Fill="{DynamicResource Faint}" Margin="0,0,6,0" />
-                                        <TextBlock Text="Kill switch" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </ToggleButton>
-
-                                <ToggleButton x:Name="QuickAllVpnChip" Style="{StaticResource QuickToggleChip}"
-                                              Margin="0,0,6,6" Click="OnQuickAllVpn"
-                                              ToolTip="Всё в VPN («Игнорировать исключения»): временно направляет весь трафик через туннель, включая российские сервисы и десинк.">
-                                    <StackPanel Orientation="Horizontal">
-                                        <Ellipse x:Name="QuickAllVpnDot" Width="7" Height="7" VerticalAlignment="Center" Fill="{DynamicResource Faint}" Margin="0,0,6,0" />
-                                        <TextBlock Text="Всё в VPN" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </ToggleButton>
-
+                                <!-- Встроенные настраиваемые чипы вставляются перед ModHomeActions в ShowQuickControls. -->
                                 <!-- Чипы быстрых действий активных модов в той же строке (переносятся автоматически при нехватке ширины). -->
                                 <WrapPanel x:Name="ModHomeActions" Orientation="Horizontal" Visibility="Collapsed" />
                             </WrapPanel>
+
+                            <TextBlock x:Name="QuickControlsEmptyText" Style="{StaticResource Caption}" Margin="0,4,0,2"
+                                       Text="Переключатели скрыты — нажмите «Настроить», чтобы добавить нужные."
+                                       Visibility="Collapsed" />
                         </StackPanel>
                     </local:Card>
 

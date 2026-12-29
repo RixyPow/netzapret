@@ -575,50 +575,57 @@ public partial class StatusView : UserControl, IConfigRefreshable
             ShowModHomeActions();
     });
 
-    private readonly List<(Button Chip, System.Windows.Shapes.Ellipse Dot, Func<bool> IsActive, string ModId, string Title)> _modToggleChips = [];
+    private readonly List<(Button Chip, Border IconHost, TextBlock Title, ModIcon Icon, Func<bool> IsActive, string ModId, string Name)> _modToggleChips = [];
 
     /// <summary>
     /// Отрисовывает компактные чипы быстрых действий активных модов внутри
     /// карточки «Быстрые переключатели» (если у действия задан <see cref="ModHomeAction.IsActive"/>,
-    /// чип показывает живой индикатор вкл/выкл).
+    /// чип показывает живой акцентный статус вкл/выкл; значок берётся у действия либо у вкладки мода).
     /// </summary>
-    internal void ShowModHomeActions()
+    internal void ShowModHomeActions(AppSettings? settings = null)
     {
         var actions = ModRuntime.Current.ActiveHomeActions;
         ModHomeActions.Children.Clear();
         _modToggleChips.Clear();
 
-        // В «Простом» виде быстрые действия (встроенные и от модов) скрыты.
         if (!_advanced || actions.Count == 0)
         {
             ModHomeActions.Visibility = Visibility.Collapsed;
+            UpdateQuickControlsEmptyState();
+            return;
+        }
+
+        AppSettings? current = settings ?? _lastSettings;
+        if (current is null)
+        {
+            try { current = LoadSettingsCached(AppSettings.DefaultPath); }
+            catch (Exception) { }
+        }
+
+        var visibleActions = current is null
+            ? actions
+            : actions.Where(a => !HomeQuickSwitches.IsModActionHidden(current, a.ModId, a.Action.Id)).ToList();
+
+        if (visibleActions.Count == 0)
+        {
+            ModHomeActions.Visibility = Visibility.Collapsed;
+            UpdateQuickControlsEmptyState();
             return;
         }
 
         ModHomeActions.Visibility = Visibility.Visible;
 
-        foreach (var reg in actions)
+        foreach (var reg in visibleActions)
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal };
-            System.Windows.Shapes.Ellipse? dot = null;
-
-            if (reg.Action.IsActive is not null)
+            var resolvedIcon = QuickSwitchesWindow.ResolveModIcon(reg);
+            var iconHost = new Border
             {
-                dot = new System.Windows.Shapes.Ellipse
-                {
-                    Width = 7,
-                    Height = 7,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(0, 0, 6, 0),
-                };
-                dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "Faint");
-                row.Children.Add(dot);
-            }
-
-            var icon = ModUi.Icon(reg.Action.Icon, 13, "Accent");
-            icon.Margin = new Thickness(0, 0, 6, 0);
-            icon.VerticalAlignment = VerticalAlignment.Center;
-            row.Children.Add(icon);
+                Margin = new Thickness(0, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = ModUi.Icon(resolvedIcon, 13.5, reg.Action.IsActive is null ? "Accent" : "Muted"),
+            };
+            row.Children.Add(iconHost);
 
             var title = new TextBlock
             {
@@ -645,8 +652,8 @@ public partial class StatusView : UserControl, IConfigRefreshable
             button.SetResourceReference(StyleProperty, "ModChipButton");
 
             var captured = reg;
-            if (dot is not null && captured.Action.IsActive is { } probe)
-                _modToggleChips.Add((button, dot, probe, captured.ModId, captured.Action.Title));
+            if (captured.Action.IsActive is { } probe)
+                _modToggleChips.Add((button, iconHost, title, resolvedIcon, probe, captured.ModId, captured.Action.Title));
 
             button.Click += (_, _) =>
             {
@@ -672,11 +679,12 @@ public partial class StatusView : UserControl, IConfigRefreshable
         }
 
         RefreshModToggleChips();
+        UpdateQuickControlsEmptyState();
     }
 
     private void RefreshModToggleChips()
     {
-        foreach (var (chip, dot, probe, modId, title) in _modToggleChips)
+        foreach (var (chip, iconHost, title, icon, probe, modId, name) in _modToggleChips)
         {
             bool active = false;
             try
@@ -685,11 +693,16 @@ public partial class StatusView : UserControl, IConfigRefreshable
             }
             catch (Exception ex)
             {
-                Journal.Write("моды", $"{modId} ({title}): сбой проверки статуса чипа — {ex.GetBaseException().Message}");
+                Journal.Write("моды", $"{modId} ({name}): сбой проверки статуса чипа — {ex.GetBaseException().Message}");
             }
 
-            chip.Tag = active ? "Active" : null;
-            dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, active ? "Accent" : "Faint");
+            string targetTag = active ? "Active" : string.Empty;
+            if (!string.Equals(chip.Tag as string ?? string.Empty, targetTag, StringComparison.Ordinal))
+            {
+                chip.Tag = active ? "Active" : null;
+                iconHost.Child = ModUi.Icon(icon, 13.5, active ? "Accent" : "Muted");
+                title.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+            }
         }
     }
 
@@ -3069,7 +3082,7 @@ public partial class StatusView : UserControl, IConfigRefreshable
 
         Actions.Visibility = shown;
         QuickControlsCard.Visibility = shown;
-        ShowModHomeActions();
+        ShowModHomeActions(settings);
 
         // UpdatePanel в обоих видах занимает 0 пкс в покое и появляется
         // на всю ширину только во время скачивания обновления или при ошибке.
@@ -3382,174 +3395,298 @@ public partial class StatusView : UserControl, IConfigRefreshable
         }
     }
 
-    // --- Быстрые переключатели («боевые ручки») подробного вида -----------------
+    // --- Быстрые переключатели подробного вида (настраиваемые со всей программы) ---
+
+    private sealed record QuickSwitchChipEntry(
+        string Id,
+        FrameworkElement Container,
+        System.Windows.Controls.Primitives.ToggleButton Toggle,
+        FrameworkElement Icon,
+        TextBlock Label,
+        Button? CopyButton);
+
+    private readonly List<QuickSwitchChipEntry> _quickSwitchEntries = [];
+    private IReadOnlyList<string> _renderedSwitchIds = [];
+    private bool? _autostartInstalled;
+    private bool _autostartQuerying;
+
+    internal IReadOnlyList<string> RenderedQuickSwitchIds => _renderedSwitchIds;
+
+    private QuickSwitchRuntime CurrentSwitchRuntime(SupervisorState? state, bool running, bool tgProxyKeeperRunning)
+    {
+        bool tgAlive = tgProxyKeeperRunning
+            || (running && state is not null && state.Services.Any(s => s.Name == TgWsProxyService.ServiceName && s.Health == ServiceHealth.Healthy));
+
+        return new QuickSwitchRuntime(
+            Running: running,
+            TgProxyRunning: tgAlive,
+            AutostartInstalled: _autostartInstalled ?? Autostart.Known?.Installed,
+            ThemeId: Themes.Current,
+            ThemeWideDefault: Themes.WideHome);
+    }
 
     internal void ShowQuickControls(AppSettings settings, SupervisorState? state, bool running, bool tgProxyKeeperRunning)
     {
-        // 1. Game filter
-        bool gf = settings.GameFilter;
-        QuickGameFilterChip.IsChecked = gf;
-        QuickGameFilterChip.Tag = gf && !settings.NeedsDesync ? "Warn" : null;
-        QuickGameFilterDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,
-            !gf ? "Faint" : settings.NeedsDesync ? "Accent" : "Warn");
-        QuickGameFilterChip.ToolTip = gf && !settings.NeedsDesync
-            ? "Game filter включён, но в текущем режиме десинк не работает."
-            : "Game filter: расширяет перехват десинка на игровые TCP/UDP-порты (1024–65535). По умолчанию выключен.";
+        var desired = HomeQuickSwitches.ResolveSelected(settings.HomeQuickSwitches);
 
-        // 2. TG Proxy
-        bool tgOn = settings.TelegramProxy;
-        bool tgAlive = tgProxyKeeperRunning
-            || (running && state is not null && state.Services.Any(s => s.Name == TgWsProxyService.ServiceName && s.Health == ServiceHealth.Healthy));
-        bool tgWarn = tgOn && (!settings.NeedsDesync || (running && !settings.TelegramProxyAlways && !tgAlive));
-        QuickTgProxyChip.IsChecked = tgOn;
-        QuickTgProxyChip.Tag = tgWarn ? "Warn" : null;
-        QuickTgProxyDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,
-            !tgOn ? "Faint" : tgWarn ? "Warn" : "Accent");
-        QuickTgProxyChip.ToolTip = !tgOn
-            ? "Прокси Telegram (tg-ws-proxy): обход блокировки Telegram Desktop через WebSocket."
-            : tgAlive
-                ? $"TG Proxy работает на 127.0.0.1:{settings.TelegramProxyPort}."
-                : !settings.NeedsDesync
-                    ? "TG Proxy включён, но без десинка его соединения к Cloudflare режет DPI."
-                    : "TG Proxy включён — поднимется после запуска/перезапуска движков.";
+        if (!_renderedSwitchIds.SequenceEqual(desired, StringComparer.OrdinalIgnoreCase))
+            RebuildQuickSwitchChips(desired);
 
-        // 3. Локальный прокси (SOCKS5 / HTTP) + кнопка копирования адреса
-        bool proxyOn = settings.LocalProxyOn;
-        bool proxyActive = settings.LocalProxyActive;
-        var proxyAddr = LocalProxy.Address(settings.LocalProxyPort);
-        QuickLocalProxyText.Text = $"Прокси :{settings.LocalProxyPort}";
-        QuickLocalProxyChip.IsChecked = proxyOn;
-        QuickLocalProxyChip.Tag = proxyOn && !proxyActive ? "Warn" : null;
-        QuickLocalProxyDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,
-            !proxyOn ? "Faint" : proxyActive ? "Accent" : "Warn");
-        QuickLocalProxyChip.ToolTip = !proxyOn
-            ? $"Локальный SOCKS5/HTTP-прокси ({proxyAddr}): приложения с прописанным прокси пойдут через VPN."
-            : proxyActive
-                ? $"Локальный прокси активен: socks5://{proxyAddr} (и HTTP на том же порту)."
-                : "Локальный прокси включён, но в этом режиме туннель выключен.";
-        QuickLocalProxyCopy.Visibility = proxyOn ? Visibility.Visible : Visibility.Collapsed;
-        QuickLocalProxyCopy.ToolTip = $"Скопировать адрес socks5://{proxyAddr}";
-
-        // 4. Защита от утечки DNS (WFP)
-        bool dnsGuard = settings.DnsLeakGuard;
-        bool dnsGuardActive = settings.DnsLeakGuardActive;
-        QuickDnsGuardChip.IsChecked = dnsGuard;
-        QuickDnsGuardChip.Tag = dnsGuard && !dnsGuardActive ? "Warn" : null;
-        QuickDnsGuardDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,
-            !dnsGuard ? "Faint" : dnsGuardActive ? "Accent" : "Warn");
-        QuickDnsGuardChip.ToolTip = !dnsGuard
-            ? "Защита от утечки DNS (WFP): блокирует открытые DNS-запросы (порт 53) мимо движка sing-box."
-            : dnsGuardActive
-                ? "Щит DNS активен: открытые DNS-запросы мимо sing-box блокируются фильтрами WFP."
-                : "Щит DNS включён, но сейчас неактивен — DNS-движок выключен.";
-
-        // 5. Kill switch (WFP)
-        bool ks = settings.KillSwitch;
-        bool ksActive = settings.KillSwitchActive;
-        QuickKillSwitchChip.IsChecked = ks;
-        QuickKillSwitchChip.Tag = ks && !ksActive ? "Warn" : null;
-        QuickKillSwitchDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,
-            !ks ? "Faint" : ksActive ? "Accent" : "Warn");
-        QuickKillSwitchChip.ToolTip = !ks
-            ? "Kill switch (WFP): при падении туннеля закрывает выход в сеть, чтобы не раскрыть домашний адрес. Действует в «Туннеле» и с «Всё в VPN»."
-            : ksActive
-                ? "Kill switch активен: при обрыве туннеля трафик в обход блокируется."
-                : "Kill switch включён, но сейчас неактивен — действует только в режиме «Туннель» или при включённом «Всё в VPN».";
-
-        // 6. Всё в VPN (IgnoreExclusions)
-        bool allVpn = settings.Engines.IgnoreExclusions;
-        QuickAllVpnChip.IsChecked = allVpn;
-        QuickAllVpnChip.Tag = allVpn ? "Warn" : null;
-        QuickAllVpnDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,
-            allVpn ? "Warn" : "Faint");
-        QuickAllVpnChip.ToolTip = allVpn
-            ? "Включено «Игнорировать исключения»: весь трафик идёт через VPN, маршруты и десинк на паузе."
-            : "Всё в VPN («Игнорировать исключения»): временно направляет весь трафик через туннель, включая российские сервисы и десинк.";
-    }
-
-    private void OnQuickGameFilter(object sender, RoutedEventArgs e)
-    {
-        try
+        if (desired.Any(id => string.Equals(id, "more.autostart", StringComparison.OrdinalIgnoreCase))
+            && _autostartInstalled is null && !_autostartQuerying)
         {
-            var settings = AppSettings.Load(AppSettings.DefaultPath);
-            var next = settings with { GameFilter = !settings.GameFilter, GameFilterReset = true };
-            next.Save(AppSettings.DefaultPath);
-
-            ShowQuickControls(next, null, _lastRunning, TgWsProxyKeeper.Running);
-            ShowQuickNotice(next.GameFilter ? "Game filter включён." : "Game filter выключен.");
-            this.Offer(next.GameFilter ? "Game filter включён" : "Game filter выключен");
-            Update();
+            QueryAutostartForQuickChip();
         }
-        catch (Exception ex)
+
+        var runtime = CurrentSwitchRuntime(state, running, tgProxyKeeperRunning);
+
+        foreach (var entry in _quickSwitchEntries)
         {
-            ShowProblem("Не удалось сохранить Game filter: " + ex.GetBaseException().Message);
-        }
-    }
+            var eval = HomeQuickSwitches.Evaluate(entry.Id, settings, runtime);
+            entry.Toggle.IsChecked = eval.IsOn;
+            entry.Toggle.Tag = eval.ToneKey == "Warn" ? "Warn" : null;
+            entry.Toggle.ToolTip = eval.Tooltip;
+            entry.Label.Text = eval.Label;
+            entry.Label.FontWeight = eval.IsOn ? FontWeights.SemiBold : FontWeights.Normal;
+            ApplyQuickIconColor(entry.Icon, eval.ToneKey);
 
-    private void OnQuickTgProxy(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            var settings = AppSettings.Load(AppSettings.DefaultPath);
-            var next = TgWsProxy.Switch(settings, !settings.TelegramProxy);
-            next.Save(AppSettings.DefaultPath);
-
-            EngineControl.SyncTelegramProxy();
-
-            ShowQuickControls(next, null, _lastRunning, TgWsProxyKeeper.Running);
-            ShowQuickNotice(next.TelegramProxy
-                ? (next.TelegramProxyAlways ? "TG Proxy запускается без движков." : "TG Proxy включён.")
-                : "TG Proxy выключен.");
-
-            if (!next.TelegramProxyAlways && EngineControl.IsRunning)
-                this.Offer(next.TelegramProxy ? "Прокси Telegram включён" : "Прокси Telegram выключен");
-
-            Update();
-
-            if (next.TelegramProxyAlways)
+            if (entry.CopyButton is { } copyBtn && string.Equals(entry.Id, "vpn.local_proxy", StringComparison.OrdinalIgnoreCase))
             {
-                _ = Task.Run(async () =>
-                {
-                    await Task.Delay(1200).ConfigureAwait(false);
-                    _ = Dispatcher.BeginInvoke(() =>
-                    {
-                        if (IsLoaded)
-                            Update();
-                    });
-                });
+                copyBtn.Visibility = settings.LocalProxyOn ? Visibility.Visible : Visibility.Collapsed;
+                copyBtn.ToolTip = $"Скопировать адрес socks5://{LocalProxy.Address(settings.LocalProxyPort)}";
             }
         }
-        catch (Exception ex)
+
+        UpdateQuickControlsEmptyState();
+    }
+
+    private void RebuildQuickSwitchChips(IReadOnlyList<string> ids)
+    {
+        foreach (var old in _quickSwitchEntries)
+            QuickControlsWrap.Children.Remove(old.Container);
+
+        _quickSwitchEntries.Clear();
+        _renderedSwitchIds = [.. ids];
+
+        int insertIndex = QuickControlsWrap.Children.IndexOf(ModHomeActions);
+        if (insertIndex < 0)
+            insertIndex = QuickControlsWrap.Children.Count;
+
+        foreach (var id in ids)
         {
-            ShowProblem("Не удалось переключить TG Proxy: " + ex.GetBaseException().Message);
+            if (HomeQuickSwitches.Find(id) is not { } spec)
+                continue;
+
+            var (glyph, shape) = HomeQuickSwitches.EffectiveIcon(spec);
+            var icon = QuickSwitchesWindow.CreateIconElement(this, glyph, shape, 13.5, "Muted");
+            icon.Margin = new Thickness(0, 0, 6, 0);
+
+            var label = new TextBlock
+            {
+                Text = spec.ChipLabel,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+
+            var content = new StackPanel { Orientation = Orientation.Horizontal };
+            content.Children.Add(icon);
+            content.Children.Add(label);
+
+            var toggle = new System.Windows.Controls.Primitives.ToggleButton
+            {
+                Content = content,
+                ToolTip = spec.Description,
+            };
+            toggle.SetResourceReference(StyleProperty, "QuickToggleChip");
+
+            var capturedId = spec.Id;
+            toggle.Click += (_, _) => OnQuickSwitchToggle(capturedId);
+
+            FrameworkElement container;
+            Button? copyBtn = null;
+
+            if (string.Equals(spec.Id, "vpn.local_proxy", StringComparison.OrdinalIgnoreCase))
+            {
+                copyBtn = new Button
+                {
+                    Content = "\uE8C8",
+                    Margin = new Thickness(4, 0, 0, 0),
+                    Visibility = Visibility.Collapsed,
+                    ToolTip = "Скопировать адрес локального прокси",
+                };
+                copyBtn.SetResourceReference(StyleProperty, "ChipIconButton");
+                var capturedCopy = copyBtn;
+                copyBtn.Click += (_, _) => OnQuickLocalProxyCopy(capturedCopy);
+
+                var group = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 6, 6) };
+                group.Children.Add(toggle);
+                group.Children.Add(copyBtn);
+                container = group;
+            }
+            else
+            {
+                toggle.Margin = new Thickness(0, 0, 6, 6);
+                container = toggle;
+            }
+
+            QuickControlsWrap.Children.Insert(insertIndex++, container);
+            _quickSwitchEntries.Add(new QuickSwitchChipEntry(spec.Id, container, toggle, icon, label, copyBtn));
         }
     }
 
-    private void OnQuickLocalProxy(object sender, RoutedEventArgs e)
+    private static void ApplyQuickIconColor(FrameworkElement icon, string colorKey)
+    {
+        if (icon is TextBlock tb)
+            tb.SetResourceReference(TextBlock.ForegroundProperty, colorKey);
+        else if (icon is System.Windows.Shapes.Path path)
+            path.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, colorKey);
+    }
+
+    private void UpdateQuickControlsEmptyState()
+    {
+        bool empty = _quickSwitchEntries.Count == 0 && ModHomeActions.Visibility != Visibility.Visible;
+        QuickControlsEmptyText.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void QueryAutostartForQuickChip()
+    {
+        _autostartQuerying = true;
+        try
+        {
+            var state = await Autostart.QueryAsync();
+            _autostartInstalled = state.Installed;
+            if (IsLoaded && _advanced && _lastSettings is { } s)
+                ShowQuickControls(s, null, _lastRunning, TgWsProxyKeeper.Running);
+        }
+        catch (Exception)
+        {
+        }
+        finally
+        {
+            _autostartQuerying = false;
+        }
+    }
+
+    private void OnConfigureQuickSwitches(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var current = AppSettings.Load(AppSettings.DefaultPath);
+            var window = new QuickSwitchesWindow(current) { Owner = Window.GetWindow(this) };
+            window.ShowDialog();
+
+            if (!window.Saved)
+                return;
+
+            var next = AppSettings.Load(AppSettings.DefaultPath) with
+            {
+                HomeQuickSwitches = window.ResultQuickSwitches,
+                HomeHiddenModActions = window.ResultHiddenModActions,
+            };
+            next.Save(AppSettings.DefaultPath);
+            _lastSettings = next;
+
+            ShowQuickControls(next, null, _lastRunning, TgWsProxyKeeper.Running);
+            ShowModHomeActions(next);
+            ShowQuickNotice("Набор переключателей обновлён.");
+        }
+        catch (Exception ex)
+        {
+            ShowProblem("Не удалось сохранить набор переключателей: " + ex.GetBaseException().Message);
+        }
+    }
+
+    private async void OnQuickSwitchToggle(string id)
     {
         try
         {
             var settings = AppSettings.Load(AppSettings.DefaultPath);
-            bool nextOn = !settings.LocalProxyOn;
-            var next = nextOn
-                ? settings with { LocalProxyOn = true, LocalProxyCard = true }
-                : settings with { LocalProxyOn = false };
+            var runtime = CurrentSwitchRuntime(null, _lastRunning, TgWsProxyKeeper.Running);
+
+            if (!HomeQuickSwitches.TryToggle(id, settings, runtime, out var next, out var outcome))
+            {
+                ShowQuickControls(settings, null, _lastRunning, TgWsProxyKeeper.Running);
+                ShowQuickNotice(outcome.Message);
+                if (outcome.Effects.HasFlag(QuickSwitchEffect.OpenSection) && outcome.OpenSection is { } target)
+                    Open(target);
+                return;
+            }
+
+            if (outcome.Effects.HasFlag(QuickSwitchEffect.ToggleAutostart))
+            {
+                ShowQuickNotice(outcome.Message);
+                var failure = await Task.Run(Autostart.Toggle);
+                if (!IsLoaded)
+                    return;
+
+                if (failure is not null)
+                    ShowProblem(failure);
+
+                var queried = await Autostart.QueryAsync();
+                _autostartInstalled = queried.Installed;
+                if (!IsLoaded)
+                    return;
+
+                ShowQuickControls(AppSettings.Load(AppSettings.DefaultPath), null, _lastRunning, TgWsProxyKeeper.Running);
+                ShowQuickNotice(queried.Installed ? "Автозапуск включён." : "Автозапуск выключен.");
+                return;
+            }
+
             next.Save(AppSettings.DefaultPath);
+            _lastSettings = next;
+
+            if (outcome.Effects.HasFlag(QuickSwitchEffect.SyncTelegramProxy))
+            {
+                EngineControl.SyncTelegramProxy();
+                if (next.TelegramProxyAlways)
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(1200).ConfigureAwait(false);
+                        _ = Dispatcher.BeginInvoke(() =>
+                        {
+                            if (IsLoaded)
+                                Update();
+                        });
+                    });
+                }
+            }
+
+            if (outcome.Effects.HasFlag(QuickSwitchEffect.RefreshModes))
+                ShowModes(next);
+
+            if (outcome.Effects.HasFlag(QuickSwitchEffect.RefreshMotion))
+            {
+                Motion.Refresh();
+                BackdropVideo.Update();
+            }
+
+            if (outcome.Effects.HasFlag(QuickSwitchEffect.ReapplyTheme))
+                Themes.Apply(Themes.Current, next);
+
+            if (outcome.Effects.HasFlag(QuickSwitchEffect.RefreshHomeWidth))
+                ShowWidth(next);
+
+            if (outcome.Effects.HasFlag(QuickSwitchEffect.ToggleRailCompact))
+                (Window.GetWindow(this) as MainWindow)?.ApplyRail(next.RailCompact, animate: true);
+
+            if (outcome.Effects.HasFlag(QuickSwitchEffect.ApplyUiAutomation))
+                WindowAutomation.Apply(next.UiAutomation);
 
             ShowQuickControls(next, null, _lastRunning, TgWsProxyKeeper.Running);
-            ShowQuickNotice(nextOn
-                ? $"Локальный прокси :{next.LocalProxyPort} включён."
-                : "Локальный прокси выключен.");
-            this.Offer(nextOn ? $"Локальный прокси :{next.LocalProxyPort} включён" : "Локальный прокси выключен");
+            ShowQuickNotice(outcome.Message);
+
+            if (outcome.Effects.HasFlag(QuickSwitchEffect.OfferRestart) && outcome.OfferReason is { } reason)
+                this.Offer(reason);
+
             Update();
         }
         catch (Exception ex)
         {
-            ShowProblem("Не удалось переключить локальный прокси: " + ex.GetBaseException().Message);
+            ShowProblem("Не удалось переключить настройку: " + ex.GetBaseException().Message);
         }
     }
 
-    private async void OnQuickLocalProxyCopy(object sender, RoutedEventArgs e)
+    private async void OnQuickLocalProxyCopy(Button copyButton)
     {
         var address = "socks5://" + LocalProxy.Address(AppSettings.Load(AppSettings.DefaultPath).LocalProxyPort);
 
@@ -3562,7 +3699,7 @@ public partial class StatusView : UserControl, IConfigRefreshable
             CancelNotice(ref _proxyCopyCts);
             _proxyCopyCts = cts;
 
-            QuickLocalProxyCopy.Content = "\uE73E";
+            copyButton.Content = "\uE73E";
             try
             {
                 await Task.Delay(1800, cts.Token);
@@ -3573,73 +3710,11 @@ public partial class StatusView : UserControl, IConfigRefreshable
             }
 
             if (IsLoaded && ReferenceEquals(_proxyCopyCts, cts))
-                QuickLocalProxyCopy.Content = "\uE8C8";
+                copyButton.Content = "\uE8C8";
         }
         catch (Exception ex)
         {
             ShowProblem("Буфер обмена занят: " + ex.GetBaseException().Message);
-        }
-    }
-
-    private void OnQuickDnsGuard(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            var settings = AppSettings.Load(AppSettings.DefaultPath);
-            var next = settings with { DnsLeakGuard = !settings.DnsLeakGuard };
-            next.Save(AppSettings.DefaultPath);
-
-            ShowQuickControls(next, null, _lastRunning, TgWsProxyKeeper.Running);
-            ShowQuickNotice(next.DnsLeakGuard ? "Защита от утечки DNS включена." : "Защита от утечки DNS выключена.");
-            this.Offer(next.DnsLeakGuard ? "Защита от утечки DNS включена" : "Защита от утечки DNS выключена");
-            Update();
-        }
-        catch (Exception ex)
-        {
-            ShowProblem("Не удалось сохранить защиту DNS: " + ex.GetBaseException().Message);
-        }
-    }
-
-    private void OnQuickKillSwitch(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            var settings = AppSettings.Load(AppSettings.DefaultPath);
-            bool nextOn = !settings.KillSwitch;
-            var next = nextOn
-                ? settings with { KillSwitch = true, KillSwitchCard = true }
-                : settings with { KillSwitch = false };
-            next.Save(AppSettings.DefaultPath);
-
-            ShowQuickControls(next, null, _lastRunning, TgWsProxyKeeper.Running);
-            ShowQuickNotice(nextOn ? "Kill switch включён." : "Kill switch выключен.");
-            this.Offer(nextOn ? "Kill switch включён" : "Kill switch выключен");
-            Update();
-        }
-        catch (Exception ex)
-        {
-            ShowProblem("Не удалось сохранить Kill switch: " + ex.GetBaseException().Message);
-        }
-    }
-
-    private void OnQuickAllVpn(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            var settings = AppSettings.Load(AppSettings.DefaultPath);
-            bool nextOn = !settings.Engines.IgnoreExclusions;
-            var next = settings.With(settings.Engines with { IgnoreExclusions = nextOn });
-            next.Save(AppSettings.DefaultPath);
-
-            ShowModes(next);
-            ShowQuickControls(next, null, _lastRunning, TgWsProxyKeeper.Running);
-            ShowQuickNotice(nextOn ? "Всё в VPN: исключения отключены." : "Исключения снова действуют.");
-            this.Offer(nextOn ? "Всё в VPN (без исключений)" : "Исключения снова действуют");
-            Update();
-        }
-        catch (Exception ex)
-        {
-            ShowProblem("Не удалось сохранить режим без исключений: " + ex.GetBaseException().Message);
         }
     }
 

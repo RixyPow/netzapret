@@ -259,4 +259,80 @@ public sealed class HomeAdvancedLogicTests
         var stopped = HomeFooterSummary.Build(running: false, tunnelRunning: false, activeConnections: null, new AppSettings(), tgProxyRunning: false);
         Assert.StartsWith("Движки остановлены", stopped);
     }
+
+    [Fact]
+    public void HomeQuickSwitches_catalog_icons_inherit_from_parent_tab_when_missing()
+    {
+        Assert.NotEmpty(HomeQuickSwitches.All);
+        Assert.Equal(HomeQuickSwitches.All.Count, HomeQuickSwitches.All.Select(s => s.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+
+        // Переключатели с собственным значком возвращают его.
+        var gf = HomeQuickSwitches.Find("desync.game_filter")!;
+        Assert.Equal(("\uE7FC", (string?)null), HomeQuickSwitches.EffectiveIcon(gf));
+
+        // Переключатели без собственного значка берут значок своей вкладки.
+        var foreign = HomeQuickSwitches.Find("vpn.foreign_only")!;
+        Assert.Null(foreign.IconGlyph);
+        Assert.Equal(("\uE774", (string?)null), HomeQuickSwitches.EffectiveIcon(foreign));
+
+        var tg = HomeQuickSwitches.Find("tg.enabled")!;
+        Assert.Equal(((string?)null, HomeQuickSwitches.TelegramPlaneShape), HomeQuickSwitches.EffectiveIcon(tg));
+
+        var autoDns = HomeQuickSwitches.Find("dns.auto")!;
+        Assert.Equal(("\uE968", (string?)null), HomeQuickSwitches.EffectiveIcon(autoDns));
+
+        // У каждого переключателя в каталоге обязательно разрешается хотя бы глиф или векторная форма.
+        foreach (var spec in HomeQuickSwitches.All)
+        {
+            var (glyph, shape) = HomeQuickSwitches.EffectiveIcon(spec);
+            Assert.True(!string.IsNullOrWhiteSpace(glyph) || !string.IsNullOrWhiteSpace(shape),
+                $"У переключателя {spec.Id} не определился значок.");
+        }
+    }
+
+    [Fact]
+    public void HomeQuickSwitches_resolve_normalize_and_toggle_cover_all_tabs()
+    {
+        // По умолчанию null даёт 6 стандартных переключателей, а NormalizeForSave возвращает null.
+        Assert.Equal(HomeQuickSwitches.DefaultIds, HomeQuickSwitches.ResolveSelected(null));
+        Assert.Null(HomeQuickSwitches.NormalizeForSave(HomeQuickSwitches.DefaultIds));
+
+        // Пользовательский набор сохраняет порядок и убирает дубли и неизвестные ключи.
+        var custom = HomeQuickSwitches.ResolveSelected(["look.animations", "unknown.id", "vpn.warp", "LOOK.ANIMATIONS"]);
+        Assert.Equal(["look.animations", "vpn.warp"], custom);
+        Assert.Equal(["look.animations", "vpn.warp"], HomeQuickSwitches.NormalizeForSave(custom));
+
+        // Пустой список разрешён (пользователь скрыл все встроенные чипы).
+        Assert.Empty(HomeQuickSwitches.ResolveSelected([]));
+        Assert.Empty(HomeQuickSwitches.NormalizeForSave([])!);
+
+        var baseSettings = new AppSettings
+        {
+            Mode = OperatingMode.Selective,
+            SubscriptionUrl = "https://example.invalid/sub",
+            PresetName = "Universal V15",
+        };
+        var runtime = new QuickSwitchRuntime(Running: true, TgProxyRunning: false, ThemeId: "dark", ThemeWideDefault: true);
+
+        // Тумблер оформления меняет настройку сразу без предложения перезапуска движков.
+        Assert.True(HomeQuickSwitches.TryToggle("look.animations", baseSettings, runtime, out var animOff, out var animOut));
+        Assert.False(animOff.Animations);
+        Assert.True(animOut.Effects.HasFlag(QuickSwitchEffect.RefreshMotion));
+        Assert.False(animOut.Effects.HasFlag(QuickSwitchEffect.OfferRestart));
+
+        // WARP включает карточку и предлагает перезапуск.
+        Assert.True(HomeQuickSwitches.TryToggle("vpn.warp", baseSettings, runtime, out var warpOn, out var warpOut));
+        Assert.True(warpOn.WarpEnabled);
+        Assert.True(warpOn.WarpCard == true);
+        Assert.True(warpOut.Effects.HasFlag(QuickSwitchEffect.OfferRestart));
+
+        // DNS роутера без предварительной проверки роутера не включается вслепую, а ведёт на вкладку DNS.
+        Assert.False(HomeQuickSwitches.TryToggle("dns.router", baseSettings, runtime, out _, out var routerOut));
+        Assert.Equal("dns", routerOut.OpenSection);
+
+        // Скрытые чипы модов определяются по ключу mod:<id>:<actionId>.
+        var withHidden = baseSettings with { HomeHiddenModActions = [HomeQuickSwitches.ModActionKey("adblock", "toggle-adblock")] };
+        Assert.True(HomeQuickSwitches.IsModActionHidden(withHidden, "adblock", "toggle-adblock"));
+        Assert.False(HomeQuickSwitches.IsModActionHidden(withHidden, "sample-mod", "open-sample"));
+    }
 }
