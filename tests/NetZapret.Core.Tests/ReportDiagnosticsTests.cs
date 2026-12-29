@@ -1210,6 +1210,96 @@ public sealed class ReportDiagnosticsTests
         Assert.True(anySingBoxMixed);
     }
 
+    /// <summary>
+    /// Отчёт NZ-43BC6A (29.12): временные пробные <c>winws2</c> (<c>RecipeTrial</c> в автонастройках
+    /// YouTube/Discord, подбор рецепта для серверов VPN и <c>--dry-run</c>) и <c>dnscrypt-proxy</c>
+    /// (<c>DnsCryptProbe</c>) не должны попадать в «Движки без присмотра» и под снятие супервизором,
+    /// тогда как настоящие осиротевшие основные движки обязаны по-прежнему обнаруживаться.
+    /// </summary>
+    [Theory]
+    [InlineData("winws2", @"""C:\nz\engines\zapret\exe\winws2.exe"" ""--wf-raw-filter=((tcp.SrcPort>=39100 and tcp.SrcPort<=39199) or (tcp.DstPort>=39100 and tcp.DstPort<=39199))"" --filter-tcp=443", @"C:\nz", true)]
+    [InlineData("winws2", @"winws2.exe ""--wf-raw-filter=((!tcp or tcp.Syn) and ((tcp.SrcPort>=39100 and tcp.SrcPort<=39199) or (tcp.DstPort>=39100 and tcp.DstPort<=39199)))""", @"C:\nz", true)]
+    [InlineData("winws2", @"winws2.exe --wf-tcp-out=443 ""--name=NetZapret: серверы VPN: проба (Разрез)""", @"C:\nz", true)]
+    [InlineData("winws2", @"winws2.exe --wf-tcp-out=443 ""--name=NetZapret: серверы VPN (Разрез)""", @"C:\nz", false)]
+    [InlineData("winws2", @"""C:\nz\engines\zapret\exe\winws2.exe"" --dry-run --wf-tcp-out=443", @"C:\nz", true)]
+    [InlineData("winws2", @"""C:\nz\engines\zapret\exe\winws2.exe"" ""--wf-raw-filter=((!tcp or tcp.Syn) and ((tcp.SrcPort>=39100 and tcp.SrcPort<=39199) or (tcp.DstPort>=39100 and tcp.DstPort<=39199) ? false : true))""", @"C:\nz", false)]
+    [InlineData("winws2", @"""C:\nz\engines\zapret\exe\winws2.exe"" @C:\nz\runtime\winws2-args.rsp", @"C:\nz", false)]
+    [InlineData("winws2", null, @"C:\nz", false)]
+    [InlineData("dnscrypt-proxy", @"""C:\nz\engines\dnscrypt\dnscrypt-proxy.exe"" -config ""C:\nz\runtime\dnscrypt-probe\dnscrypt\dnscrypt-proxy.toml""", @"C:\nz", true)]
+    [InlineData("dnscrypt-proxy", @"dnscrypt-proxy.exe --config=runtime/dnscrypt-probe/odoh/dnscrypt-proxy.toml", @"C:\nz", true)]
+    [InlineData("dnscrypt-proxy", @"""C:\nz\engines\dnscrypt\dnscrypt-proxy.exe"" -config ""C:\nz\runtime\dnscrypt\dnscrypt-proxy.toml""", @"C:\nz", false)]
+    [InlineData("dnscrypt-proxy", @"dnscrypt-proxy.exe -config C:\nz\runtime\dnscrypt-probe\..\dnscrypt\dnscrypt-proxy.toml", @"C:\nz", false)]
+    public void IsEphemeralProbeProcess_recognizes_probe_winws2_and_dnscrypt_without_hiding_main_engines(
+        string name,
+        string? commandLine,
+        string installRoot,
+        bool expectedEphemeral) =>
+        Assert.Equal(expectedEphemeral, Doctor.IsEphemeralProbeProcess(name, commandLine, installRoot));
+
+    [Fact]
+    public void FindOrphanProcesses_and_Supervisor_skip_probe_winws2_and_dnscrypt_while_catching_main_orphans()
+    {
+        const string root = @"C:\nz";
+        const string winwsExe = @"C:\nz\engines\zapret\exe\winws2.exe";
+        const string dnsCryptExe = @"C:\nz\engines\dnscrypt\dnscrypt-proxy.exe";
+
+        const string probeWinwsCmd = @"""C:\nz\engines\zapret\exe\winws2.exe"" ""--wf-raw-filter=((tcp.SrcPort>=39100 and tcp.SrcPort<=39199) or (tcp.DstPort>=39100 and tcp.DstPort<=39199))"" --filter-tcp=443";
+        const string mainWinwsCmd = @"""C:\nz\engines\zapret\exe\winws2.exe"" ""--wf-raw-filter=((!tcp or tcp.Syn) and ((tcp.SrcPort>=39100 and tcp.SrcPort<=39199) or (tcp.DstPort>=39100 and tcp.DstPort<=39199) ? false : true))""";
+        const string probeDnsCryptCmd = @"""C:\nz\engines\dnscrypt\dnscrypt-proxy.exe"" -config ""C:\nz\runtime\dnscrypt-probe\dnscrypt\dnscrypt-proxy.toml""";
+        const string mainDnsCryptCmd = @"""C:\nz\engines\dnscrypt\dnscrypt-proxy.exe"" -config ""C:\nz\runtime\dnscrypt\dnscrypt-proxy.toml""";
+
+        // Сценарий NZ-43BC6A: основной winws2 (9948) под присмотром, пробный RecipeTrial (11456)
+        // и пробный dnscrypt-proxy (11457) не должны попадать в «Движки без присмотра».
+        var healthy = Doctor.FindOrphanProcesses(
+            () =>
+            [
+                new ProcessSnapshot.ProcessEntry(9948, "winws2"),
+                new ProcessSnapshot.ProcessEntry(11456, "winws2"),
+                new ProcessSnapshot.ProcessEntry(11457, "dnscrypt-proxy"),
+            ],
+            () => new HashSet<int>([9948]),
+            pid => pid == 11457 ? dnsCryptExe : winwsExe,
+            _ => false,
+            root,
+            settleDelay: null,
+            out _,
+            getCommandLine: pid => pid switch
+            {
+                9948 => mainWinwsCmd,
+                11456 => probeWinwsCmd,
+                _ => probeDnsCryptCmd,
+            });
+        Assert.Empty(healthy);
+
+        // Настоящие осиротевшие winws2 и dnscrypt-proxy (не в supervisor.state.json) по-прежнему ловятся.
+        var realOrphans = Doctor.FindOrphanProcesses(
+            () =>
+            [
+                new ProcessSnapshot.ProcessEntry(11456, "winws2"),
+                new ProcessSnapshot.ProcessEntry(11458, "winws2"),
+                new ProcessSnapshot.ProcessEntry(11459, "dnscrypt-proxy"),
+            ],
+            () => new HashSet<int>(),
+            pid => pid == 11459 ? dnsCryptExe : winwsExe,
+            _ => false,
+            root,
+            settleDelay: null,
+            out _,
+            getCommandLine: pid => pid switch
+            {
+                11456 => probeWinwsCmd,
+                11458 => mainWinwsCmd,
+                _ => mainDnsCryptCmd,
+            });
+        Assert.Equal(["winws2 (PID 11458)", "dnscrypt-proxy (PID 11459)"], realOrphans);
+
+        // Межпроцессная защита супервизора: пробные не трогаем, основные сироты снимаем.
+        Assert.False(ProcessSupervisor.ShouldTreatAsOrphan("winws2", 11456, winwsExe, probeWinwsCmd, root, _ => false));
+        Assert.False(ProcessSupervisor.ShouldTreatAsOrphan("dnscrypt-proxy", 11457, dnsCryptExe, probeDnsCryptCmd, root, _ => false));
+        Assert.True(ProcessSupervisor.ShouldTreatAsOrphan("winws2", 11458, winwsExe, mainWinwsCmd, root, _ => false));
+        Assert.True(ProcessSupervisor.ShouldTreatAsOrphan("dnscrypt-proxy", 11459, dnsCryptExe, mainDnsCryptCmd, root, _ => false));
+    }
+
     [Fact]
     public void ProcessSnapshot_TryGetCommandLine_reads_current_process_command_line()
     {

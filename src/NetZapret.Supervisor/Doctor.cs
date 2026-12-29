@@ -2059,25 +2059,84 @@ public static class Doctor
     }
 
     /// <summary>
-    /// Распознаёт временный пробный <c>sing-box</c> (<c>EphemeralSingBoxProxy</c> для
-    /// <c>ProxyProbe</c> и <c>TunnelReach</c>) по командной строке — работает и из отдельного
-    /// процесса супервизора, где in-process реестр <see cref="EphemeralProcesses"/> пуст (отчёт NZ-341F9D).
+    /// Распознаёт временный пробный процесс наших движков по командной строке — работает и из
+    /// отдельного процесса супервизора, где in-process реестр <see cref="EphemeralProcesses"/> пуст:
+    /// <list type="bullet">
+    /// <item><c>sing-box</c> (<c>ProxyProbe</c> / <c>TunnelReach</c>, отчёт NZ-341F9D): конфиг <c>.json</c> строго в <c>runtime/probe/</c> или <c>runtime/reach/</c>;</item>
+    /// <item><c>winws2</c> (<c>RecipeTrial</c> в автонастройках YouTube/Discord, подборе маршрута/сервера VPN и <c>--dry-run</c>, отчёт NZ-43BC6A): суженный на порты пробы фильтр <c>OnlyProbes</c> (без <c>? false : true</c>), профиль пробы серверов VPN или <c>--dry-run</c>;</item>
+    /// <item><c>dnscrypt-proxy</c> (<c>DnsCryptProbe</c>): конфиг <c>.toml</c> строго в <c>runtime/dnscrypt-probe/</c>.</item>
+    /// </list>
     /// </summary>
     /// <remarks>
-    /// Разрешаем только конфиги <c>.json</c> строго внутри <c>runtime/probe/</c> или <c>runtime/reach/</c>
-    /// папки установки: основной осиротевший <c>sing-box</c> с <c>runtime/singbox.json</c> (или без
-    /// читаемой командной строки) сюда не попадает и по-прежнему будет снят.
+    /// Основные осиротевшие движки (<c>runtime/singbox.json</c>, <c>winws2</c> с <c>KeepProbesOut</c> /
+    /// обычным фильтром, <c>dnscrypt-proxy</c> из <c>runtime/dnscrypt/</c> или процессы без читаемой
+    /// командной строки) сюда не попадают и по-прежнему определяются как сироты.
     /// </remarks>
     internal static bool IsEphemeralProbeProcess(string processName, string? commandLine, string installRoot)
     {
-        if (!processName.Equals("sing-box", StringComparison.OrdinalIgnoreCase)
+        if (string.IsNullOrWhiteSpace(processName)
             || string.IsNullOrWhiteSpace(commandLine)
             || string.IsNullOrWhiteSpace(installRoot))
         {
             return false;
         }
 
-        var configArg = ExtractSingBoxConfigPath(commandLine);
+        if (processName.Equals("sing-box", StringComparison.OrdinalIgnoreCase))
+        {
+            var configArg = ExtractConfigPath(commandLine, "-c", "--config");
+            return IsConfigInsideAnyDirectory(
+                configArg,
+                installRoot,
+                ".json",
+                Path.Combine(installRoot, "runtime", "probe"),
+                Path.Combine(installRoot, "runtime", "reach"));
+        }
+
+        if (processName.Equals("winws2", StringComparison.OrdinalIgnoreCase))
+            return IsEphemeralWinwsCommandLine(commandLine);
+
+        if (processName.Equals("dnscrypt-proxy", StringComparison.OrdinalIgnoreCase))
+        {
+            var configArg = ExtractConfigPath(commandLine, "-config", "--config");
+            return IsConfigInsideAnyDirectory(
+                configArg,
+                installRoot,
+                ".toml",
+                Path.Combine(installRoot, "runtime", "dnscrypt-probe"));
+        }
+
+        return false;
+    }
+
+    private static bool IsEphemeralWinwsCommandLine(string commandLine)
+    {
+        var tokens = TokenizeCommandLine(commandLine);
+        if (tokens.Any(t => t.Equals("--dry-run", StringComparison.Ordinal)))
+            return true;
+
+        // Пробный winws2 из WinwsCommandLine.ProbeLine / SmallWindowProbeLine сужает перехват
+        // строго до портов пробы (TunnelCapture.OnlyProbes), тогда как основной winws2 исключает
+        // их через TunnelCapture.ProbeFilter («? false : true»).
+        if (commandLine.Contains("--wf-raw-filter=", StringComparison.OrdinalIgnoreCase)
+            && commandLine.Contains(ProbePorts.Packets, StringComparison.Ordinal)
+            && !commandLine.Contains(TunnelCapture.ProbeFilter, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        // Пробный winws2 автоподбора рецепта для VPN-сервера (TunnelServerDesync.BuildProbeLine).
+        if (commandLine.Contains($"--name={TunnelServerDesync.ProfileNamePrefix}: проба", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        return false;
+    }
+
+    private static bool IsConfigInsideAnyDirectory(
+        string? configArg,
+        string installRoot,
+        string requiredExtension,
+        params string[] allowedDirectories)
+    {
         if (string.IsNullOrWhiteSpace(configArg))
             return false;
 
@@ -2087,12 +2146,16 @@ public static class Doctor
                 ? Path.GetFullPath(configArg)
                 : Path.GetFullPath(Path.Combine(installRoot, configArg));
 
-            if (!fullConfig.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            if (!fullConfig.EndsWith(requiredExtension, StringComparison.OrdinalIgnoreCase))
                 return false;
 
-            var probeDir = Path.Combine(installRoot, "runtime", "probe");
-            var reachDir = Path.Combine(installRoot, "runtime", "reach");
-            return IsInsideDirectory(fullConfig, probeDir) || IsInsideDirectory(fullConfig, reachDir);
+            foreach (var dir in allowedDirectories)
+            {
+                if (IsInsideDirectory(fullConfig, dir))
+                    return true;
+            }
+
+            return false;
         }
         catch (Exception)
         {
@@ -2100,23 +2163,26 @@ public static class Doctor
         }
     }
 
-    private static string? ExtractSingBoxConfigPath(string commandLine)
+    private static string? ExtractConfigPath(string commandLine, string shortFlag, string longFlag)
     {
         var tokens = TokenizeCommandLine(commandLine);
+        var shortPrefix = shortFlag + "=";
+        var longPrefix = longFlag + "=";
+
         for (int i = 0; i < tokens.Count; i++)
         {
             var token = tokens[i];
-            if ((token.Equals("-c", StringComparison.Ordinal) || token.Equals("--config", StringComparison.Ordinal))
+            if ((token.Equals(shortFlag, StringComparison.Ordinal) || token.Equals(longFlag, StringComparison.Ordinal))
                 && i + 1 < tokens.Count)
             {
                 return tokens[i + 1];
             }
 
-            if (token.StartsWith("-c=", StringComparison.Ordinal))
-                return token["-c=".Length..];
+            if (token.StartsWith(shortPrefix, StringComparison.Ordinal))
+                return token[shortPrefix.Length..];
 
-            if (token.StartsWith("--config=", StringComparison.Ordinal))
-                return token["--config=".Length..];
+            if (token.StartsWith(longPrefix, StringComparison.Ordinal))
+                return token[longPrefix.Length..];
         }
 
         return null;

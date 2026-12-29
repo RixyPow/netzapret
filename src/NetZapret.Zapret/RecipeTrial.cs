@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using NetZapret.Core.Diagnostics;
 
 namespace NetZapret.Zapret;
 
@@ -41,9 +42,14 @@ public sealed class RecipeTrial : IAsyncDisposable
     private static readonly TimeSpan FilterBusyRetryDelay = TimeSpan.FromMilliseconds(500);
 
     private readonly Process _process;
+    private readonly int _registeredPid;
     private int _disposed;
 
-    private RecipeTrial(Process process) => _process = process;
+    private RecipeTrial(Process process, int registeredPid)
+    {
+        _process = process;
+        _registeredPid = registeredPid;
+    }
 
     /// <summary>Сериализует запись <see cref="ListPath"/> и запуск пробного winws2 на общих портах пробы.</summary>
     public static readonly SemaphoreSlim TrialGate = new(1, 1);
@@ -148,15 +154,27 @@ public sealed class RecipeTrial : IAsyncDisposable
             return (null, "winws2 не запустился: " + ex.GetBaseException().Message);
         }
 
-        process.OutputDataReceived += (_, e) => Heard(e.Data, outEof);
-        process.ErrorDataReceived += (_, e) => Heard(e.Data, errEof);
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
+        // Регистрируем пробный winws2 сразу после запуска, чтобы Doctor.Orphans и
+        // OtherBypassScan не приняли его за зависший процесс во время автонастроек
+        // YouTube/Discord или подбора маршрута (отчёт NZ-43BC6A, 29.12).
+        int registeredPid = 0;
+        try
+        {
+            registeredPid = process.Id;
+            EphemeralProcesses.Register(registeredPid);
+        }
+        catch (InvalidOperationException)
+        {
+        }
 
-        var trial = new RecipeTrial(process);
+        var trial = new RecipeTrial(process, registeredPid);
 
         try
         {
+            process.OutputDataReceived += (_, e) => Heard(e.Data, outEof);
+            process.ErrorDataReceived += (_, e) => Heard(e.Data, errEof);
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
             using var readyCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var exited = process.WaitForExitAsync(readyCts.Token);
             var first = await Task.WhenAny(capturing.Task, exited, Task.Delay(Ready, readyCts.Token)).ConfigureAwait(false);
@@ -230,5 +248,7 @@ public sealed class RecipeTrial : IAsyncDisposable
         }
 
         _process.Dispose();
+        if (_registeredPid > 0)
+            EphemeralProcesses.Unregister(_registeredPid);
     }
 }

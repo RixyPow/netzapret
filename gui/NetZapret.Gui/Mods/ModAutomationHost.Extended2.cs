@@ -449,28 +449,46 @@ internal sealed partial class ModAutomationHost
             if (proc is null)
                 return new ModWinwsDryRunResult(false, -1, name, built.Count, "Не удалось запустить winws2.exe.");
 
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(12));
-
-            var stdoutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-            var stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
+            int registeredPid = 0;
+            try
+            {
+                registeredPid = proc.Id;
+                NetZapret.Core.Diagnostics.EphemeralProcesses.Register(registeredPid);
+            }
+            catch (InvalidOperationException)
+            {
+            }
 
             try
             {
-                await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(12));
+
+                var stdoutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+                var stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
+
+                try
+                {
+                    await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    try { proc.Kill(entireProcessTree: true); } catch (Exception) { }
+                    return new ModWinwsDryRunResult(false, -1, name, built.Count, "Таймаут winws2 --dry-run (12 с).");
+                }
+
+                var combined = (await stdoutTask.ConfigureAwait(false)) + "\n" + (await stderrTask.ConfigureAwait(false));
+                var scrubbed = LogSecrets.Scrub(combined.Trim());
+                if (scrubbed.Length > 12_000)
+                    scrubbed = scrubbed[..12_000] + "\n… (вывод обрезан)";
+
+                return new ModWinwsDryRunResult(proc.ExitCode == 0, proc.ExitCode, name, built.Count, scrubbed);
             }
-            catch (OperationCanceledException)
+            finally
             {
-                try { proc.Kill(entireProcessTree: true); } catch (Exception) { }
-                return new ModWinwsDryRunResult(false, -1, name, built.Count, "Таймаут winws2 --dry-run (12 с).");
+                if (registeredPid > 0)
+                    NetZapret.Core.Diagnostics.EphemeralProcesses.Unregister(registeredPid);
             }
-
-            var combined = (await stdoutTask.ConfigureAwait(false)) + "\n" + (await stderrTask.ConfigureAwait(false));
-            var scrubbed = LogSecrets.Scrub(combined.Trim());
-            if (scrubbed.Length > 12_000)
-                scrubbed = scrubbed[..12_000] + "\n… (вывод обрезан)";
-
-            return new ModWinwsDryRunResult(proc.ExitCode == 0, proc.ExitCode, name, built.Count, scrubbed);
         }
         catch (Exception ex)
         {

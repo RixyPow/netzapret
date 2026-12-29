@@ -57,8 +57,12 @@ public static class OtherBypassScan
         {
             foreach (var p in ProcessSnapshot.List())
             {
-                if (ours.Contains(p.Id) || !KnownByProcess.TryGetValue(p.Name, out var info))
+                if (ours.Contains(p.Id)
+                    || EphemeralProcesses.IsRegistered(p.Id)
+                    || !KnownByProcess.TryGetValue(p.Name, out var info))
+                {
                     continue;
+                }
 
                 if (!string.IsNullOrWhiteSpace(installRoot)
                     && IsOwnWinws(p.Name, ProcessSnapshot.TryGetExecutablePath(p.Id), installRoot))

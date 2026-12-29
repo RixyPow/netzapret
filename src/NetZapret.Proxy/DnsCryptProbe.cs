@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using NetZapret.Core;
+using NetZapret.Core.Diagnostics;
 
 namespace NetZapret.Proxy;
 
@@ -83,14 +84,24 @@ public static class DnsCryptProbe
             if (process is null)
                 return new(mode, null, "dnscrypt-proxy не запустился");
 
-            // Вывод читать надо: иначе полный канал остановит процесс.
-            process.OutputDataReceived += (_, _) => { };
-            process.ErrorDataReceived += (_, _) => { };
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
+            int registeredPid = 0;
+            try
+            {
+                registeredPid = process.Id;
+                EphemeralProcesses.Register(registeredPid);
+            }
+            catch (InvalidOperationException)
+            {
+            }
 
             try
             {
+                // Вывод читать надо: иначе полный канал остановит процесс.
+                process.OutputDataReceived += (_, _) => { };
+                process.ErrorDataReceived += (_, _) => { };
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+
                 var clock = Stopwatch.StartNew();
 
                 while (clock.Elapsed < Warmup)
@@ -122,6 +133,9 @@ public static class DnsCryptProbe
                 {
                     // Уже вышел или завершается.
                 }
+
+                if (registeredPid > 0)
+                    EphemeralProcesses.Unregister(registeredPid);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
