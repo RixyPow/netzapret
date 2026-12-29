@@ -2,6 +2,19 @@
   "format": 1,
   "notices": [
     {
+      "id": "2026-12-30-newyear-giveaway",
+      "date": "2026-12-29T21:30:00Z",
+      "expiresAt": "2026-12-31T20:00:00Z",
+      "level": "important",
+      "title": "Новогодний розыгрыш Telegram Premium",
+      "body": "С наступающим Новым годом! В канале **@netzapret23** запустили розыгрыш **Telegram Premium на 3 месяца** среди всех подписчиков. Итоги — **31 декабря в 23:00 МСК**. Заодно там всегда выходят свежие релизы и зеркала.",
+      "minVersion": "1.15.0",
+      "action": {
+        "label": "Участвовать в @netzapret23",
+        "url": "https://t.me/netzapret23"
+      }
+    },
+    {
       "id": "2026-12-29-notifications-launch",
       "date": "2026-12-29T00:00:00Z",
       "level": "info",
