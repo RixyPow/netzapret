@@ -235,7 +235,7 @@ public partial class DiscordTuneWindow : Window
         ShowSteps(0);
         Body.Children.Clear();
 
-        Status.Text = "Отметьте, что именно не работает в Discord, и нажмите «Проверить» — или оставьте пустым для полной проверки всех частей.";
+        Status.Text = BuildSymptomsStatus(LoadSavedDiscordTune());
 
         Body.Children.Add(Head("Что происходит с Discord?"));
 
@@ -651,7 +651,7 @@ public partial class DiscordTuneWindow : Window
                     : udpRegressed
                         ? "TCP-части стали лучше, но проба UDP перестала отвечать — проверьте голос в Discord; если не работает, нажмите «Откатить»."
                         : touchedVoice && after.Udp is not { Responded: true }
-                            ? "Готово: TCP-части не хуже, настройка остаётся. Проверьте заход в голосовой канал Discord (при необходимости перезапустите клиент Discord); если голос не завёлся — откройте автонастройку снова или нажмите «Откатить»."
+                            ? BuildAppliedVoiceStatus(tune)
                             : "Готово: стало не хуже — настройка остаётся.";
                 SetDoneState(true);
                 return;
@@ -711,6 +711,44 @@ public partial class DiscordTuneWindow : Window
             Interlocked.CompareExchange(ref _work, null, work);
             SetBusy(false);
         }
+    }
+
+    private static DiscordTune? LoadSavedDiscordTune()
+    {
+        try
+        {
+            return AppSettings.Load(AppSettings.DefaultPath).Discord;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Подсказка на шаге 1: при активной голосовой подделке объясняет, как перейти к следующей без «Снять» (отчёт NZ-0B2CBA 29.12).</summary>
+    internal static string BuildSymptomsStatus(DiscordTune? current)
+    {
+        if (current is { Active: true } && DiscordTuner.DescribeVoiceLadder(current.VoiceFakeBlob) is { } vp)
+        {
+            return vp.NextName is { } nextName
+                ? $"Сейчас активна подделка голоса {vp.CurrentName} ({vp.Step} из {vp.Total}). Чтобы попробовать следующую ({nextName}), отметьте симптом голоса и нажмите «Проверить» — «Снять» / «Откатить» нажимать не нужно."
+                : $"Сейчас активна последняя подделка голоса из набора ({vp.CurrentName}, {vp.Step} из {vp.Total}). Для голоса можно сменить регион канала или перевести его на VPN в «Маршрутах».";
+        }
+
+        return "Отметьте, что именно не работает в Discord, и нажмите «Проверить» — или оставьте пустым для полной проверки всех частей.";
+    }
+
+    /// <summary>Итоговая строка шага 4 после применения голосовой подделки, когда живого звонка для автопроверки UDP не было.</summary>
+    internal static string BuildAppliedVoiceStatus(DiscordTune tune)
+    {
+        if (DiscordTuner.DescribeVoiceLadder(tune.VoiceFakeBlob) is { } vp)
+        {
+            return vp.NextName is { } nextName
+                ? $"Готово: TCP-части не хуже, настройка остаётся ({vp.CurrentName}, {vp.Step} из {vp.Total}). Проверьте заход в голосовой канал (при необходимости перезапустите Discord). Если голос не завёлся — не нажимайте «Снять» / «Откатить», а нажмите «Перемерить» (или «Настроить» позже), чтобы попробовать {nextName}."
+                : $"Готово: TCP-части не хуже, настройка остаётся ({vp.CurrentName}, {vp.Step} из {vp.Total} — последняя в наборе). Проверьте голосовой канал; если не помогло — смените регион канала или переведите голос на VPN в «Маршрутах».";
+        }
+
+        return "Готово: TCP-части не хуже, настройка остаётся. Проверьте заход в голосовой канал Discord (при необходимости перезапустите клиент Discord); если голос не завёлся — откройте автонастройку снова без «Снять» или нажмите «Откатить».";
     }
 
     private void ShowRollback()

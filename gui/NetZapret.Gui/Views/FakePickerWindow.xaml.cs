@@ -27,13 +27,20 @@ public partial class FakePickerWindow : Window
     public string? Picked { get; private set; }
 
     /// <param name="chosen">Выбранный сейчас вместо пресетовского; <c>null</c> — стоит пресетовский.</param>
-    public FakePickerWindow(FakeSlot slot, IReadOnlyList<FakeBlob> offer, string? chosen, string? zapretRoot)
+    /// <param name="inactiveReason">Пояснение, почему секция сейчас не запускается (если выключена); <c>null</c> — секция активна.</param>
+    public FakePickerWindow(FakeSlot slot, IReadOnlyList<FakeBlob> offer, string? chosen, string? zapretRoot, string? inactiveReason = null)
     {
         InitializeComponent();
         TitleBarTheme.Follow(this);
 
         Head.Text = $"Подделка для «{slot.Section}»";
         Step.Text = slot.StepLabel;
+
+        if (!string.IsNullOrWhiteSpace(inactiveReason))
+        {
+            InactiveWarn.Text = $"Внимание: {inactiveReason}. Выбор сохранится, но начнёт действовать только после включения этой секции.";
+            InactiveWarn.Visibility = Visibility.Visible;
+        }
 
         var items = new List<FakePickItem>
         {

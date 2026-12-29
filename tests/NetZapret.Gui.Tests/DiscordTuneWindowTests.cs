@@ -373,4 +373,58 @@ public sealed class DiscordTuneWindowTests
             Assert.Equal(System.Windows.Visibility.Collapsed, rollbackBtn.Visibility);
         });
     }
+
+    [Fact]
+    public void Voice_ladder_hints_tell_user_not_to_click_remove_before_next_blob()
+    {
+        var first = new DiscordTune { VoiceIpFallback = true, VoiceFakeBlob = "stun2.bin" };
+        var step1 = DiscordTuneWindow.BuildSymptomsStatus(first);
+        Assert.Contains("1 из 4", step1);
+        Assert.Contains("ACTIVE_DISCORD_UDP", step1);
+        Assert.Contains("не нужно", step1);
+
+        var applied1 = DiscordTuneWindow.BuildAppliedVoiceStatus(first);
+        Assert.Contains("1 из 4", applied1);
+        Assert.Contains("ACTIVE_DISCORD_UDP", applied1);
+        Assert.Contains("не нажимайте «Снять»", applied1);
+
+        var last = new DiscordTune { VoiceIpFallback = true, VoiceFakeBlob = "quic_initial_vk_com.bin" };
+        var stepLast = DiscordTuneWindow.BuildSymptomsStatus(last);
+        Assert.Contains("4 из 4", stepLast);
+        Assert.Contains("последняя", stepLast);
+
+        var appliedLast = DiscordTuneWindow.BuildAppliedVoiceStatus(last);
+        Assert.Contains("4 из 4", appliedLast);
+        Assert.Contains("последняя", appliedLast);
+    }
+
+    [Fact]
+    public void FakePickerWindow_shows_warning_when_section_is_inactive()
+    {
+        Sta.Run(() =>
+        {
+            var slot = new NetZapret.Zapret.FakeSlot(
+                "Discord voice (IP fallback)",
+                0,
+                "fake:blob=stun_pat",
+                "stun_pat",
+                "stun.bin",
+                Udp: true);
+            var offer = new[] { new NetZapret.Zapret.FakeBlob("stun2.bin", NetZapret.Zapret.FakeKind.Udp, false) };
+
+            var activePicker = new FakePickerWindow(slot, offer, chosen: null, zapretRoot: null);
+            var activeWarn = (TextBlock)activePicker.FindName("InactiveWarn");
+            Assert.Equal(System.Windows.Visibility.Collapsed, activeWarn.Visibility);
+
+            var inactivePicker = new FakePickerWindow(
+                slot,
+                offer,
+                chosen: null,
+                zapretRoot: null,
+                inactiveReason: "секция не запущена — в «Маршрутах» → Discord → «Звук голоса (адреса)» выбран не «Десинк»");
+            var inactiveWarn = (TextBlock)inactivePicker.FindName("InactiveWarn");
+            Assert.Equal(System.Windows.Visibility.Visible, inactiveWarn.Visibility);
+            Assert.Contains("Звук голоса (адреса)", inactiveWarn.Text);
+        });
+    }
 }

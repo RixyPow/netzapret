@@ -57,7 +57,8 @@
                 <Button x:Name="Remeasure" Style="{StaticResource Ghost}" Padding="14,8" Margin="0,0,8,4"
                         Content="Перемерить" Click="OnMeasure" Visibility="Collapsed" />
                 <Button x:Name="Rollback" Style="{StaticResource Ghost}" Padding="14,8" Margin="0,0,8,4"
-                        Content="Откатить" Click="OnRollback" Visibility="Collapsed" />
+                        Content="Откатить" Click="OnRollback" Visibility="Collapsed"
+                        ToolTip="Вернуть настройки до автонастройки (сбрасывает перебор подделок голоса на начало)." />
                 <Button x:Name="ClearCache" Style="{StaticResource Ghost}" Padding="14,8" Margin="0,0,8,4"
                         Content="Очистить кэш" Click="OnClearCache" Visibility="Collapsed"
                         ToolTip="Удалить папки Cache, Code Cache и GPUCache клиента Discord (вход в аккаунт и настройки сохраняются) и сбросить кэш DNS Windows." />

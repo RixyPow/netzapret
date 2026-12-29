@@ -1,5 +1,6 @@
 using System.Windows;
 using NetZapret.Core;
+using NetZapret.Proxy;
 using NetZapret.Supervisor;
 using NetZapret.Zapret;
 
@@ -17,10 +18,21 @@ public partial class DesyncView
         bool hasPins = pins is { Count: > 0 };
         DiscordOff.Visibility = settings.Discord is { Active: true } || hasPins ? Visibility.Visible : Visibility.Collapsed;
 
+        var voiceProgress = settings.Discord is { Active: true } activeTune
+            ? DiscordTuner.DescribeVoiceLadder(activeTune.VoiceFakeBlob)
+            : null;
+        string voiceNextHint = voiceProgress?.NextName is { } nextVoice
+            ? $" Голос не завёлся — нажмите «Настроить» без «Снять» (следующая: {nextVoice})."
+            : string.Empty;
+
+        DiscordOff.ToolTip = voiceProgress is not null
+            ? "Снимает всю автонастройку Discord и сбрасывает перебор подделок голоса на начало. Чтобы перейти к следующей подделке, нажмите «Настроить» без «Снять»."
+            : "Снять автонастройку Discord и вернуть пресет как есть.";
+
         DiscordState.Text = settings.Discord switch
         {
-            { Active: true } tune when hasPins => $"Настроено{WhenDiscord(tune)}: {DiscordAddon.Describe(tune)} + пин ({string.Join(", ", pins!)}).",
-            { Active: true } tune => $"Настроено{WhenDiscord(tune)}: {DiscordAddon.Describe(tune)}.",
+            { Active: true } tune when hasPins => $"Настроено{WhenDiscord(tune)}: {DiscordAddon.Describe(tune)} + пин ({string.Join(", ", pins!)}).{voiceNextHint}",
+            { Active: true } tune => $"Настроено{WhenDiscord(tune)}: {DiscordAddon.Describe(tune)}.{voiceNextHint}",
             { } tune when hasPins => $"Настроено{WhenDiscord(tune)}: пин ({string.Join(", ", pins!)}).",
             { } tune => $"Настроено{WhenDiscord(tune)}: десинку для Discord ничего не нужно.",
             _ => "Не настроено",
@@ -72,6 +84,7 @@ public partial class DesyncView
                 ShowDiscord(settings);
                 ShowChosen(settings);
                 ShowCapture(settings);
+                ShowFakes(settings);
             }
             catch (Exception)
             {
@@ -117,6 +130,7 @@ public partial class DesyncView
                 return;
 
             ShowDiscord(saved);
+            ShowFakes(saved);
 
             if (storedPins is not { Count: > 0 } && DiscordAddon.SameLine(before.Discord, null, hasQuic, hasVoiceIp))
                 return;

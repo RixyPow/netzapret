@@ -222,8 +222,10 @@ public partial class DesyncView : UserControl, IConfigRefreshable
             next.Save(AppSettings.DefaultPath);
             GameFilterSwitch.IsChecked = next.GameFilter;
 
-            // Game filter расширяет перехват — подсказка перехвата о нём говорит.
-            ShowCapture(next, ActivePreset(next));
+            // Game filter расширяет перехват и включает свои секции в «Подделках секций».
+            var activePreset = ActivePreset(next);
+            ShowCapture(next, activePreset);
+            ShowFakes(next, activePreset);
 
             Status.Text = next.GameFilter
                 ? "Game filter включён. Проверьте игру на клиенте, открытом после перезапуска движков."
@@ -342,8 +344,13 @@ public partial class DesyncView : UserControl, IConfigRefreshable
                 var catalogRows = CatalogRows.Build(activePreset, providers);
                 var fakeSlots = activePreset is null ? [] : FakeChoice.Slots(activePreset);
                 var gameFakeSlots = FakeChoice.GameFilterSlots();
+                var inactiveFakes = FakeChoice.InactiveSections(
+                    activePreset,
+                    LoadOffAddressLists(),
+                    discordVoiceIpFallbackActive: settings.Discord is { Active: true, VoiceIpFallback: true },
+                    gameFilterEnabled: settings.GameFilter);
 
-                return (settings, paths, engineExists, providers, fakesAvailable, files, presets, byName, byPath, writtenTimes, activePreset, activePresetPath, catalogRows, fakeSlots, gameFakeSlots, presetReadError);
+                return (settings, paths, engineExists, providers, fakesAvailable, files, presets, byName, byPath, writtenTimes, activePreset, activePresetPath, catalogRows, fakeSlots, gameFakeSlots, inactiveFakes, presetReadError);
             });
 
             if (gen != _reloadGen || !IsLoaded)
@@ -366,7 +373,7 @@ public partial class DesyncView : UserControl, IConfigRefreshable
             // следом, в этих случаях не собирался бы вовсе. А он осмыслен
             // и без пресетов: это перечень того, что бывает.
             ShowCatalog(settings, snap.activePreset, snap.providers, snap.catalogRows);
-            ShowFakes(settings, snap.activePreset, snap.fakesAvailable, snap.activePresetPath, snap.fakeSlots, snap.gameFakeSlots);
+            ShowFakes(settings, snap.activePreset, snap.fakesAvailable, snap.activePresetPath, snap.fakeSlots, snap.gameFakeSlots, snap.inactiveFakes);
 
             if (snap.presetReadError is not null)
             {
@@ -725,7 +732,7 @@ public partial class DesyncView : UserControl, IConfigRefreshable
     private IReadOnlyList<CatalogRow>? _pendingCatalogRows;
     private bool _catalogDirty;
 
-    private (string Key, IReadOnlyList<FakeSlot> Slots, IReadOnlyList<FakeBlob> Available, IReadOnlyList<FakeSwap> Mine, IReadOnlyList<FakeSlot> GameSlots, IReadOnlyList<FakeSwap> GameSwaps)? _pendingFakes;
+    private (string Key, IReadOnlyList<FakeSlot> Slots, IReadOnlyList<FakeBlob> Available, IReadOnlyList<FakeSwap> Mine, IReadOnlyList<FakeSlot> GameSlots, IReadOnlyList<FakeSwap> GameSwaps, IReadOnlyDictionary<string, string> Inactive)? _pendingFakes;
     private bool _fakesDirty;
 
     /// <summary>
@@ -804,13 +811,26 @@ public partial class DesyncView : UserControl, IConfigRefreshable
     /// секции (FakeChoice.Fitting), и свой выбор из настроек. Пока карточка свёрнута,
     /// строки контролов не строятся до раскрытия (<see cref="OnFakesToggle"/>).
     /// </remarks>
+    private static IReadOnlyList<string> LoadOffAddressLists()
+    {
+        try
+        {
+            return AddressSectionsOff.Choose(UserRulesFile.Load(UserRulesFile.DefaultPath));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or RuleConfigurationException)
+        {
+            return AddressSectionsOff.Read();
+        }
+    }
+
     private void ShowFakes(
         AppSettings settings,
         ZapretPreset? loadedPreset = null,
         IReadOnlyList<FakeBlob>? loadedAvailable = null,
         string? knownPresetPath = null,
         IReadOnlyList<FakeSlot>? loadedSlots = null,
-        IReadOnlyList<FakeSlot>? loadedGameSlots = null)
+        IReadOnlyList<FakeSlot>? loadedGameSlots = null,
+        IReadOnlyDictionary<string, string>? loadedInactive = null)
     {
         var path = knownPresetPath ?? (settings.PresetName is { } name ? ZapretPaths.FindPreset(name) : null);
 
@@ -852,18 +872,27 @@ public partial class DesyncView : UserControl, IConfigRefreshable
         var mine = settings.FakeSwaps.Where(s => string.Equals(s.Preset, key, StringComparison.OrdinalIgnoreCase)).ToList();
         var gameSlots = loadedGameSlots ?? FakeChoice.GameFilterSlots();
         var games = settings.FakeSwaps.Where(s => s.Preset == FakeChoice.GameFilterKey).ToList();
+        var inactive = loadedInactive ?? FakeChoice.InactiveSections(
+            preset,
+            LoadOffAddressLists(),
+            discordVoiceIpFallbackActive: settings.Discord is { Active: true, VoiceIpFallback: true },
+            gameFilterEnabled: settings.GameFilter);
 
         int totalSlots = slots.Count + gameSlots.Count;
         int changed = slots.Count(slot => mine.Any(s => s.Section == slot.Section && s.Slot == slot.Slot))
             + gameSlots.Count(slot => games.Any(s => s.Section == slot.Section && s.Slot == slot.Slot));
+        int changedInactive = slots.Count(slot => inactive.ContainsKey(slot.Section) && mine.Any(s => s.Section == slot.Section && s.Slot == slot.Slot))
+            + gameSlots.Count(slot => inactive.ContainsKey(slot.Section) && games.Any(s => s.Section == slot.Section && s.Slot == slot.Slot));
 
         FakesNote.Text = totalSlots == 0
             ? $"В пресете «{key}» подделок нет."
             : changed == 0
                 ? $"Мест с подделкой: {totalSlots}. Все — как в пресете."
-                : $"Мест с подделкой: {totalSlots}, изменено: {changed}.";
+                : changedInactive > 0
+                    ? $"Мест с подделкой: {totalSlots}, изменено: {changed} (из них не запущено: {changedInactive})."
+                    : $"Мест с подделкой: {totalSlots}, изменено: {changed}.";
 
-        _pendingFakes = (key, slots, available, mine, gameSlots, games);
+        _pendingFakes = (key, slots, available, mine, gameSlots, games, inactive);
         _fakesDirty = true;
 
         if (FakesCard.Visibility == Visibility.Visible)
@@ -879,16 +908,22 @@ public partial class DesyncView : UserControl, IConfigRefreshable
             return;
 
         foreach (var slot in data.Slots)
-            FakesList.Children.Add(FakeRow(data.Key, slot, data.Available, data.Mine));
+        {
+            data.Inactive.TryGetValue(slot.Section, out var reason);
+            FakesList.Children.Add(FakeRow(data.Key, slot, data.Available, data.Mine, reason));
+        }
 
         // Секции game filter — одни на любой пресет, и выбор у них общий (№64).
         foreach (var slot in data.GameSlots)
-            FakesList.Children.Add(FakeRow(FakeChoice.GameFilterKey, slot, data.Available, data.GameSwaps));
+        {
+            data.Inactive.TryGetValue(slot.Section, out var reason);
+            FakesList.Children.Add(FakeRow(FakeChoice.GameFilterKey, slot, data.Available, data.GameSwaps, reason));
+        }
 
         NarrowFakes();
     }
 
-    private Grid FakeRow(string preset, FakeSlot slot, IReadOnlyList<FakeBlob> available, IReadOnlyList<FakeSwap> mine)
+    private Grid FakeRow(string preset, FakeSlot slot, IReadOnlyList<FakeBlob> available, IReadOnlyList<FakeSwap> mine, string? inactiveReason)
     {
         // По чему ищет поле над списком: имя секции, шаг, её списки и фильтры, выбранная подделка.
         var chosen = mine.FirstOrDefault(s => s.Section == slot.Section && s.Slot == slot.Slot)?.Blob;
@@ -906,6 +941,20 @@ public partial class DesyncView : UserControl, IConfigRefreshable
             ToolTip = slot.Step,
             Margin = new Thickness(0, 2, 0, 0),
         });
+
+        if (!string.IsNullOrWhiteSpace(inactiveReason))
+        {
+            var warn = new TextBlock
+            {
+                Text = char.ToUpperInvariant(inactiveReason[0]) + inactiveReason[1..],
+                Style = (Style)FindResource("Caption"),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 3, 0, 0),
+            };
+            warn.SetResourceReference(TextBlock.ForegroundProperty, "Warn");
+            words.Children.Add(warn);
+        }
+
         row.Children.Add(words);
 
         var offer = FakeChoice.Fitting(slot, available).ToList();
@@ -932,10 +981,10 @@ public partial class DesyncView : UserControl, IConfigRefreshable
         var change = new Button { Content = "Сменить…", Style = (Style)FindResource("Ghost"), Padding = new Thickness(14, 8, 14, 8) };
         change.Click += (_, _) =>
         {
-            var picker = new FakePickerWindow(slot, offer, chosen, ZapretPaths.Discover()?.Root) { Owner = Window.GetWindow(this) };
+            var picker = new FakePickerWindow(slot, offer, chosen, ZapretPaths.Discover()?.Root, inactiveReason) { Owner = Window.GetWindow(this) };
 
             if (picker.ShowDialog() == true && picker.Picked != chosen)
-                SaveFake(preset, slot, picker.Picked);
+                SaveFake(preset, slot, picker.Picked, inactiveReason);
         };
         side.Children.Add(change);
 
@@ -945,7 +994,7 @@ public partial class DesyncView : UserControl, IConfigRefreshable
         return row;
     }
 
-    private void SaveFake(string preset, FakeSlot slot, string? blob)
+    private void SaveFake(string preset, FakeSlot slot, string? blob, string? inactiveReason)
     {
 
         try
@@ -964,7 +1013,9 @@ public partial class DesyncView : UserControl, IConfigRefreshable
 
             FakesStatus.Text = blob is null
                 ? $"«{slot.Section}»: снова как было ({slot.Blob}). Действует со следующего запуска движков."
-                : $"«{slot.Section}»: {Path.GetFileNameWithoutExtension(blob)} вместо {slot.Blob}. Действует со следующего запуска движков.";
+                : !string.IsNullOrWhiteSpace(inactiveReason)
+                    ? $"«{slot.Section}»: {Path.GetFileNameWithoutExtension(blob)} вместо {slot.Blob}. Внимание: {inactiveReason} — подделка начнёт действовать только после включения этой секции."
+                    : $"«{slot.Section}»: {Path.GetFileNameWithoutExtension(blob)} вместо {slot.Blob}. Действует со следующего запуска движков.";
             FakesStatus.Visibility = Visibility.Visible;
 
             Journal.Write("десинк", $"подделка секции «{slot.Section}» ({preset}): {(blob ?? "как в пресете")}");

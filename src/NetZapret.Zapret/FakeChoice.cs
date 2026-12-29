@@ -1,4 +1,5 @@
 using NetZapret.Core;
+using NetZapret.Core.Services;
 
 namespace NetZapret.Zapret;
 
@@ -541,6 +542,73 @@ public static class FakeChoice
 
         return result;
     }
+
+    /// <summary>
+    /// Секции пресета и <see cref="GameFilter"/>, которые сейчас не попадут в строку запуска <c>winws2</c>,
+    /// и пояснение причины (для предупреждения в «Подделках секций», отчёт NZ-0B2CBA 29.12).
+    /// </summary>
+    /// <remarks>
+    /// Учитывает адресные секции, вырезаемые <see cref="AddressSectionsOff"/> (кроме
+    /// <c>Discord voice (IP fallback)</c>, если её возвращает поверх пресета активная автонастройка
+    /// Discord), а также глобальные секции <see cref="GameFilter"/> при выключенном переключателе.
+    /// </remarks>
+    public static IReadOnlyDictionary<string, string> InactiveSections(
+        ZapretPreset? preset,
+        IReadOnlyCollection<string> offAddressLists,
+        bool discordVoiceIpFallbackActive = false,
+        bool gameFilterEnabled = false)
+    {
+        var reasons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        if (preset is not null && offAddressLists.Count > 0)
+        {
+            AddressSectionsOff.Strip(preset, offAddressLists, out var removed);
+            if (removed.Count > 0)
+            {
+                var removedSet = new HashSet<string>(removed, StringComparer.OrdinalIgnoreCase);
+                var catalogByFile = new Dictionary<string, (string Service, string Part)>(StringComparer.OrdinalIgnoreCase);
+                foreach (var service in ServiceCatalog.All)
+                {
+                    foreach (var part in service.Parts.Where(p => p.ByAddress))
+                        catalogByFile.TryAdd(AddressSectionsOff.Bare(part.List), (service.Name, part.Name));
+                }
+
+                foreach (var section in preset.Sections)
+                {
+                    if (!removedSet.Contains(section.Name))
+                        continue;
+
+                    if (discordVoiceIpFallbackActive && IsDiscordVoiceIpFallback(section))
+                        continue;
+
+                    string reason = "секция не запущена — её список адресов выключен в «Маршрутах»";
+                    foreach (var listPath in section.IpSetPaths)
+                    {
+                        if (catalogByFile.TryGetValue(AddressSectionsOff.Bare(listPath), out var owner))
+                        {
+                            reason = $"секция не запущена — в «Маршрутах» → {owner.Service} → «{owner.Part}» выбран не «Десинк»";
+                            break;
+                        }
+                    }
+
+                    reasons[section.Name] = reason;
+                }
+            }
+        }
+
+        if (!gameFilterEnabled)
+        {
+            const string gfReason = "секция не запущена — «Game filter» выключен выше";
+            reasons[GameFilter.TcpName] = gfReason;
+            reasons[GameFilter.UdpName] = gfReason;
+        }
+
+        return reasons;
+    }
+
+    private static bool IsDiscordVoiceIpFallback(ZapretSection section) =>
+        section.RawArguments.Any(a => a.StartsWith("--filter-udp=", StringComparison.OrdinalIgnoreCase))
+        && section.IpSetPaths.Any(p => AddressSectionsOff.Bare(p).Equals("discord-voice-net.txt", StringComparison.OrdinalIgnoreCase));
 
     private static bool IsUdp(IEnumerable<string> raw) =>
         raw.Any(a => a.StartsWith("--filter-udp", StringComparison.Ordinal)

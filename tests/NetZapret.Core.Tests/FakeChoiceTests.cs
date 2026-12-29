@@ -211,6 +211,38 @@ public sealed class FakeChoiceTests
         }
     }
 
+    /// <summary>
+    /// Отчёт NZ-0B2CBA (29.12): секция «Discord voice (IP fallback)» по умолчанию вырезается
+    /// <see cref="AddressSectionsOff"/>, пока «Звук голоса (адреса)» не стоит на «Десинке»
+    /// и не включена автонастройка Discord; секции Game Filter не запущены при выключенном Game Filter.
+    /// </summary>
+    [Fact]
+    public void Inactive_sections_marks_disabled_address_and_game_filter_sections()
+    {
+        var v15 = new PresetReader().Load(Path.Combine(RepoRoot(), "presets", "Universal V15 Lite.txt"));
+        var defaultOff = AddressSectionsOff.Choose(NetZapret.Core.Rules.UserRulesFile.Empty());
+
+        var inactive = FakeChoice.InactiveSections(v15, defaultOff, discordVoiceIpFallbackActive: false, gameFilterEnabled: false);
+
+        Assert.True(inactive.TryGetValue("Discord voice (IP fallback)", out var voiceReason));
+        Assert.Contains("Звук голоса (адреса)", voiceReason, StringComparison.Ordinal);
+        Assert.Contains("не «Десинк»", voiceReason, StringComparison.Ordinal);
+        Assert.Contains(GameFilter.TcpName, inactive.Keys);
+        Assert.Contains(GameFilter.UdpName, inactive.Keys);
+        Assert.DoesNotContain("Голосовые звонки/чаты", inactive.Keys);
+
+        // Когда автонастройка Discord возвращает UDP-секцию голоса, а Game filter включён — предупреждений нет.
+        var activeByTune = FakeChoice.InactiveSections(v15, defaultOff, discordVoiceIpFallbackActive: true, gameFilterEnabled: true);
+        Assert.DoesNotContain("Discord voice (IP fallback)", activeByTune.Keys);
+        Assert.DoesNotContain(GameFilter.TcpName, activeByTune.Keys);
+        Assert.DoesNotContain(GameFilter.UdpName, activeByTune.Keys);
+
+        // При выключении «Запасного пути по адресам» помечается discord.com (IP fallback).
+        var withIpFallbackOff = FakeChoice.InactiveSections(v15, ["ipset-discord.txt"], discordVoiceIpFallbackActive: false, gameFilterEnabled: true);
+        Assert.True(withIpFallbackOff.TryGetValue("discord.com (IP fallback)", out var ipFallbackReason));
+        Assert.Contains("Запасной путь по адресам", ipFallbackReason, StringComparison.Ordinal);
+    }
+
     private static ZapretPreset V12Lite() =>
         new PresetReader().Load(Path.Combine(RepoRoot(), "presets", "Universal V12 Lite.txt"));
 

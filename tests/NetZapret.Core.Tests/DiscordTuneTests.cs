@@ -1883,6 +1883,37 @@ public sealed class DiscordTuneTests
         Assert.Contains("UDP: было ок (70 мс), стало молчит", saidImproved);
     }
 
+    [Fact]
+    public void DescribeVoiceLadderAndDecisionShowStepAndNextHintWithoutRemove()
+    {
+        var p1 = DiscordTuner.DescribeVoiceLadder("stun2.bin");
+        Assert.NotNull(p1);
+        Assert.Equal(1, p1!.Step);
+        Assert.Equal(4, p1.Total);
+        Assert.Equal("stun2", p1.CurrentName);
+        Assert.Equal("ACTIVE_DISCORD_UDP", p1.NextName);
+
+        var p4 = DiscordTuner.DescribeVoiceLadder("quic_initial_vk_com.bin");
+        Assert.NotNull(p4);
+        Assert.Equal(4, p4!.Step);
+        Assert.Equal(4, p4.Total);
+        Assert.Null(p4.NextBlob);
+        Assert.Null(p4.NextName);
+
+        Assert.Null(DiscordTuner.DescribeVoiceLadder(null));
+        Assert.Null(DiscordTuner.DescribeVoiceLadder("unknown.bin"));
+
+        var decision = DiscordTuner.Decide(
+            HealthyReport(),
+            DiscordSymptoms.VoiceConnect,
+            context: V14Context());
+
+        var voiceChoice = Assert.Single(decision.Choices, c => c.What == "Звук голоса (UDP)");
+        Assert.Contains("1 из 4", voiceChoice.Verdict);
+        Assert.Contains("без «Снять»", voiceChoice.Why);
+        Assert.Contains("ACTIVE_DISCORD_UDP", voiceChoice.Why);
+    }
+
     private static int IndexOf(ZapretPreset preset, string name) =>
         preset.Sections.ToList().FindIndex(s => string.Equals(s.Name, name, StringComparison.Ordinal));
 

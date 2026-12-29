@@ -160,6 +160,17 @@ public sealed record DiscordTunerContext
     public IReadOnlyList<FakeSwap> PresetFakeSwaps { get; init; } = [];
 }
 
+/// <summary>Положение голосовой подделки на лестнице автонастройки (<see cref="DiscordTuner.VoiceBlobLadder"/>).</summary>
+/// <param name="Step">Номер подделки в наборе (с 1).</param>
+/// <param name="Total">Всего подделок в наборе.</param>
+/// <param name="CurrentBlob">Имя файла текущей подделки (например <c>stun2.bin</c>).</param>
+/// <param name="NextBlob">Имя файла следующей подделки; <c>null</c>, если текущая — последняя.</param>
+public sealed record VoiceLadderProgress(int Step, int Total, string CurrentBlob, string? NextBlob)
+{
+    public string CurrentName => Path.GetFileNameWithoutExtension(CurrentBlob);
+    public string? NextName => NextBlob is null ? null : Path.GetFileNameWithoutExtension(NextBlob);
+}
+
 /// <summary>Полное решение автонастройки Discord.</summary>
 public sealed record DiscordDecision
 {
@@ -219,6 +230,31 @@ public static class DiscordTuner
         "stun.bin",
         "quic_initial_vk_com.bin",
     ];
+
+    /// <summary>
+    /// Возвращает шаг текущей голосовой подделки на лестнице <see cref="VoiceBlobLadder"/>
+    /// и следующую подделку (если текущая не последняя); <c>null</c>, если подделка не задана или вне лестницы.
+    /// </summary>
+    public static VoiceLadderProgress? DescribeVoiceLadder(string? currentBlob, IReadOnlyList<string>? available = null)
+    {
+        if (string.IsNullOrWhiteSpace(currentBlob))
+            return null;
+
+        var ladder = available is { Count: > 0 }
+            ? VoiceBlobLadder.Where(name => available.Any(a => string.Equals(a, name, StringComparison.OrdinalIgnoreCase))).ToList()
+            : VoiceBlobLadder.ToList();
+
+        if (ladder.Count == 0)
+            return null;
+
+        var file = Path.GetFileName(currentBlob.Trim());
+        int idx = ladder.FindIndex(b => string.Equals(b, file, StringComparison.OrdinalIgnoreCase));
+        if (idx < 0)
+            return null;
+
+        string? next = idx + 1 < ladder.Count ? ladder[idx + 1] : null;
+        return new VoiceLadderProgress(idx + 1, ladder.Count, ladder[idx], next);
+    }
 
     /// <summary>Решает, какие изменения нужны десинку для Discord.</summary>
     public static DiscordDecision Decide(
@@ -808,9 +844,22 @@ public static class DiscordTuner
                 if (userVoiceAsk)
                     basis.Add(symptoms.HasFlag(DiscordSymptoms.VoiceUnstable) ? "отмечены лаги/обрывы голоса" : "отмечена проблема с подключением к голосу");
 
-                var checkHint = report.Udp is null || report.Udp.RouteReachable
-                    ? "; живого звонка сейчас нет — проверьте в голосовом канале, при необходимости откатите кнопкой «Откатить»"
-                    : string.Empty;
+                var progress = DescribeVoiceLadder(nextBlob, ctx.AvailableVoiceBlobs);
+
+                string checkHint;
+                if (report.Udp is null || report.Udp.RouteReachable)
+                {
+                    checkHint = progress?.NextName is { } afterNext
+                        ? $"; живого звонка сейчас нет — проверьте в голосовом канале; если голос не заведётся, запустите «Настроить» снова без «Снять», чтобы попробовать {afterNext}"
+                        : "; живого звонка сейчас нет — проверьте в голосовом канале (последняя подделка в наборе), при необходимости откатите кнопкой «Откатить»";
+                }
+                else
+                {
+                    checkHint = progress?.NextName is { } afterNext
+                        ? $"; если голос не заведётся — запустите «Настроить» снова без «Снять», чтобы попробовать {afterNext}"
+                        : string.Empty;
+                }
+
                 if (ctx.GameFilterEnabled)
                     checkHint += "; включён Game filter — если голос не заведётся, проверьте без него";
                 if (userVoiceAsk || (report.Udp?.Target.StartsWith("104.29.", StringComparison.Ordinal) == true))
@@ -818,7 +867,9 @@ public static class DiscordTuner
 
                 var blobLabel = nextBlob is null
                     ? "включить UDP-секцию голоса"
-                    : $"UDP-секция + подделка {Path.GetFileNameWithoutExtension(nextBlob)}";
+                    : progress is not null
+                        ? $"UDP-секция + подделка {progress.CurrentName} ({progress.Step} из {progress.Total})"
+                        : $"UDP-секция + подделка {Path.GetFileNameWithoutExtension(nextBlob)}";
 
                 Say("Звук голоса (UDP)", blobLabel,
                     string.Join(", ", basis) + checkHint,
