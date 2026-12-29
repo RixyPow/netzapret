@@ -21,8 +21,8 @@ public sealed record NoticesFetchResult(
 /// </summary>
 public static class NoticesFeed
 {
-    /// <summary>Максимальный размер файла ленты (64 КБ — защита от подмены и лишней памяти).</summary>
-    public const int MaxBytes = 64 * 1024;
+    /// <summary>Максимальный размер файла ленты (128 КБ — защита от подмены и лишней памяти).</summary>
+    public const int MaxBytes = 128 * 1024;
 
     private const int MaxItems = 50;
 
@@ -165,7 +165,7 @@ public static class NoticesFeed
 
         if (Encoding.UTF8.GetByteCount(json) > MaxBytes)
         {
-            error = "файл объявлений больше 64 КБ";
+            error = "файл объявлений больше 128 КБ";
             return false;
         }
 
@@ -291,7 +291,7 @@ public static class NoticesFeed
 
             total += n;
             if (total > MaxBytes)
-                throw new InvalidOperationException("ответ превышает 64 КБ");
+                throw new InvalidOperationException("ответ превышает 128 КБ");
 
             ms.Write(buf, 0, n);
         }

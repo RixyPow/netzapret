@@ -170,7 +170,7 @@ internal static class TextCopy
     /// В буфер обмена, с асинхронным повтором без <c>Thread.Sleep</c> на потоке окна:
     /// менеджеры буфера иногда держат его долю секунды, но поток WPF при этом не замирает.
     /// </summary>
-    private static async void Copy(string text)
+    internal static async void Copy(string text)
     {
         for (int attempt = 0; attempt < 5; attempt++)
         {

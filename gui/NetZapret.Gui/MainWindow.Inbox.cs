@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
@@ -17,6 +18,7 @@ public partial class MainWindow
 {
     private NotificationHub _notifications = NotificationHub.Default;
     private NoticeItem? _toastNotice;
+    private readonly HashSet<string> _expandedNoticeIds = new(StringComparer.Ordinal);
 
     /// <summary>Подменяет источник уведомлений в тестах и снимках интерфейса.</summary>
     internal void BindNotificationsForTest(NotificationHub hub)
@@ -167,7 +169,7 @@ public partial class MainWindow
         NoticeToastIcon.SetResourceReference(TextBlock.ForegroundProperty, accentKey);
         NoticeToastIcon.Text = pending.Kind == NoticeKind.ReportReply ? "\uE8BD" : (urgent ? "\uE7BA" : "\uEA8F");
         NoticeToastTitle.Text = pending.Title;
-        NoticeToastBody.Text = pending.Body;
+        NoticeToastBody.Text = NoticeMarkdown.ToPlainText(pending.Body);
 
         NoticeToast.Visibility = Visibility.Visible;
         Motion.Arrive(NoticeToast, dy: 16);
@@ -356,8 +358,11 @@ public partial class MainWindow
             card.Cursor = Cursors.Hand;
             card.MouseLeftButtonUp += (_, e) =>
             {
-                if (e.OriginalSource is DependencyObject dep && FindAncestor<Button>(dep) is not null)
+                if (e.OriginalSource is ContentElement
+                    || (e.OriginalSource is DependencyObject dep && FindAncestor<Button>(dep) is not null))
+                {
                     return;
+                }
 
                 _notifications.MarkRead(item.Id);
                 RefreshInboxView();
@@ -422,6 +427,11 @@ public partial class MainWindow
         Grid.SetColumn(leftMeta, 0);
         meta.Children.Add(leftMeta);
 
+        var blocks = NoticeMarkdown.Parse(item.Body);
+        var plainBody = NoticeMarkdown.ToPlainText(blocks);
+
+        var rightMeta = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
         var dateLabel = new TextBlock
         {
             Text = FormatNoticeDate(item.PublishedAt),
@@ -430,12 +440,38 @@ public partial class MainWindow
             Margin = new Thickness(8, 0, 0, 0),
         };
         dateLabel.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
-        Grid.SetColumn(dateLabel, 1);
-        meta.Children.Add(dateLabel);
+        rightMeta.Children.Add(dateLabel);
+
+        if (plainBody.Length > 0)
+        {
+            var copyBtn = new Button
+            {
+                Content = "\uE8C8",
+                FontSize = 11,
+                Padding = new Thickness(6, 2, 6, 2),
+                MinWidth = 0,
+                Margin = new Thickness(6, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = "Скопировать текст",
+            };
+            copyBtn.SetResourceReference(StyleProperty, "IconGhost");
+            copyBtn.Click += async (_, _) =>
+            {
+                TextCopy.Copy(plainBody);
+                copyBtn.Content = "\uE73E";
+                await Task.Delay(1400);
+                if (IsLoaded)
+                    copyBtn.Content = "\uE8C8";
+            };
+            rightMeta.Children.Add(copyBtn);
+        }
+
+        Grid.SetColumn(rightMeta, 1);
+        meta.Children.Add(rightMeta);
 
         stack.Children.Add(meta);
 
-        // Заголовок и текст сообщения.
+        // Заголовок и отформатированный текст сообщения (с «Развернуть / Свернуть» для длинных).
         var titleBlock = new TextBlock
         {
             Text = item.Title,
@@ -447,16 +483,40 @@ public partial class MainWindow
         };
         stack.Children.Add(titleBlock);
 
-        var bodyBlock = new TextBlock
+        bool collapsible = NoticeMarkdown.NeedsCollapse(blocks);
+        bool expanded = !collapsible || _expandedNoticeIds.Contains(item.Id);
+        var shownBlocks = expanded ? blocks : NoticeMarkdown.BuildPreview(blocks);
+
+        var bodyPanel = BuildFormattedNoticeBody(shownBlocks, read);
+        bodyPanel.Margin = new Thickness(0, 6, 0, 0);
+        stack.Children.Add(bodyPanel);
+
+        if (collapsible)
         {
-            Text = item.Body,
-            FontSize = 12.5,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 6, 0, 0),
-            Opacity = read ? 0.78 : 0.94,
-        };
-        bodyBlock.SetResourceReference(TextBlock.ForegroundProperty, "Text");
-        stack.Children.Add(bodyBlock);
+            var toggleBtn = new Button
+            {
+                Content = expanded ? "Свернуть" : "Развернуть полностью",
+                FontSize = 12,
+                Padding = new Thickness(10, 4, 10, 4),
+                Margin = new Thickness(0, 8, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Left,
+            };
+            toggleBtn.SetResourceReference(StyleProperty, "Ghost");
+            var capturedId = item.Id;
+            toggleBtn.Click += (_, _) =>
+            {
+                if (!_expandedNoticeIds.Add(capturedId))
+                    _expandedNoticeIds.Remove(capturedId);
+                else if (!read)
+                {
+                    _notifications.MarkRead(capturedId);
+                    ShowUpdateBadge();
+                }
+
+                RefreshInboxView();
+            };
+            stack.Children.Add(toggleBtn);
+        }
 
         // Кнопки действий.
         var actions = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
@@ -682,5 +742,162 @@ public partial class MainWindow
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Отрисовывает разобранные блоки <see cref="NoticeMarkdown"/> родными WPF-элементами
+    /// без HTML/WebView (с сохранением ClearType и строгим фильтром ссылок).
+    /// </summary>
+    private StackPanel BuildFormattedNoticeBody(IReadOnlyList<NoticeBlock> blocks, bool read)
+    {
+        var panel = new StackPanel();
+        double textOpacity = read ? 0.8 : 0.95;
+
+        for (int i = 0; i < blocks.Count; i++)
+        {
+            var block = blocks[i];
+            double topMargin = i == 0 ? 0 : (block.Kind == NoticeBlockKind.ListItem && blocks[i - 1].Kind == NoticeBlockKind.ListItem ? 3 : 7);
+
+            if (block.Kind == NoticeBlockKind.CodeBlock)
+            {
+                var codeText = block.Code ?? string.Empty;
+                var codeBox = new Border
+                {
+                    CornerRadius = new CornerRadius(8),
+                    BorderThickness = new Thickness(1.5),
+                    Padding = new Thickness(12, 8, 12, 8),
+                    Margin = new Thickness(0, topMargin, 0, 2),
+                };
+                codeBox.SetResourceReference(Border.BackgroundProperty, read ? "Backdrop" : "Surface");
+                codeBox.SetResourceReference(Border.BorderBrushProperty, "Border");
+
+                var codeGrid = new Grid();
+                codeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                codeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var codeBlock = new TextBlock
+                {
+                    Text = codeText,
+                    FontSize = 12,
+                    TextWrapping = TextWrapping.Wrap,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                codeBlock.SetResourceReference(TextBlock.FontFamilyProperty, "MonoFont");
+                codeBlock.SetResourceReference(TextBlock.ForegroundProperty, "Text");
+                Grid.SetColumn(codeBlock, 0);
+                codeGrid.Children.Add(codeBlock);
+
+                var copyCodeBtn = new Button
+                {
+                    Content = "\uE8C8",
+                    FontSize = 11,
+                    Padding = new Thickness(6, 2, 6, 2),
+                    MinWidth = 0,
+                    Margin = new Thickness(8, -2, -4, 0),
+                    VerticalAlignment = VerticalAlignment.Top,
+                    ToolTip = "Скопировать фрагмент",
+                };
+                copyCodeBtn.SetResourceReference(StyleProperty, "IconGhost");
+                copyCodeBtn.Click += async (_, _) =>
+                {
+                    TextCopy.Copy(codeText);
+                    copyCodeBtn.Content = "\uE73E";
+                    await Task.Delay(1400);
+                    if (IsLoaded)
+                        copyCodeBtn.Content = "\uE8C8";
+                };
+                Grid.SetColumn(copyCodeBtn, 1);
+                codeGrid.Children.Add(copyCodeBtn);
+
+                codeBox.Child = codeGrid;
+                panel.Children.Add(codeBox);
+                continue;
+            }
+
+            var tb = new TextBlock
+            {
+                FontSize = 12.5,
+                LineHeight = 19,
+                TextWrapping = TextWrapping.Wrap,
+                Opacity = textOpacity,
+            };
+            tb.SetResourceReference(TextBlock.ForegroundProperty, "Text");
+            PopulateNoticeInlines(tb.Inlines, block.Spans);
+
+            if (block.Kind == NoticeBlockKind.ListItem)
+            {
+                var row = new Grid { Margin = new Thickness(4, topMargin, 0, 0) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                var marker = new TextBlock
+                {
+                    Text = block.Marker ?? "•",
+                    FontSize = 12.5,
+                    LineHeight = 19,
+                    Margin = new Thickness(0, 0, 8, 0),
+                    VerticalAlignment = VerticalAlignment.Top,
+                };
+                marker.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+                Grid.SetColumn(marker, 0);
+                row.Children.Add(marker);
+
+                Grid.SetColumn(tb, 1);
+                row.Children.Add(tb);
+                panel.Children.Add(row);
+            }
+            else
+            {
+                tb.Margin = new Thickness(0, topMargin, 0, 0);
+                panel.Children.Add(tb);
+            }
+        }
+
+        return panel;
+    }
+
+    private void PopulateNoticeInlines(InlineCollection inlines, IReadOnlyList<NoticeSpan> spans)
+    {
+        foreach (var span in spans)
+        {
+            switch (span.Kind)
+            {
+                case NoticeSpanKind.Bold:
+                    inlines.Add(new Bold(new Run(span.Text)) { FontWeight = FontWeights.SemiBold });
+                    break;
+
+                case NoticeSpanKind.Italic:
+                    inlines.Add(new Italic(new Run(span.Text)));
+                    break;
+
+                case NoticeSpanKind.Code:
+                {
+                    var run = new Run(span.Text);
+                    run.SetResourceReference(TextElement.FontFamilyProperty, "MonoFont");
+                    run.SetResourceReference(TextElement.ForegroundProperty, "Accent");
+                    inlines.Add(run);
+                    break;
+                }
+
+                case NoticeSpanKind.Link when span.Url is not null:
+                {
+                    var linkUrl = span.Url;
+                    var link = new Hyperlink(new Run(span.Text))
+                    {
+                        ToolTip = linkUrl,
+                        Cursor = Cursors.Hand,
+                    };
+                    link.SetResourceReference(TextElement.ForegroundProperty, "Accent");
+                    link.Click += (_, _) => ShellOpen.Open(linkUrl, this,
+                        ex => InboxFooterStatus.Text = "Не удалось открыть ссылку: " + ex.GetBaseException().Message);
+                    inlines.Add(link);
+                    break;
+                }
+
+                default:
+                    inlines.Add(new Run(span.Text));
+                    break;
+            }
+        }
     }
 }

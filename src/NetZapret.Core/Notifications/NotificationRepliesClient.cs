@@ -19,7 +19,7 @@ public static class NotificationRepliesClient
 {
     public const string DefaultRepliesEndpoint = "https://reports.abaztu9.workers.dev/replies";
     public const string ReportEndpointEnvVar = "NETZAPRET_REPORT_ENDPOINT";
-    private const int MaxBodyBytes = 64 * 1024;
+    private const int MaxBodyBytes = 128 * 1024;
 
     private static readonly HttpClient DirectHttp = CreateClient(proxy: null);
 
@@ -264,7 +264,7 @@ public static class NotificationRepliesClient
 
             total += n;
             if (total > MaxBodyBytes)
-                throw new InvalidOperationException("ответ воркера превышает 64 КБ");
+                throw new InvalidOperationException("ответ воркера превышает 128 КБ");
 
             ms.Write(buf, 0, n);
         }

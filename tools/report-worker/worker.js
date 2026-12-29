@@ -15,10 +15,10 @@
 
 const MAX_ARCHIVE_BYTES = 10 * 1024 * 1024; // 10 МБ
 const MAX_REQUEST_BYTES = MAX_ARCHIVE_BYTES + 64 * 1024;
-const MAX_SMALL_BODY_BYTES = 64 * 1024;
+const MAX_SMALL_BODY_BYTES = 128 * 1024;
 const MAX_DESCRIPTION_CHARS = 2000;
 const MAX_CONTACT_CHARS = 120;
-const MAX_REPLY_CHARS = 2000;
+const MAX_REPLY_CHARS = 4096;
 const MAX_REPLIES_PER_TICKET = 20;
 const KV_WINDOW_SEC = 600;       // 10 минут (лимит отправки отчётов)
 const KV_MAX = 3;                // не больше 3 отчётов за окно KV с одного IP
@@ -464,20 +464,27 @@ async function handleTelegramWebhook(request, env) {
     return json({ ok: true, ignored: "bot_message" }, 200);
   }
 
-  const rawText = clamp(msg.text || msg.caption || "", MAX_REPLY_CHARS);
-  if (!rawText) {
+  const rawSource = typeof msg.text === "string"
+    ? msg.text
+    : (typeof msg.caption === "string" ? msg.caption : "");
+  const rawEntities = typeof msg.text === "string"
+    ? (Array.isArray(msg.entities) ? msg.entities : [])
+    : (Array.isArray(msg.caption_entities) ? msg.caption_entities : []);
+
+  const trimmedRaw = rawSource.trim();
+  if (!trimmedRaw) {
     return json({ ok: true, ignored: "empty" }, 200);
   }
 
   let ticketId = null;
-  let replyBody = rawText;
+  let bodyOffset = 0;
 
   // Вариант 1: явная команда «/reply NZ-XXXXXX текст ответа».
-  const cmdMatch = rawText.match(/^\/reply(?:@\S+)?\s+(NZ-[0-9A-F]{6})\s+([\s\S]+)$/i);
-  if (cmdMatch) {
-    ticketId = cmdMatch[1].toUpperCase();
-    replyBody = cmdMatch[2].trim();
-  } else if (msg.reply_to_message && !rawText.startsWith("/")) {
+  const cmdPrefix = rawSource.match(/^(\s*\/reply(?:@\S+)?\s+(NZ-[0-9A-F]{6})\s+)/i);
+  if (cmdPrefix) {
+    ticketId = cmdPrefix[2].toUpperCase();
+    bodyOffset = cmdPrefix[1].length;
+  } else if (msg.reply_to_message && !trimmedRaw.startsWith("/")) {
     // Вариант 2: обычный Telegram Reply на сообщение с архивом отчёта или его описанием.
     const repliedId = msg.reply_to_message.message_id;
     if (env.RATE_LIMIT_KV && typeof env.RATE_LIMIT_KV.get === "function" && Number.isInteger(repliedId)) {
@@ -509,7 +516,8 @@ async function handleTelegramWebhook(request, env) {
     return json({ ok: true, saved: false }, 200);
   }
 
-  const parsed = parseReplyDecorations(replyBody);
+  const formattedBody = telegramEntitiesToMarkdown(rawSource, rawEntities, bodyOffset);
+  const parsed = parseReplyDecorations(formattedBody, rawEntities, bodyOffset);
   if (!parsed.text) {
     await sendTelegramNote(env, threadId, msg.message_id, `Пустой текст ответа для ${escapeHtml(ticketId)}.`);
     return json({ ok: true, saved: false }, 200);
@@ -574,7 +582,71 @@ async function handleTelegramWebhook(request, env) {
   return json({ ok: true, saved: true, ticketId, count: replies.length }, 200);
 }
 
-function parseReplyDecorations(rawText) {
+function telegramEntitiesToMarkdown(source, entities, sliceFrom) {
+  const startOffset = Number.isInteger(sliceFrom) && sliceFrom > 0 ? sliceFrom : 0;
+  const sliceText = source.slice(startOffset);
+  if (!Array.isArray(entities) || entities.length === 0) {
+    return sliceText.trim();
+  }
+
+  const supported = new Set(["bold", "italic", "code", "pre", "text_link"]);
+  const filtered = entities
+    .filter((e) => e && supported.has(e.type) && Number.isInteger(e.offset) && Number.isInteger(e.length) && e.length > 0)
+    .map((e) => ({
+      type: e.type,
+      start: e.offset - startOffset,
+      end: e.offset + e.length - startOffset,
+      url: typeof e.url === "string" ? e.url : null,
+    }))
+    .filter((e) => e.start >= 0 && e.end <= sliceText.length && e.end > e.start)
+    .sort((a, b) => a.start - b.start || b.end - a.end);
+
+  if (filtered.length === 0) {
+    return sliceText.trim();
+  }
+
+  // Берём непересекающиеся диапазоны (простой и надёжный проход без порчи Markdown).
+  let out = "";
+  let pos = 0;
+
+  for (const e of filtered) {
+    if (e.start < pos) continue;
+    out += sliceText.slice(pos, e.start);
+    const inner = sliceText.slice(e.start, e.end);
+
+    if (e.type === "bold") {
+      out += `**${inner}**`;
+    } else if (e.type === "italic") {
+      out += `*${inner}*`;
+    } else if (e.type === "code") {
+      out += `\`${inner}\``;
+    } else if (e.type === "pre") {
+      out += `\n\`\`\`\n${inner.replace(/^\n+|\n+$/g, "")}\n\`\`\`\n`;
+    } else if (e.type === "text_link" && e.url) {
+      const safe = normalizePublicHttps(e.url);
+      out += safe ? `[${inner}](${safe})` : inner;
+    } else {
+      out += inner;
+    }
+    pos = e.end;
+  }
+
+  out += sliceText.slice(pos);
+  return out.trim();
+}
+
+function normalizePublicHttps(candidate) {
+  try {
+    const parsed = new URL(String(candidate || "").trim());
+    if (parsed.protocol === "https:" && !parsed.username && !parsed.password) {
+      return parsed.href;
+    }
+  } catch {
+  }
+  return null;
+}
+
+function parseReplyDecorations(rawText, entities, sliceFrom) {
   let section = null;
   // Ищем тег вида #dns, #desync, #routes, #update и т. п. на границе слов и убираем его из текста ответа.
   const textWithoutTag = rawText.replace(/(^|\s)#([a-z]{2,16})\b/gi, (match, prefix, tag) => {
@@ -586,18 +658,25 @@ function parseReplyDecorations(rawText) {
     return match;
   }).trim();
 
-  // Первая публичная https://-ссылка в ответе становится кнопкой «Открыть ссылку».
+  // Первая публичная https://-ссылка (из text_link или текста) становится кнопкой «Открыть ссылку».
   let extractedUrl = null;
-  const urlMatch = textWithoutTag.match(/https:\/\/[^\s<>")]+/i);
-  if (urlMatch) {
-    const candidate = urlMatch[0].replace(/[.,;:!?]+$/, "");
-    try {
-      const parsed = new URL(candidate);
-      if (parsed.protocol === "https:" && !parsed.username && !parsed.password) {
-        extractedUrl = parsed.href;
+  if (Array.isArray(entities)) {
+    const startOffset = Number.isInteger(sliceFrom) && sliceFrom > 0 ? sliceFrom : 0;
+    for (const e of entities) {
+      if (e && e.type === "text_link" && e.offset >= startOffset && e.url) {
+        const safe = normalizePublicHttps(e.url);
+        if (safe) {
+          extractedUrl = safe;
+          break;
+        }
       }
-    } catch {
-      // Игнорируем некорректный URL.
+    }
+  }
+
+  if (!extractedUrl) {
+    const urlMatch = textWithoutTag.match(/https:\/\/[^\s<>")]+/i);
+    if (urlMatch) {
+      extractedUrl = normalizePublicHttps(urlMatch[0].replace(/[.,;:!?)\]]+$/, ""));
     }
   }
 

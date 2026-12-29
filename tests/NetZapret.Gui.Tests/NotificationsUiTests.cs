@@ -280,6 +280,98 @@ public sealed class NotificationsUiTests
         }
     }
 
+    [Fact]
+    public void MainWindow_inbox_collapses_and_expands_long_formatted_reply()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-ui-expand-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var store = new NotificationStore(
+                Path.Combine(dir, "notifications.json"),
+                Path.Combine(dir, "report-tickets.json"));
+
+            const string longBody = """
+            Посмотрел твой отчёт — в логах видно **конфликт DNS** с роутером. Сделай по шагам:
+
+            1. Перейди на вкладку **DNS** и переключи режим на `Split-DNS`.
+            2. Поставь основным `Cloudflare (DoH)` и сохрани.
+            - Если после перезапуска не откроется — глянь `discord.com` в «Проверке блокировок».
+
+            ```
+            nz check discord.com
+            ```
+
+            После проверки приложи свежий отчёт прямо сюда в это же обращение.
+            """;
+
+            store.SaveState(new NotificationsState
+            {
+                Replies =
+                [
+                    new NoticeItem
+                    {
+                        Id = "reply:NZ-55AA11:1",
+                        Kind = NoticeKind.ReportReply,
+                        Level = NoticeLevel.Important,
+                        Title = "Ответ по NZ-55AA11",
+                        Body = longBody,
+                        PublishedAt = DateTimeOffset.UtcNow,
+                        TicketId = "NZ-55AA11",
+                    },
+                ],
+            });
+
+            var hub = new NotificationHub(store);
+
+            Sta.Run(() =>
+            {
+                var preloaded = AppSettings.Fresh with { OnboardingDone = true, Animations = false };
+                var window = new MainWindow(preloaded, AppSettings.ReadResult.Read)
+                {
+                    Left = -6000,
+                    Top = 0,
+                    ShowInTaskbar = false,
+                };
+                window.Show();
+                Pump();
+
+                window.BindNotificationsForTest(hub);
+                window.OpenInbox();
+                Pump();
+
+                var itemsPanel = (StackPanel)window.FindName("InboxItemsPanel");
+                var expandBtn = FindButtonByContent(itemsPanel, "Развернуть полностью");
+                Assert.NotNull(expandBtn);
+
+                expandBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Pump();
+
+                var collapseBtn = FindButtonByContent(itemsPanel, "Свернуть");
+                Assert.NotNull(collapseBtn);
+
+                window.Hide();
+            });
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    private static Button? FindButtonByContent(DependencyObject root, string content)
+    {
+        for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+            if (child is Button b && string.Equals(b.Content as string, content, StringComparison.Ordinal))
+                return b;
+            if (FindButtonByContent(child, content) is { } found)
+                return found;
+        }
+        return null;
+    }
+
     private static void Pump()
     {
         var frame = new DispatcherFrame();

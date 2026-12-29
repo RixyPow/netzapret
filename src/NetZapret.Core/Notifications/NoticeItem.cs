@@ -89,7 +89,7 @@ public static class NoticeSafety
 {
     public const int MaxIdChars = 80;
     public const int MaxTitleChars = 140;
-    public const int MaxBodyChars = 2000;
+    public const int MaxBodyChars = 4096;
     public const int MaxActionLabelChars = 48;
 
     /// <summary>Допустимые встроенные разделы окна NetZapret для кнопки перехода.</summary>

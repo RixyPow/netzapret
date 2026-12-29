@@ -128,11 +128,11 @@ public sealed class NotificationsTests
     }
 
     [Fact]
-    public void TryParse_rejects_payloads_over_64_kb()
+    public void TryParse_rejects_payloads_over_max_bytes()
     {
         var big = "{\"format\":1,\"notices\":[{\"id\":\"big\",\"title\":\"t\",\"body\":\"" + new string('A', NoticesFeed.MaxBytes + 100) + "\"}]}";
         Assert.False(NoticesFeed.TryParse(big, "1.15.0", DateTimeOffset.UtcNow, out _, out var error));
-        Assert.Contains("64 КБ", error);
+        Assert.Contains("128 КБ", error);
     }
 
     [Fact]
@@ -434,6 +434,48 @@ public sealed class NotificationsTests
         {
             try { Directory.Delete(dir, recursive: true); } catch { }
         }
+    }
+
+    [Fact]
+    public void NoticeMarkdown_parses_formatting_lists_code_sanitizes_links_and_collapses_long_text()
+    {
+        const string md = """
+        Привет! Посмотрел логи по `*.youtube.com`: **основная причина** — *системный DNS*.
+
+        1. Открой вкладку **DNS** и выбери `Cloudflare (DoH)`.
+        - Проверь [инструкцию в вики](https://github.com/RixyPow/netzapret) и [опасную ссылку](javascript:alert(1)).
+        - Ещё ссылка: https://t.me/netzapret23.
+
+        ```
+        nz dns-mode туннель
+        nz restart
+        ```
+
+        Если проблема повторится после перезапуска движков, собери свежий отчёт через кнопку ниже и приложи его к этому же обращению — посмотрим новые логи.
+        """;
+
+        var blocks = NoticeMarkdown.Parse(md);
+        Assert.Contains(blocks, b => b.Kind == NoticeBlockKind.Paragraph);
+        Assert.Contains(blocks, b => b.Kind == NoticeBlockKind.ListItem && b.Marker == "1.");
+        Assert.Contains(blocks, b => b.Kind == NoticeBlockKind.ListItem && b.Marker == "•");
+        Assert.Contains(blocks, b => b.Kind == NoticeBlockKind.CodeBlock && b.Code!.Contains("nz restart"));
+
+        var allSpans = blocks.SelectMany(b => b.Spans).ToList();
+        Assert.Contains(allSpans, s => s.Kind == NoticeSpanKind.Code && s.Text == "*.youtube.com");
+        Assert.Contains(allSpans, s => s.Kind == NoticeSpanKind.Bold && s.Text == "основная причина");
+        Assert.Contains(allSpans, s => s.Kind == NoticeSpanKind.Italic && s.Text == "системный DNS");
+        Assert.Contains(allSpans, s => s.Kind == NoticeSpanKind.Link && s.Url == "https://github.com/RixyPow/netzapret");
+        Assert.Contains(allSpans, s => s.Kind == NoticeSpanKind.Link && s.Url == "https://t.me/netzapret23");
+        // Небезопасная javascript:-ссылка должна стать простым текстом без Url.
+        Assert.DoesNotContain(allSpans, s => s.Kind == NoticeSpanKind.Link && (s.Url ?? "").StartsWith("javascript:", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(allSpans, s => s.Kind == NoticeSpanKind.Text && s.Text == "опасную ссылку");
+
+        Assert.True(NoticeMarkdown.NeedsCollapse(blocks));
+        var preview = NoticeMarkdown.BuildPreview(blocks);
+        var previewPlain = NoticeMarkdown.ToPlainText(preview);
+        Assert.EndsWith("…", previewPlain);
+        Assert.True(previewPlain.Length <= 260);
+        Assert.DoesNotContain("**", previewPlain);
     }
 
     private static string FindRepoFile(string relative)
