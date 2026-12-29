@@ -497,6 +497,36 @@ public sealed record ProxyServer
         return false;
     }
 
+    /// <summary>
+    /// Разрешён ли локальный адрес петли (<c>127.0.0.0/8</c>, <c>::1</c>, <c>localhost</c>):
+    /// обычные прокси SOCKS/HTTP и локальные выходы транспортных модов могут работать
+    /// на этой же машине (обсуждение №35), а для VPN-протоколов из подписок (<c>vless</c>,
+    /// <c>vmess</c>, <c>trojan</c>, <c>ss</c>, <c>hysteria2</c> и т. д.) петля означает
+    /// заглушку истёкшей подписки или баннер панели (отчёт NZ-26E47D, 29.12: 498 записей
+    /// на <c>127.0.0.1:1</c> проходили как «годные»).
+    /// </summary>
+    private bool AllowsLoopbackAddress =>
+        Protocol is ProxyProtocol.Socks or ProxyProtocol.Http
+        || !string.IsNullOrWhiteSpace(CustomProtocolScheme);
+
+    private static bool IsUnspecifiedAddress(System.Net.IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6)
+            address = address.MapToIPv4();
+
+        if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            Span<byte> bytes = stackalloc byte[4];
+            return address.TryWriteBytes(bytes, out int written) && written == 4 && bytes[0] == 0;
+        }
+
+        return address.Equals(System.Net.IPAddress.IPv6Any);
+    }
+
+    private static bool IsLoopbackAddress(System.Net.IPAddress address) =>
+        System.Net.IPAddress.IsLoopback(address)
+        || (address.IsIPv4MappedToIPv6 && System.Net.IPAddress.IsLoopback(address.MapToIPv4()));
+
     public bool HasDialableAddress
     {
         get
@@ -506,10 +536,23 @@ public sealed record ProxyServer
             if (host.Length == 0 || Port == 0)
                 return false;
 
-            if (System.Net.IPAddress.TryParse(host.Trim('[', ']'), out var address))
+            var bare = host.Trim('[', ']');
+
+            if (System.Net.IPAddress.TryParse(bare, out var address))
             {
-                return !address.Equals(System.Net.IPAddress.Any)
-                    && !address.Equals(System.Net.IPAddress.IPv6Any);
+                if (IsUnspecifiedAddress(address))
+                    return false;
+
+                if (IsLoopbackAddress(address) && !AllowsLoopbackAddress)
+                    return false;
+
+                return true;
+            }
+
+            if (!AllowsLoopbackAddress
+                && bare.TrimEnd('.').Equals("localhost", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
             }
 
             // Фиктивные домены-баннеры вроде app.deprecated / *.invalid не разрешаются никогда

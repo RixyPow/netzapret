@@ -77,7 +77,15 @@ public static class VideoNodesRun
     public static string Recipe(AppSettings settings, bool desync)
     {
         if (!desync)
+        {
+            if (settings.Engines.TunnelTakesAll)
+            {
+                var modeLabel = settings.Engines.IgnoreExclusions ? "Туннель (без исключений)" : "Туннель";
+                return $"Режим «{modeLabel}»: десинк выключен, трафик идёт через VPN.";
+            }
+
             return "Десинк не работает: числа ниже — о сети без обхода.";
+        }
 
         var name = settings.PresetName;
 
@@ -279,7 +287,8 @@ public static class VideoNodesRun
         if (!report.Desync)
         {
             YoutubeTuneLog.Measured(settings, symptoms, report, null, who);
-            return (report, null, "десинк не работает — настраивать нечего; запустите движки");
+            bool alive = SupervisorState.Load(SupervisorState.DefaultPath)?.IsSupervisorAlive() == true;
+            return (report, null, TuneCleanup.ExplainNoDesync(settings, alive, "YouTube"));
         }
 
         var context = BuildContext(settings);

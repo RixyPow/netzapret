@@ -229,4 +229,53 @@ public sealed class TuneSessionHistoryTests
         Assert.Empty(session.Pins);
         Assert.False(session.Cleanup.Any);
     }
+
+    /// <summary>
+    /// Отчёт NZ-26E47D (29.12): при запуске автонастройки в режиме «Туннель» пользователь
+    /// получал «десинк не работает — настраивать нечего; запустите движки» и решал, что сломан десинк.
+    /// <see cref="TuneCleanup.ExplainNoDesync"/> обязан чётко отличать режим «Туннель» / «Без исключений»,
+    /// выключенный десинк, отсутствие пресета, неперезапущенный winws2 и остановленные движки.
+    /// </summary>
+    [Fact]
+    public void ExplainNoDesync_distinguishes_tunnel_mode_from_stopped_engines()
+    {
+        var tunnel = new AppSettings().With(EngineChoice.FromMode(OperatingMode.ProxyAll));
+        var tunnelRunning = TuneCleanup.ExplainNoDesync(tunnel, supervisorAlive: true, "Discord");
+        Assert.Contains("Туннель", tunnelRunning);
+        Assert.Contains("Discord идёт через VPN", tunnelRunning);
+        Assert.Contains(WorkModes.RouteName, tunnelRunning);
+        Assert.DoesNotContain("запустите движки", tunnelRunning);
+
+        var tunnelStopped = TuneCleanup.ExplainNoDesync(tunnel, supervisorAlive: false, "YouTube");
+        Assert.Contains("Туннель", tunnelStopped);
+        Assert.Contains("движки остановлены", tunnelStopped);
+        Assert.Contains("YouTube", tunnelStopped);
+
+        var strict = new AppSettings().With(EngineChoice.FromMode(OperatingMode.ProxyStrict));
+        var strictRunning = TuneCleanup.ExplainNoDesync(strict, supervisorAlive: true, "Discord");
+        Assert.Contains("Туннель (без исключений)", strictRunning);
+        Assert.DoesNotContain("запустите движки", strictRunning);
+
+        var off = new AppSettings().With(EngineChoice.FromMode(OperatingMode.Off));
+        Assert.Contains("Десинк выключен", TuneCleanup.ExplainNoDesync(off, supervisorAlive: false, "Discord"));
+
+        var noPreset = new AppSettings { PresetName = null }.With(EngineChoice.FromMode(OperatingMode.Selective));
+        Assert.Contains("Пресет десинка не выбран", TuneCleanup.ExplainNoDesync(noPreset, supervisorAlive: true, "Discord"));
+
+        var hybrid = new AppSettings { PresetName = "Universal V15 Lite" }.With(EngineChoice.FromMode(OperatingMode.Selective));
+        Assert.Contains("перезапустите движки", TuneCleanup.ExplainNoDesync(hybrid, supervisorAlive: true, "Discord"));
+        Assert.Contains("запустите движки", TuneCleanup.ExplainNoDesync(hybrid, supervisorAlive: false, "Discord"));
+    }
+
+    [Fact]
+    public void VideoNodesRun_Recipe_explains_tunnel_mode_when_desync_is_off()
+    {
+        var tunnel = new AppSettings().With(EngineChoice.FromMode(OperatingMode.ProxyAll));
+        var strict = new AppSettings().With(EngineChoice.FromMode(OperatingMode.ProxyStrict));
+        var hybrid = new AppSettings().With(EngineChoice.FromMode(OperatingMode.Selective));
+
+        Assert.Equal("Режим «Туннель»: десинк выключен, трафик идёт через VPN.", VideoNodesRun.Recipe(tunnel, desync: false));
+        Assert.Equal("Режим «Туннель (без исключений)»: десинк выключен, трафик идёт через VPN.", VideoNodesRun.Recipe(strict, desync: false));
+        Assert.Equal("Десинк не работает: числа ниже — о сети без обхода.", VideoNodesRun.Recipe(hybrid, desync: false));
+    }
 }

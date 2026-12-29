@@ -970,6 +970,11 @@ public sealed class SingBoxConfigCompiler
                     + "(другой VPN-клиент на этом ПК, например Happ, считается отдельным устройством) "
                     + "и обновите подписку на вкладке «VPN».";
             }
+            else if (LooksLikeExpiredNotice(notes))
+            {
+                msg += " Похоже, срок действия подписки закончился — продлите её у вашего VPN-провайдера "
+                    + "или отключите на вкладке «VPN».";
+            }
 
             return msg;
         }
@@ -987,6 +992,26 @@ public sealed class SingBoxConfigCompiler
         var more = skipped.Count > 5 ? $" и ещё {skipped.Count - 5}" : string.Empty;
         return $"Конфиг не собрался: среди полученных записей нет ни одного рабочего VPN-сервера "
             + $"(отброшено {skipped.Count}: {string.Join("; ", details)}{more}).";
+    }
+
+    internal static bool LooksLikeExpiredNotice(IEnumerable<string> notes)
+    {
+        foreach (var note in notes)
+        {
+            if (note.Contains("подписка закончилась", StringComparison.OrdinalIgnoreCase)
+                || note.Contains("подписка истекла", StringComparison.OrdinalIgnoreCase)
+                || note.Contains("подписка неактивна", StringComparison.OrdinalIgnoreCase)
+                || note.Contains("срок подписки", StringComparison.OrdinalIgnoreCase)
+                || note.Contains("продлите подписку", StringComparison.OrdinalIgnoreCase)
+                || note.Contains("subscription expired", StringComparison.OrdinalIgnoreCase)
+                || note.Contains("subscription ended", StringComparison.OrdinalIgnoreCase)
+                || note.Contains("plan expired", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     internal static bool LooksLikeDeviceLimitNotice(IEnumerable<string> notes)

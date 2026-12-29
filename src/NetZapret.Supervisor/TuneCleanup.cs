@@ -386,6 +386,37 @@ public static class TuneCleanup
         }
     }
 
+    /// <summary>
+    /// Понятная причина остановки автонастройки Discord/YouTube, когда <c>winws2</c> не работает:
+    /// различает штатный режим «Туннель» / «Без исключений» (где десинк выключен по выбору режима),
+    /// выключенный десинк, невыбранный пресет, неперезапущенные/упавшие движки и полную остановку.
+    /// (Отчёт NZ-26E47D, 29.12: в режиме «Туннель» строка «десинк не работает — настраивать нечего;
+    /// запустите движки» вводила пользователя в заблуждение, будто сломан десинк.)
+    /// </summary>
+    public static string ExplainNoDesync(AppSettings settings, bool supervisorAlive, string targetName)
+    {
+        var engines = settings.Engines;
+
+        if (engines.TunnelTakesAll)
+        {
+            var modeLabel = engines.IgnoreExclusions ? "Туннель (без исключений)" : "Туннель";
+            return supervisorAlive
+                ? $"Сейчас включён режим «{modeLabel}» — десинк в нём выключен, {targetName} идёт через VPN; чтобы настроить десинк, переключите режим на «{WorkModes.RouteName}» или «Десинк» на «Главной»."
+                : $"Выбран режим «{modeLabel}» — десинк в нём выключен, а движки остановлены; чтобы настроить десинк для {targetName}, переключите режим на «{WorkModes.RouteName}» или «Десинк» на «Главной» и запустите движки.";
+        }
+
+        if (!engines.DesyncRuns)
+            return $"Десинк выключен — выберите режим «{WorkModes.RouteName}» или «Десинк» на «Главной» и запустите движки.";
+
+        if (string.IsNullOrWhiteSpace(settings.PresetName))
+            return "Пресет десинка не выбран — выберите пресет на вкладке «Десинк» и запустите движки.";
+
+        if (supervisorAlive)
+            return "Движок десинка (winws2) сейчас не запущен — перезапустите движки на «Главной» и повторите проверку.";
+
+        return "Десинк не работает — настраивать нечего; запустите движки.";
+    }
+
     private static int FindEntryIndex(IReadOnlyList<UserRuleEntry> entries, MatchKind match, string value)
     {
         for (int i = 0; i < entries.Count; i++)

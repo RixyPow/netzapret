@@ -105,7 +105,8 @@ public static class DiscordTuneRun
         if (!report.Desync)
         {
             DiscordTuneLog.Measured(settings, symptoms, report, null, who);
-            return (report, null, "десинк не работает — настраивать нечего; запустите движки");
+            bool alive = SupervisorState.Load(SupervisorState.DefaultPath)?.IsSupervisorAlive() == true;
+            return (report, null, TuneCleanup.ExplainNoDesync(settings, alive, "Discord"));
         }
 
         var context = BuildContext(settings);
