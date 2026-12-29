@@ -23,6 +23,7 @@ const MAX_REPLIES_PER_TICKET = 20;
 const KV_WINDOW_SEC = 600;       // 10 минут (лимит отправки отчётов)
 const KV_MAX = 3;                // не больше 3 отчётов за окно KV с одного IP
 const TICKET_TTL_SEC = 45 * 86400; // 45 суток хранения тикета и ответов в KV
+const DEDUP_TTL_SEC = 300;       // 5 минут кэша идемпотентности X-Report-Id (от повтора direct → tunnel)
 const NOTICES_CACHE_SEC = 300;   // 5 минут кэширования docs/notices.json на узле Cloudflare
 
 const NOTICES_UPSTREAMS = [
@@ -197,7 +198,23 @@ async function handleReport(request, env) {
     return json({ ok: false, error: "Файл отчёта должен быть целым ZIP-архивом." }, 400);
   }
 
-  // Квоту KV тратим только после полной валидации клиента, описания и целостности ZIP.
+  // Дедупликация по X-Report-Id (от дублей при таймауте прямого запроса и повторе через туннель):
+  // проверяем ДО списания KV rate-limit и ДО отправки в Telegram.
+  const rawReportId = (request.headers.get("x-report-id") || "").trim().toLowerCase();
+  const reportId = /^[0-9a-f]{16,64}$/.test(rawReportId) ? rawReportId : null;
+  const dedupKey = reportId ? `sub:${reportId}` : null;
+
+  if (dedupKey && env.RATE_LIMIT_KV && typeof env.RATE_LIMIT_KV.get === "function") {
+    const existingDedup = await checkOrAwaitDedup(env.RATE_LIMIT_KV, dedupKey);
+    if (existingDedup.hit) {
+      return json(existingDedup.payload, 200);
+    }
+    if (existingDedup.stillPending) {
+      return json({ ok: false, error: "Отчёт уже обрабатывается — подождите пару секунд и проверьте колокольчик." }, 409);
+    }
+  }
+
+  // Квоту KV тратим только после полной валидации клиента, описания, целостности ZIP и проверки дубля.
   const kvLimit = await checkKvRateLimit(ipHash, env);
   if (kvLimit.limited) {
     return rateLimitedResponse(kvLimit.retryAfter);
@@ -275,6 +292,14 @@ async function handleReport(request, env) {
   tgForm.append("caption", caption);
   tgForm.append("document", new Blob([bytes], { type: "application/zip" }), safeName);
 
+  // Ставим маркер pending до sendDocument, чтобы параллельный повтор через туннель
+  // не отправил второй архив в Telegram, пока этот запрос ещё ждёт ответа Telegram API.
+  if (dedupKey && env.RATE_LIMIT_KV && typeof env.RATE_LIMIT_KV.put === "function") {
+    try {
+      await env.RATE_LIMIT_KV.put(dedupKey, JSON.stringify({ status: "pending" }), { expirationTtl: DEDUP_TTL_SEC });
+    } catch {}
+  }
+
   let sendDoc;
   try {
     sendDoc = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendDocument`, {
@@ -282,10 +307,12 @@ async function handleReport(request, env) {
       body: tgForm,
     });
   } catch {
+    await clearDedupQuietly(env, dedupKey);
     return json({ ok: false, error: "Сбой соединения с Telegram API." }, 502);
   }
 
   if (!sendDoc.ok) {
+    await clearDedupQuietly(env, dedupKey);
     return json({ ok: false, error: "Не удалось передать отчёт в Telegram." }, 502);
   }
 
@@ -293,10 +320,12 @@ async function handleReport(request, env) {
   try {
     const docBody = await sendDoc.json();
     if (!docBody || docBody.ok !== true) {
+      await clearDedupQuietly(env, dedupKey);
       return json({ ok: false, error: "Telegram API отклонил отправку файла отчёта." }, 502);
     }
     docMsgId = docBody.result && Number.isInteger(docBody.result.message_id) ? docBody.result.message_id : null;
   } catch {
+    await clearDedupQuietly(env, dedupKey);
     return json({ ok: false, error: "Некорректный ответ Telegram API." }, 502);
   }
 
@@ -353,7 +382,49 @@ async function handleReport(request, env) {
   if (continuing) responsePayload.continued = true;
   if (followUpId) responsePayload.followUpId = followUpId;
   if (followWarning) responsePayload.warning = followWarning;
+
+  if (dedupKey && env.RATE_LIMIT_KV && typeof env.RATE_LIMIT_KV.put === "function") {
+    try {
+      await env.RATE_LIMIT_KV.put(
+        dedupKey,
+        JSON.stringify({ status: "done", payload: responsePayload }),
+        { expirationTtl: DEDUP_TTL_SEC }
+      );
+    } catch {}
+  }
+
   return json(responsePayload, 200);
+}
+
+async function checkOrAwaitDedup(kv, dedupKey) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      const raw = await kv.get(dedupKey);
+      if (!raw) return { hit: false, stillPending: false };
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.status === "done" && parsed.payload && parsed.payload.ok === true) {
+        return { hit: true, payload: parsed.payload };
+      }
+      if (parsed && parsed.status === "pending") {
+        if (attempt < 4) {
+          await new Promise((r) => setTimeout(r, 1000));
+          continue;
+        }
+        return { hit: false, stillPending: true };
+      }
+      return { hit: false, stillPending: false };
+    } catch {
+      return { hit: false, stillPending: false };
+    }
+  }
+  return { hit: false, stillPending: false };
+}
+
+async function clearDedupQuietly(env, dedupKey) {
+  if (!dedupKey || !env.RATE_LIMIT_KV || typeof env.RATE_LIMIT_KV.delete !== "function") return;
+  try {
+    await env.RATE_LIMIT_KV.delete(dedupKey);
+  } catch {}
 }
 
 async function handleReplies(request, env, url) {

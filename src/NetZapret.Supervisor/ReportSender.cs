@@ -212,10 +212,14 @@ public static partial class ReportSender
             ErrorCodes = ScrubMeta(NullIfEmpty(submission.ErrorCodes) ?? extracted.ErrorCodes),
         };
         var fileName = Path.GetFileName(submission.ArchivePath);
+        // Один 128-битный ключ на обе попытки (напрямую и через туннель): если прямой запрос
+        // успел дойти до Telegram, но его ответ оборвался по таймауту, воркер на повторе
+        // вернёт готовый результат вместо отправки дубликата в Telegram (29.12, NZ-8FAB2E).
+        var submissionId = Guid.NewGuid().ToString("N");
 
         // Шаг 1: напрямую, чтобы не зависеть от туннеля, если воркер доступен сам.
         progress?.Report("Отправляю отчёт разработчику…");
-        var direct = await TryPostAsync(target, prepared, fileName, archiveBytes, proxy: null, directTimeout ?? DefaultDirectTimeout, cancellationToken)
+        var direct = await TryPostAsync(target, prepared, fileName, archiveBytes, submissionId, proxy: null, directTimeout ?? DefaultDirectTimeout, cancellationToken)
             .ConfigureAwait(false);
 
         if (direct.Ok)
@@ -236,7 +240,7 @@ public static partial class ReportSender
         }
 
         progress?.Report("Напрямую приёмник не ответил — пробую через туннель…");
-        var viaTunnel = await TryPostAsync(target, prepared, fileName, archiveBytes, tunnelProxy, tunnelTimeout ?? DefaultTunnelTimeout, cancellationToken)
+        var viaTunnel = await TryPostAsync(target, prepared, fileName, archiveBytes, submissionId, tunnelProxy, tunnelTimeout ?? DefaultTunnelTimeout, cancellationToken)
             .ConfigureAwait(false);
 
         if (viaTunnel.Ok)
@@ -283,6 +287,7 @@ public static partial class ReportSender
         ReportSubmission submission,
         string fileName,
         byte[] archiveBytes,
+        string submissionId,
         IWebProxy? proxy,
         TimeSpan timeout,
         CancellationToken cancellationToken)
@@ -337,6 +342,7 @@ public static partial class ReportSender
 
         using var request = new HttpRequestMessage(HttpMethod.Post, endpoint) { Content = form };
         request.Headers.Add("X-NetZapret-Client", "1");
+        request.Headers.Add("X-Report-Id", submissionId);
         if (continueId is not null && !string.IsNullOrEmpty(continueToken))
             request.Headers.Add("X-Ticket-Token", continueToken);
 

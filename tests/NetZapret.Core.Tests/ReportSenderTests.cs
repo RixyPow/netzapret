@@ -182,6 +182,43 @@ public sealed class ReportSenderTests : IDisposable
     }
 
     [Fact]
+    public async Task SendAsync_reuses_same_report_id_header_across_direct_and_tunnel_retry()
+    {
+        var zip = CreateReportZip(summary: "NetZapret 1.15.0\n");
+        var seenReportIds = new List<string?>();
+
+        await using var server = StartStubServer(async ctx =>
+        {
+            seenReportIds.Add(ctx.Request.Headers["X-Report-Id"]);
+            if (seenReportIds.Count == 1)
+            {
+                ctx.Response.StatusCode = 502;
+                ctx.Response.Close();
+                return;
+            }
+
+            var reply = Encoding.UTF8.GetBytes("""{"ok":true,"id":"NZ-DEDUP1","replyToken":"0123456789abcdef0123456789abcdef"}""");
+            ctx.Response.StatusCode = 200;
+            ctx.Response.ContentType = "application/json";
+            await ctx.Response.OutputStream.WriteAsync(reply);
+            ctx.Response.Close();
+        });
+
+        var result = await ReportSender.SendAsync(
+            new ReportSubmission(zip, "Проверка X-Report-Id"),
+            tunnelProxy: new WebProxy(server.BaseUri),
+            endpoint: server.Url,
+            directTimeout: TimeSpan.FromSeconds(3),
+            tunnelTimeout: TimeSpan.FromSeconds(5));
+
+        Assert.True(result.Sent);
+        Assert.True(result.ViaTunnel);
+        Assert.Equal(2, seenReportIds.Count);
+        Assert.False(string.IsNullOrWhiteSpace(seenReportIds[0]));
+        Assert.Equal(seenReportIds[0], seenReportIds[1]);
+    }
+
+    [Fact]
     public async Task SendAsync_reports_error_when_direct_fails_and_no_tunnel_is_running()
     {
         var zip = CreateReportZip("NetZapret 1.8.0");
