@@ -382,6 +382,60 @@ public sealed class NotificationsTests
         }
     }
 
+    [Fact]
+    public async Task NotificationHub_RecordUserFollowUp_extends_ticket_never_toasts_and_dedupes_with_worker_replies()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-notices-followup-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var store = new NotificationStore(
+                Path.Combine(dir, "notifications.json"),
+                Path.Combine(dir, "report-tickets.json"));
+            var hub = new NotificationHub(store);
+            var start = new DateTimeOffset(2026, 12, 1, 10, 0, 0, TimeSpan.Zero);
+            var later = start.AddDays(25);
+
+            hub.RegisterTicket("NZ-44BB55", "fedcba9876543210fedcba9876543210", "Начальная проблема", start);
+            hub.RecordUserFollowUp("NZ-44BB55", "fedcba9876543210fedcba9876543210", "Свежий отчёт после совета", "u-802", later);
+
+            // Своё продолжение не считается непрочитанным и не поднимает тост.
+            Assert.Equal(0, hub.UnreadCount("1.15.0", later));
+            Assert.False(hub.HasReplyUnread("1.15.0", later));
+            Assert.Null(hub.TakePendingToast("1.15.0", later));
+
+            // Срок тикета продлён — спустя 20 дней после продолжения (45 дней от старта) тикет ещё активен.
+            Assert.Single(hub.GetActiveTickets(later.AddDays(20)));
+
+            // Синхронизация с воркером, вернувшим и наш u-802 (from: user), и новый ответ разработчика (from: dev).
+            await hub.RefreshAsync(
+                AppSettings.Fresh with { CheckNotices = false },
+                force: true,
+                currentVersion: "1.15.0",
+                now: later.AddMinutes(10),
+                repliesFetcher: (_, _, _, _) => Task.FromResult<string?>("""
+                {
+                  "ok": true,
+                  "replies": [
+                    {"id":"u-802","from":"user","at":"2026-12-26T10:00:00Z","text":"Свежий отчёт после совета"},
+                    {"id":"905","from":"dev","at":"2026-12-26T10:05:00Z","text":"По новым логам всё ясно — включи Split-DNS.","section":"dns"}
+                  ]
+                }
+                """));
+
+            var items = hub.GetItems("1.15.0", later.AddMinutes(10));
+            Assert.Equal(2, items.Count);
+            Assert.Single(items, i => i.FromUser);
+            Assert.Single(items, i => !i.FromUser);
+            Assert.Equal(1, hub.UnreadCount("1.15.0", later.AddMinutes(10)));
+            Assert.True(hub.HasReplyUnread("1.15.0", later.AddMinutes(10)));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
     private static string FindRepoFile(string relative)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

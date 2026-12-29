@@ -25,16 +25,27 @@ internal static class ReportMaker
     /// </summary>
     /// <returns>Итог словами: где отчёт и что внутри — или почему не собрался.</returns>
     public static Task<string> MakeAsync(Window? owner = null) =>
-        MakeCoreAsync(owner, forceSendWindow: false, initialDescription: null);
+        MakeCoreAsync(owner, forceSendWindow: false, initialDescription: null, continueTicket: null);
 
     /// <summary>
     /// Собирает отчёт и сразу открывает форму отправки разработчику (из уведомления о проблеме),
     /// с предзаполненным кратким описанием проблемы.
     /// </summary>
     public static Task<string> MakeAndSendAsync(Window? owner, string? initialDescription = null) =>
-        MakeCoreAsync(owner, forceSendWindow: true, initialDescription: initialDescription);
+        MakeCoreAsync(owner, forceSendWindow: true, initialDescription: initialDescription, continueTicket: null);
 
-    private static async Task<string> MakeCoreAsync(Window? owner, bool forceSendWindow, string? initialDescription)
+    /// <summary>
+    /// Собирает свежий отчёт и открывает форму отправки в рамках уже открытого обращения
+    /// (<c>NZ-XXXXXX</c>), чтобы ответ пользователя прикрепился к той же ветке.
+    /// </summary>
+    public static Task<string> MakeAndContinueTicketAsync(Window owner, Core.Notifications.SubmittedTicket ticket) =>
+        MakeCoreAsync(owner, forceSendWindow: true, initialDescription: null, continueTicket: ticket);
+
+    private static async Task<string> MakeCoreAsync(
+        Window? owner,
+        bool forceSendWindow,
+        string? initialDescription,
+        Core.Notifications.SubmittedTicket? continueTicket)
     {
         try
         {
@@ -47,7 +58,11 @@ internal static class ReportMaker
                 if (!owner.IsLoaded || !owner.IsVisible || App.Exiting)
                     return $"Отчёт готов: {Path.GetFileName(result.Path)} — в папке reports.";
 
-                var dialog = new ReportSendWindow(result, tunnel, initialDescription: initialDescription)
+                var dialog = new ReportSendWindow(
+                    result,
+                    tunnel,
+                    initialDescription: initialDescription,
+                    continueTicket: continueTicket)
                 {
                     Owner = owner,
                 };

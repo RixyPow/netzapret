@@ -222,15 +222,14 @@ public partial class MainWindow
         else if (InboxFilterReplies.IsChecked == true)
             visible = allItems.Where(i => i.Kind == NoticeKind.ReportReply);
 
-        var activeTicketIds = activeTickets
-            .Select(t => t.TicketId)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var activeTicketsById = activeTickets
+            .ToDictionary(t => t.TicketId, StringComparer.OrdinalIgnoreCase);
 
         var filtered = visible.ToList();
         InboxItemsPanel.Children.Clear();
 
         foreach (var item in filtered)
-            InboxItemsPanel.Children.Add(BuildNoticeCard(item, activeTicketIds));
+            InboxItemsPanel.Children.Add(BuildNoticeCard(item, activeTicketsById));
 
         if (filtered.Count == 0)
         {
@@ -286,15 +285,30 @@ public partial class MainWindow
         idText.SetResourceReference(TextBlock.FontFamilyProperty, "MonoFont");
         row.Children.Add(idText);
 
+        var replyBtn = new Button
+        {
+            Content = "Ответить",
+            FontSize = 11.5,
+            Padding = new Thickness(8, 2, 8, 2),
+            MinWidth = 0,
+            Margin = new Thickness(8, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = $"Собрать свежий отчёт и отправить его в обращение {ticket.TicketId}",
+        };
+        replyBtn.SetResourceReference(StyleProperty, "Ghost");
+        var capturedTicket = ticket;
+        replyBtn.Click += async (_, _) => await ReplyToTicketWithReportAsync(capturedTicket);
+        row.Children.Add(replyBtn);
+
         var closeBtn = new Button
         {
             Content = "\uE711",
             FontSize = 10,
             Padding = new Thickness(6, 2, 6, 2),
             MinWidth = 0,
-            Margin = new Thickness(6, 0, 0, 0),
+            Margin = new Thickness(4, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,
-            ToolTip = $"Перестать проверять ответы по {ticket.TicketId}",
+            ToolTip = $"Закрыть обращение {ticket.TicketId} и перестать проверять ответы",
         };
         closeBtn.SetResourceReference(StyleProperty, "IconGhost");
         var capturedId = ticket.TicketId;
@@ -309,19 +323,22 @@ public partial class MainWindow
         return chip;
     }
 
-    private UIElement BuildNoticeCard(NoticeItem item, HashSet<string> activeTicketIds)
+    private UIElement BuildNoticeCard(NoticeItem item, Dictionary<string, SubmittedTicket> activeTicketsById)
     {
-        bool read = _notifications.IsRead(item.Id);
+        bool fromUser = item.FromUser;
+        bool read = fromUser || _notifications.IsRead(item.Id);
         bool isReply = item.Kind == NoticeKind.ReportReply;
-        bool isUrgent = item.Level == NoticeLevel.Urgent;
+        bool isUrgent = !fromUser && item.Level == NoticeLevel.Urgent;
 
-        string accentKey = isUrgent
-            ? "Danger"
-            : item.Level == NoticeLevel.Important && !isReply
-                ? "Warn"
-                : isReply || item.Level == NoticeLevel.Release
-                    ? "Accent"
-                    : "Muted";
+        string accentKey = fromUser
+            ? "Muted"
+            : isUrgent
+                ? "Danger"
+                : item.Level == NoticeLevel.Important && !isReply
+                    ? "Warn"
+                    : isReply || item.Level == NoticeLevel.Release
+                        ? "Accent"
+                        : "Muted";
 
         var card = new Border
         {
@@ -370,15 +387,17 @@ public partial class MainWindow
             leftMeta.Children.Add(dot);
         }
 
-        var badgeText = isReply
-            ? (item.TicketId is not null ? $"Ответ по {item.TicketId}" : "Ответ по отчёту")
-            : item.Level switch
-            {
-                NoticeLevel.Urgent => "Срочно",
-                NoticeLevel.Important => "Важно",
-                NoticeLevel.Release => "Обновление",
-                _ => "Объявление",
-            };
+        var badgeText = fromUser
+            ? (item.TicketId is not null ? $"Ваш отчёт · {item.TicketId}" : "Ваш отчёт")
+            : isReply
+                ? (item.TicketId is not null ? $"Ответ по {item.TicketId}" : "Ответ по отчёту")
+                : item.Level switch
+                {
+                    NoticeLevel.Urgent => "Срочно",
+                    NoticeLevel.Important => "Важно",
+                    NoticeLevel.Release => "Обновление",
+                    _ => "Объявление",
+                };
 
         var badge = new Border
         {
@@ -505,8 +524,25 @@ public partial class MainWindow
             actions.Children.Add(readBtn);
         }
 
-        if (isReply && item.TicketId is { } tid && activeTicketIds.Contains(tid))
+        if (!fromUser && isReply && item.TicketId is { } tid && activeTicketsById.TryGetValue(tid, out var openTicket))
         {
+            var replyWithReportBtn = new Button
+            {
+                Content = "Ответить с новым отчётом",
+                Padding = new Thickness(12, 6, 12, 6),
+                Margin = new Thickness(0, 0, 8, 4),
+                ToolTip = $"Собрать свежий отчёт и прикрепить его к обращению {tid}",
+            };
+            replyWithReportBtn.SetResourceReference(StyleProperty, string.IsNullOrWhiteSpace(item.ActionSection) && !read ? "Primary" : "Ghost");
+            var capturedTicket = openTicket;
+            replyWithReportBtn.Click += async (_, _) =>
+            {
+                _notifications.MarkRead(item.Id);
+                ShowUpdateBadge();
+                await ReplyToTicketWithReportAsync(capturedTicket);
+            };
+            actions.Children.Add(replyWithReportBtn);
+
             var closeTicketBtn = new Button
             {
                 Content = "Закрыть обращение",
@@ -529,6 +565,59 @@ public partial class MainWindow
 
         card.Child = stack;
         return card;
+    }
+
+    /// <summary>
+    /// Собирает свежий отчёт и открывает форму отправки в рамках уже открытого обращения
+    /// (<c>NZ-XXXXXX</c>), сохраняя прежний номер тикета до его закрытия пользователем.
+    /// </summary>
+    private async Task ReplyToTicketWithReportAsync(SubmittedTicket ticket)
+    {
+        if (_problemCollecting)
+            return;
+
+        CloseInbox();
+        _problemCollecting = true;
+
+        ProblemToastTitle.Text = $"Ответ по обращению {ticket.TicketId}";
+        ProblemToastBody.Text = "Собираю свежий отчёт (журналы, диагностику и настройки без ключей и IP)…";
+        ProblemToastSend.Content = "Собираю отчёт…";
+        ProblemToastSend.IsEnabled = false;
+        ProblemToastLater.IsEnabled = false;
+        ProblemToastClose.IsEnabled = false;
+        ProblemToast.Visibility = Visibility.Visible;
+        Motion.Arrive(ProblemToast, dy: 16);
+
+        string outcome;
+        try
+        {
+            outcome = await Views.ReportMaker.MakeAndContinueTicketAsync(this, ticket);
+        }
+        catch (Exception ex)
+        {
+            outcome = "Отчёт не собрался: " + ex.GetBaseException().Message;
+        }
+        finally
+        {
+            _problemCollecting = false;
+        }
+
+        if (!IsLoaded)
+            return;
+
+        if (outcome.StartsWith("Отчёт не собрался:", StringComparison.Ordinal))
+        {
+            ProblemToastBody.Text = outcome;
+            ProblemToastSend.Content = "Повторить";
+            ProblemToastSend.IsEnabled = true;
+            ProblemToastLater.IsEnabled = true;
+            ProblemToastClose.IsEnabled = true;
+            return;
+        }
+
+        _problemNotice = null;
+        Motion.Leave(ProblemToast, dy: 10);
+        ShowUpdateBadge();
     }
 
     private void NavigateFromNotice(string section)

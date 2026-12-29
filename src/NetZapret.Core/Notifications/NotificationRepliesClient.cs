@@ -197,17 +197,22 @@ public static class NotificationRepliesClient
                     ? parsedAt
                     : DateTimeOffset.UtcNow;
 
-                var section = NoticeSafety.NormalizeSection(GetString(elem, "section"));
-                var url = NoticeSafety.NormalizeHttpsUrl(GetString(elem, "url"));
-                var title = string.IsNullOrWhiteSpace(ticketSummary)
-                    ? $"Ответ по обращению {ticketId}"
-                    : $"Ответ по {ticketId} · {NoticeSafety.Clamp(ticketSummary, 64)}";
+                var fromRaw = GetString(elem, "from");
+                bool fromUser = string.Equals(fromRaw, "user", StringComparison.OrdinalIgnoreCase);
+
+                var section = fromUser ? null : NoticeSafety.NormalizeSection(GetString(elem, "section"));
+                var url = fromUser ? null : NoticeSafety.NormalizeHttpsUrl(GetString(elem, "url"));
+                var title = fromUser
+                    ? $"Ваш новый отчёт по {ticketId}"
+                    : string.IsNullOrWhiteSpace(ticketSummary)
+                        ? $"Ответ по обращению {ticketId}"
+                        : $"Ответ по {ticketId} · {NoticeSafety.Clamp(ticketSummary, 64)}";
 
                 list.Add(new NoticeItem
                 {
                     Id = noticeId,
                     Kind = NoticeKind.ReportReply,
-                    Level = NoticeLevel.Important,
+                    Level = fromUser ? NoticeLevel.Info : NoticeLevel.Important,
                     Title = NoticeSafety.Clamp(title, NoticeSafety.MaxTitleChars),
                     Body = text,
                     PublishedAt = at,
@@ -215,6 +220,7 @@ public static class NotificationRepliesClient
                     ActionLabel = section is not null ? NoticeSafety.DefaultSectionLabel(section) : null,
                     Url = url,
                     TicketId = ticketId,
+                    FromUser = fromUser,
                 });
             }
 

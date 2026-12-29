@@ -1109,10 +1109,21 @@ internal sealed partial class ModAutomationHost
             {
                 try
                 {
-                    NetZapret.Core.Notifications.NotificationHub.Default.RegisterTicket(
-                        sent.TicketId,
-                        sent.ReplyToken,
-                        cleanDesc);
+                    if (sent.Continued)
+                    {
+                        NetZapret.Core.Notifications.NotificationHub.Default.RecordUserFollowUp(
+                            sent.TicketId,
+                            sent.ReplyToken,
+                            cleanDesc,
+                            sent.FollowUpId);
+                    }
+                    else
+                    {
+                        NetZapret.Core.Notifications.NotificationHub.Default.RegisterTicket(
+                            sent.TicketId,
+                            sent.ReplyToken,
+                            cleanDesc);
+                    }
                 }
                 catch (Exception)
                 {

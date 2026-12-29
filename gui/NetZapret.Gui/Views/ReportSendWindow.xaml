@@ -32,7 +32,7 @@
             </Border>
 
             <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                <TextBlock Text="Хотите отправить отчёт разработчику?" Style="{StaticResource Title}" FontSize="20"
+                <TextBlock x:Name="HeaderTitle" Text="Хотите отправить отчёт разработчику?" Style="{StaticResource Title}" FontSize="20"
                            TextWrapping="Wrap" />
                 <TextBlock x:Name="ArchiveNote" Style="{StaticResource Caption}" Margin="0,4,0,0"
                            TextWrapping="Wrap" />
@@ -45,15 +45,25 @@
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" MinHeight="96" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
-                    <TextBlock Grid.Row="0" Text="Опишите проблему" FontWeight="SemiBold" />
+                    <!-- При наличии открытого обращения позволяет прикрепить свежий отчёт к тому же номеру NZ-XXXXXX. -->
+                    <Border Grid.Row="0" x:Name="ContinueTicketBox" Visibility="Collapsed"
+                            CornerRadius="10" BorderThickness="1.5" BorderBrush="{DynamicResource Accent}"
+                            Background="{DynamicResource Raised}" Padding="12,8" Margin="0,0,0,12">
+                        <CheckBox x:Name="ContinueTicketCheck" IsChecked="True"
+                                  Checked="OnContinueTicketToggle" Unchecked="OnContinueTicketToggle"
+                                  ToolTip="Снимите галочку, если это новая отдельная проблема и нужен новый номер обращения." />
+                    </Border>
 
-                    <TextBox Grid.Row="1" x:Name="DescriptionBox" Margin="0,8,0,0"
+                    <TextBlock Grid.Row="1" x:Name="DescriptionHeading" Text="Опишите проблему" FontWeight="SemiBold" />
+
+                    <TextBox Grid.Row="2" x:Name="DescriptionBox" Margin="0,8,0,0"
                              AcceptsReturn="True" TextWrapping="Wrap"
                              VerticalScrollBarVisibility="Auto"
                              VerticalContentAlignment="Top"
@@ -61,15 +71,15 @@
                              TextChanged="OnDescriptionChanged"
                              gui:Hint.Text="Что именно не работает, с какого времени, открывается ли в инкогнито или через другой пресет…" />
 
-                    <StackPanel Grid.Row="2" Margin="0,14,0,0">
+                    <StackPanel Grid.Row="3" Margin="0,14,0,0">
                         <TextBlock Text="Контакт для ответа (необязательно)" FontWeight="SemiBold" />
                         <TextBox x:Name="ContactBox" Margin="0,6,0,0" MaxLength="120"
                                  gui:Hint.Text="@ник в Telegram или GitHub — если нужен ответ" />
                     </StackPanel>
 
-                    <Border Grid.Row="3" Height="1" Background="{DynamicResource Border}" Margin="0,14,0,12" />
+                    <Border Grid.Row="4" Height="1" Background="{DynamicResource Border}" Margin="0,14,0,12" />
 
-                    <Grid Grid.Row="4">
+                    <Grid Grid.Row="5">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />

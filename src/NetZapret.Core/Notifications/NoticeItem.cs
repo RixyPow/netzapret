@@ -57,6 +57,9 @@ public sealed record NoticeItem
 
     /// <summary>Номер обращения (<c>NZ-XXXXXX</c>) для ответов по отчётам.</summary>
     public string? TicketId { get; init; }
+
+    /// <summary>Собственное сообщение пользователя (продолжение обращения с новым отчётом).</summary>
+    public bool FromUser { get; init; }
 }
 
 /// <summary>Локально сохранённое обращение, отправленное с этого ПК через «Собрать отчёт».</summary>

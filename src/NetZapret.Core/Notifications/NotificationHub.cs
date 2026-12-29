@@ -93,7 +93,7 @@ public sealed class NotificationHub
             merged.AddRange(_state.Replies);
 
             return merged
-                .OrderByDescending(i => !IsReadUnsafe(i.Id) && (i.Kind == NoticeKind.ReportReply || i.Level == NoticeLevel.Urgent))
+                .OrderByDescending(i => !IsReadItemUnsafe(i) && (i.Kind == NoticeKind.ReportReply || i.Level == NoticeLevel.Urgent))
                 .ThenByDescending(i => i.PublishedAt)
                 .ToList();
         }
@@ -114,22 +114,24 @@ public sealed class NotificationHub
 
     private bool IsReadUnsafe(string id) => _readIds.Contains(id);
 
+    private bool IsReadItemUnsafe(NoticeItem item) => item.FromUser || _readIds.Contains(item.Id);
+
     public int UnreadCount(string? currentVersion = null, DateTimeOffset? now = null)
     {
         var items = GetItems(currentVersion, now);
-        lock (_sync) return items.Count(i => !IsReadUnsafe(i.Id));
+        lock (_sync) return items.Count(i => !IsReadItemUnsafe(i));
     }
 
     public bool HasUrgentUnread(string? currentVersion = null, DateTimeOffset? now = null)
     {
         var items = GetItems(currentVersion, now);
-        lock (_sync) return items.Any(i => !IsReadUnsafe(i.Id) && i.Level == NoticeLevel.Urgent);
+        lock (_sync) return items.Any(i => !IsReadItemUnsafe(i) && i.Level == NoticeLevel.Urgent);
     }
 
     public bool HasReplyUnread(string? currentVersion = null, DateTimeOffset? now = null)
     {
         var items = GetItems(currentVersion, now);
-        lock (_sync) return items.Any(i => !IsReadUnsafe(i.Id) && i.Kind == NoticeKind.ReportReply);
+        lock (_sync) return items.Any(i => !IsReadItemUnsafe(i) && i.Kind == NoticeKind.ReportReply && !i.FromUser);
     }
 
     /// <summary>Помечает одно уведомление прочитанным.</summary>
@@ -169,7 +171,10 @@ public sealed class NotificationHub
         lock (_sync)
         {
             foreach (var item in items)
-                changed |= _readIds.Add(item.Id);
+            {
+                if (!item.FromUser)
+                    changed |= _readIds.Add(item.Id);
+            }
 
             if (!changed)
                 return;
@@ -201,6 +206,75 @@ public sealed class NotificationHub
         Changed?.Invoke();
     }
 
+    /// <summary>
+    /// Фиксирует отправку нового отчёта в рамках уже открытого обращения:
+    /// продлевает локальный срок жизни тикета и сразу добавляет запись в историю ленты.
+    /// </summary>
+    public void RecordUserFollowUp(
+        string ticketId,
+        string replyToken,
+        string description,
+        string? followUpId = null,
+        DateTimeOffset? at = null)
+    {
+        EnsureLoaded();
+        var normalizedId = NoticeSafety.NormalizeTicketId(ticketId);
+        if (normalizedId is null || string.IsNullOrWhiteSpace(replyToken))
+            return;
+
+        var when = at ?? DateTimeOffset.UtcNow;
+        var cleanBody = NoticeSafety.Clamp(description, NoticeSafety.MaxBodyChars);
+        var existingSummary = _activeTickets
+            .FirstOrDefault(t => string.Equals(t.TicketId, normalizedId, StringComparison.OrdinalIgnoreCase))
+            ?.Summary;
+
+        _store.AddTicket(new SubmittedTicket
+        {
+            TicketId = normalizedId,
+            ReplyToken = replyToken,
+            Summary = existingSummary ?? cleanBody,
+            CreatedAt = when,
+        });
+
+        NotificationsState? snapshot = null;
+        lock (_sync)
+        {
+            _activeTickets = _store.LoadActiveTickets(when).ToList();
+
+            if (cleanBody.Length > 0)
+            {
+                var rawId = string.IsNullOrWhiteSpace(followUpId)
+                    ? $"u-local-{when.ToUnixTimeMilliseconds()}"
+                    : NoticeSafety.Clamp(followUpId, 48);
+                var noticeId = $"reply:{normalizedId}:{rawId}";
+
+                var entry = new NoticeItem
+                {
+                    Id = noticeId,
+                    Kind = NoticeKind.ReportReply,
+                    Level = NoticeLevel.Info,
+                    Title = $"Ваш новый отчёт по {normalizedId}",
+                    Body = cleanBody,
+                    PublishedAt = when,
+                    TicketId = normalizedId,
+                    FromUser = true,
+                };
+
+                var replies = _state.Replies
+                    .Where(r => !string.Equals(r.Id, noticeId, StringComparison.Ordinal))
+                    .ToList();
+                replies.Insert(0, entry);
+                _state = _state with { Replies = replies.OrderByDescending(r => r.PublishedAt).ToList() };
+                snapshot = _state;
+            }
+        }
+
+        if (snapshot is not null)
+            _store.SaveState(snapshot);
+
+        Changed?.Invoke();
+    }
+
     /// <summary>Закрывает обращение: перестаёт опрашивать воркер по этому номеру.</summary>
     public void CloseTicket(string ticketId)
     {
@@ -227,9 +301,9 @@ public sealed class NotificationHub
         lock (_sync)
         {
             candidate = items.FirstOrDefault(i =>
-                !IsReadUnsafe(i.Id)
+                !IsReadItemUnsafe(i)
                 && !_toastedIds.Contains(i.Id)
-                && (i.Kind == NoticeKind.ReportReply || i.Level == NoticeLevel.Urgent));
+                && ((i.Kind == NoticeKind.ReportReply && !i.FromUser) || i.Level == NoticeLevel.Urgent));
 
             if (candidate is not null)
             {

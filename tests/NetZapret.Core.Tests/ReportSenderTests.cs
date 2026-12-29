@@ -143,6 +143,45 @@ public sealed class ReportSenderTests : IDisposable
     }
 
     [Fact]
+    public async Task SendAsync_forwards_ticketId_and_token_when_continuing_open_ticket()
+    {
+        var zip = CreateReportZip(summary: "NetZapret 1.15.0\nРежим: «Гибрид»\n");
+        string? seenTokenHeader = null;
+        string? seenBody = null;
+
+        await using var server = StartStubServer(async ctx =>
+        {
+            seenTokenHeader = ctx.Request.Headers["X-Ticket-Token"];
+            using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
+            seenBody = await reader.ReadToEndAsync();
+
+            var reply = Encoding.UTF8.GetBytes("""{"ok":true,"id":"NZ-99CC11","replyToken":"0123456789abcdef0123456789abcdef","continued":true,"followUpId":"u-802"}""");
+            ctx.Response.StatusCode = 200;
+            ctx.Response.ContentType = "application/json";
+            await ctx.Response.OutputStream.WriteAsync(reply);
+            ctx.Response.Close();
+        });
+
+        var result = await ReportSender.SendAsync(
+            new ReportSubmission(
+                zip,
+                "Попробовал Split-DNS, прикладываю свежие логи",
+                TicketId: "NZ-99CC11",
+                ReplyToken: "0123456789abcdef0123456789abcdef"),
+            tunnelProxy: null,
+            endpoint: server.Url);
+
+        Assert.True(result.Sent);
+        Assert.True(result.Continued);
+        Assert.Equal("NZ-99CC11", result.TicketId);
+        Assert.Equal("u-802", result.FollowUpId);
+        Assert.Equal("0123456789abcdef0123456789abcdef", seenTokenHeader);
+        Assert.Contains("name=\"ticketId\"", seenBody);
+        Assert.Contains("NZ-99CC11", seenBody);
+        Assert.Contains("добавлен к обращению NZ-99CC11", result.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task SendAsync_reports_error_when_direct_fails_and_no_tunnel_is_running()
     {
         var zip = CreateReportZip("NetZapret 1.8.0");

@@ -231,6 +231,55 @@ public sealed class NotificationsUiTests
         });
     }
 
+    [Fact]
+    public void ReportSendWindow_offers_to_continue_open_ticket_and_updates_header()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nz-ui-cont-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var zipPath = Path.Combine(dir, "netzapret-report-test.zip");
+            File.WriteAllBytes(zipPath, [0x50, 0x4B, 0x03, 0x04, 0x00, 0x00]);
+            var report = new NetZapret.Supervisor.SupportReportResult(zipPath, ["summary.txt"]);
+
+            var store = new NotificationStore(
+                Path.Combine(dir, "notifications.json"),
+                Path.Combine(dir, "report-tickets.json"));
+            var hub = new NotificationHub(store);
+            hub.RegisterTicket("NZ-77CC88", "0123456789abcdef0123456789abcdef", "Проблема с DNS");
+
+            Sta.Run(() =>
+            {
+                var window = new ReportSendWindow(report, tunnelProxy: null, notificationsHub: hub)
+                {
+                    Left = -6000,
+                    Top = 0,
+                    ShowInTaskbar = false,
+                };
+                window.Show();
+                Pump();
+
+                var box = (Border)window.FindName("ContinueTicketBox");
+                var check = (CheckBox)window.FindName("ContinueTicketCheck");
+                var header = (TextBlock)window.FindName("HeaderTitle");
+
+                Assert.Equal(Visibility.Visible, box.Visibility);
+                Assert.True(check.IsChecked);
+                Assert.Contains("NZ-77CC88", header.Text);
+
+                check.IsChecked = false;
+                Pump();
+                Assert.DoesNotContain("NZ-77CC88", header.Text);
+
+                window.Hide();
+            });
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
     private static void Pump()
     {
         var frame = new DispatcherFrame();

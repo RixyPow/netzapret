@@ -209,10 +209,44 @@ async function handleReport(request, env) {
   const isp = clamp(form.get("isp"), 120);
   const errors = clamp(form.get("errors"), 200);
 
-  const ticketId = makeTicketId();
+  // Если клиент прислал ticketId + X-Ticket-Token уже открытого обращения —
+  // прикрепляем новый архив к тому же тикету реплаем в Telegram (продолжение ветки).
+  let continuing = false;
+  let existingRecord = null;
+  let replyToMsgId = null;
+  let ticketId = makeTicketId();
+  let providedToken = (request.headers.get("x-ticket-token") || "").trim();
+  const requestedTicketId = clamp(form.get("ticketId"), 24).toUpperCase();
+
+  if (requestedTicketId && /^NZ-[0-9A-F]{6}$/.test(requestedTicketId) && providedToken.length >= 16
+      && env.RATE_LIMIT_KV && typeof env.RATE_LIMIT_KV.get === "function") {
+    try {
+      const storedRaw = await env.RATE_LIMIT_KV.get(`ticket:${requestedTicketId}`);
+      if (storedRaw) {
+        const parsed = JSON.parse(storedRaw);
+        if (parsed && typeof parsed.tokenHash === "string") {
+          const providedHash = await sha256Hex(providedToken);
+          if (!timingSafeEqualStrings(providedHash, parsed.tokenHash)) {
+            return json({ ok: false, error: "Неверный токен обращения — закройте его в колокольчике или отправьте как новый отчёт." }, 403);
+          }
+          continuing = true;
+          existingRecord = parsed;
+          ticketId = requestedTicketId;
+          replyToMsgId = (Number.isInteger(parsed.lastMsgId) && parsed.lastMsgId > 0)
+            ? parsed.lastMsgId
+            : (Number.isInteger(parsed.docMsgId) && parsed.docMsgId > 0 ? parsed.docMsgId : null);
+        }
+      }
+    } catch (err) {
+      console.error("continue_ticket_lookup_err:", err instanceof Error ? err.message : String(err));
+    }
+  }
+
   const safeName = sanitizeFilename(file.name, ticketId);
 
-  const headerLines = [`<b>Отчёт ${escapeHtml(ticketId)}</b>`];
+  const headerLines = [continuing
+    ? `<b>Продолжение ${escapeHtml(ticketId)}</b>`
+    : `<b>Отчёт ${escapeHtml(ticketId)}</b>`];
   if (version) headerLines.push(`<b>Версия:</b> ${escapeHtml(version)}`);
   if (mode) headerLines.push(`<b>Режим:</b> ${escapeHtml(mode)}`);
   if (isp) headerLines.push(`<b>Оператор:</b> ${escapeHtml(isp)}`);
@@ -232,6 +266,10 @@ async function handleReport(request, env) {
   tgForm.append("chat_id", env.TELEGRAM_CHAT_ID);
   if (threadId !== null) {
     tgForm.append("message_thread_id", String(threadId));
+  }
+  if (replyToMsgId !== null) {
+    tgForm.append("reply_to_message_id", String(replyToMsgId));
+    tgForm.append("allow_sending_without_reply", "true");
   }
   tgForm.append("parse_mode", "HTML");
   tgForm.append("caption", caption);
@@ -273,6 +311,10 @@ async function handleReport(request, env) {
     if (threadId !== null) {
       msgPayload.message_thread_id = threadId;
     }
+    if (docMsgId !== null) {
+      msgPayload.reply_to_message_id = docMsgId;
+      msgPayload.allow_sending_without_reply = true;
+    }
 
     try {
       const sendMsg = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
@@ -295,11 +337,21 @@ async function handleReport(request, env) {
     }
   }
 
-  // Регистрируем анонимный токен ответа в KV (только SHA-256, без IP и личных данных).
-  const replyToken = await registerTicketInKv(env, ticketId, [docMsgId, followMsgId]);
+  // Регистрируем новый тикет или обновляем продолженный в KV (только SHA-256, без IP).
+  let replyToken;
+  let followUpId = null;
+
+  if (continuing && existingRecord) {
+    replyToken = providedToken;
+    followUpId = await appendContinuationInKv(env, ticketId, existingRecord, description, [docMsgId, followMsgId]);
+  } else {
+    replyToken = await registerTicketInKv(env, ticketId, docMsgId, [docMsgId, followMsgId]);
+  }
 
   const responsePayload = { ok: true, id: ticketId };
   if (replyToken) responsePayload.replyToken = replyToken;
+  if (continuing) responsePayload.continued = true;
+  if (followUpId) responsePayload.followUpId = followUpId;
   if (followWarning) responsePayload.warning = followWarning;
   return json(responsePayload, 200);
 }
@@ -488,6 +540,7 @@ async function handleTelegramWebhook(request, env) {
   if (!replies.some((r) => r && String(r.id) === replyId)) {
     const entry = {
       id: replyId,
+      from: "dev",
       at: new Date().toISOString(),
       text: parsed.text,
     };
@@ -500,6 +553,9 @@ async function handleTelegramWebhook(request, env) {
     }
 
     record.replies = replies;
+    if (Number.isInteger(msg.message_id) && msg.message_id > 0) {
+      record.lastMsgId = msg.message_id;
+    }
     await env.RATE_LIMIT_KV.put(ticketKey, JSON.stringify(record), { expirationTtl: TICKET_TTL_SEC });
   }
 
@@ -552,7 +608,7 @@ function parseReplyDecorations(rawText) {
   };
 }
 
-async function registerTicketInKv(env, ticketId, messageIds) {
+async function registerTicketInKv(env, ticketId, docMsgId, messageIds) {
   if (!env.RATE_LIMIT_KV || typeof env.RATE_LIMIT_KV.put !== "function") {
     return null;
   }
@@ -560,23 +616,63 @@ async function registerTicketInKv(env, ticketId, messageIds) {
   try {
     const replyToken = makeReplyToken();
     const tokenHash = await sha256Hex(replyToken);
+    const validIds = messageIds.filter((id) => Number.isInteger(id) && id > 0);
+    const lastMsgId = validIds.length > 0 ? validIds[validIds.length - 1] : null;
     const payload = JSON.stringify({
       tokenHash,
       createdAt: new Date().toISOString(),
+      docMsgId: Number.isInteger(docMsgId) && docMsgId > 0 ? docMsgId : null,
+      lastMsgId,
       replies: [],
     });
 
     await env.RATE_LIMIT_KV.put(`ticket:${ticketId}`, payload, { expirationTtl: TICKET_TTL_SEC });
 
-    for (const msgId of messageIds) {
-      if (Number.isInteger(msgId) && msgId > 0) {
-        await env.RATE_LIMIT_KV.put(`tgmsg:${msgId}`, ticketId, { expirationTtl: TICKET_TTL_SEC });
-      }
+    for (const msgId of validIds) {
+      await env.RATE_LIMIT_KV.put(`tgmsg:${msgId}`, ticketId, { expirationTtl: TICKET_TTL_SEC });
     }
 
     return replyToken;
   } catch (err) {
     console.error("ticket_kv_register_err:", err instanceof Error ? err.message : String(err));
+    return null;
+  }
+}
+
+async function appendContinuationInKv(env, ticketId, existingRecord, description, messageIds) {
+  if (!env.RATE_LIMIT_KV || typeof env.RATE_LIMIT_KV.put !== "function") {
+    return null;
+  }
+
+  try {
+    const validIds = messageIds.filter((id) => Number.isInteger(id) && id > 0);
+    const followUpId = `u-${validIds[0] || Date.now()}`;
+    const replies = Array.isArray(existingRecord.replies) ? existingRecord.replies : [];
+
+    replies.push({
+      id: followUpId,
+      from: "user",
+      at: new Date().toISOString(),
+      text: description,
+    });
+    while (replies.length > MAX_REPLIES_PER_TICKET) {
+      replies.shift();
+    }
+
+    existingRecord.replies = replies;
+    if (validIds.length > 0) {
+      existingRecord.lastMsgId = validIds[validIds.length - 1];
+    }
+
+    await env.RATE_LIMIT_KV.put(`ticket:${ticketId}`, JSON.stringify(existingRecord), { expirationTtl: TICKET_TTL_SEC });
+
+    for (const msgId of validIds) {
+      await env.RATE_LIMIT_KV.put(`tgmsg:${msgId}`, ticketId, { expirationTtl: TICKET_TTL_SEC });
+    }
+
+    return followUpId;
+  } catch (err) {
+    console.error("ticket_kv_continue_err:", err instanceof Error ? err.message : String(err));
     return null;
   }
 }

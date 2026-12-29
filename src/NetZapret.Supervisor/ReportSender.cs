@@ -18,10 +18,19 @@ public sealed record ReportSubmission(
     string? Version = null,
     string? Mode = null,
     string? Isp = null,
-    string? ErrorCodes = null);
+    string? ErrorCodes = null,
+    string? TicketId = null,
+    string? ReplyToken = null);
 
 /// <summary>Итог отправки отчёта разработчику.</summary>
-public sealed record ReportSendResult(bool Sent, bool ViaTunnel, string Message, string? TicketId = null, string? ReplyToken = null);
+public sealed record ReportSendResult(
+    bool Sent,
+    bool ViaTunnel,
+    string Message,
+    string? TicketId = null,
+    string? ReplyToken = null,
+    bool Continued = false,
+    string? FollowUpId = null);
 
 /// <summary>
 /// Отправляет собранный архив отчёта (<see cref="SupportReport"/>) и описание проблемы
@@ -210,7 +219,7 @@ public static partial class ReportSender
             .ConfigureAwait(false);
 
         if (direct.Ok)
-            return Success(viaTunnel: false, direct.TicketId, direct.ReplyToken);
+            return Success(viaTunnel: false, direct.TicketId, direct.ReplyToken, direct.Continued, direct.FollowUpId);
 
         // Приёмник ответил осознанным отказом клиента (4xx: лимит, размер, неверный запрос) —
         // повтор через туннель ничего не изменит.
@@ -231,7 +240,7 @@ public static partial class ReportSender
             .ConfigureAwait(false);
 
         if (viaTunnel.Ok)
-            return Success(viaTunnel: true, viaTunnel.TicketId, viaTunnel.ReplyToken);
+            return Success(viaTunnel: true, viaTunnel.TicketId, viaTunnel.ReplyToken, viaTunnel.Continued, viaTunnel.FollowUpId);
 
         return new ReportSendResult(
             Sent: false,
@@ -239,22 +248,35 @@ public static partial class ReportSender
             Message: $"Не удалось отправить отчёт ни напрямую ({direct.Error}), ни через туннель ({viaTunnel.Error}). Архив сохранён в папке reports — отправьте его в чат вручную.");
     }
 
-    private static ReportSendResult Success(bool viaTunnel, string? ticketId, string? replyToken)
+    private static ReportSendResult Success(bool viaTunnel, string? ticketId, string? replyToken, bool continued, string? followUpId)
     {
         var route = viaTunnel ? " (через туннель)" : string.Empty;
-        var number = string.IsNullOrWhiteSpace(ticketId) ? string.Empty : $" Номер обращения: {ticketId}.";
         var replyHint = !string.IsNullOrWhiteSpace(ticketId) && !string.IsNullOrWhiteSpace(replyToken)
             ? " Ответ разработчика придёт в колокольчик «Уведомления»."
             : string.Empty;
+
+        var message = continued && !string.IsNullOrWhiteSpace(ticketId)
+            ? $"Новый отчёт добавлен к обращению {ticketId}{route}.{replyHint} Копия архива также сохранена в папке reports."
+            : $"Отчёт отправлен разработчику{route}.{(string.IsNullOrWhiteSpace(ticketId) ? string.Empty : $" Номер обращения: {ticketId}.")}{replyHint} Копия архива также сохранена в папке reports.";
+
         return new ReportSendResult(
             Sent: true,
             ViaTunnel: viaTunnel,
-            Message: $"Отчёт отправлен разработчику{route}.{number}{replyHint} Копия архива также сохранена в папке reports.",
+            Message: message,
             TicketId: ticketId,
-            ReplyToken: replyToken);
+            ReplyToken: replyToken,
+            Continued: continued,
+            FollowUpId: followUpId);
     }
 
-    private readonly record struct PostOutcome(bool Ok, bool ShouldRetryViaTunnel, string Error, string? TicketId, string? ReplyToken = null);
+    private readonly record struct PostOutcome(
+        bool Ok,
+        bool ShouldRetryViaTunnel,
+        string Error,
+        string? TicketId,
+        string? ReplyToken = null,
+        bool Continued = false,
+        string? FollowUpId = null);
 
     private static async Task<PostOutcome> TryPostAsync(
         string endpoint,
@@ -299,6 +321,11 @@ public static partial class ReportSender
         if (submission.ErrorCodes is not null)
             AddFormField(form, "errors", submission.ErrorCodes);
 
+        var continueId = Core.Notifications.NoticeSafety.NormalizeTicketId(submission.TicketId);
+        var continueToken = submission.ReplyToken?.Trim();
+        if (continueId is not null && !string.IsNullOrEmpty(continueToken))
+            AddFormField(form, "ticketId", continueId);
+
         var fileContent = new ByteArrayContent(archiveBytes);
         fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
         fileContent.Headers.ContentDisposition = new ContentDispositionHeaderValue("form-data")
@@ -310,6 +337,8 @@ public static partial class ReportSender
 
         using var request = new HttpRequestMessage(HttpMethod.Post, endpoint) { Content = form };
         request.Headers.Add("X-NetZapret-Client", "1");
+        if (continueId is not null && !string.IsNullOrEmpty(continueToken))
+            request.Headers.Add("X-Ticket-Token", continueToken);
 
         try
         {
@@ -318,14 +347,14 @@ public static partial class ReportSender
 
             if (response.IsSuccessStatusCode)
             {
-                if (!TryParseAccepted(body, out var ticketId, out var replyToken, out var acceptedError))
+                if (!TryParseAccepted(body, out var ticketId, out var replyToken, out var continued, out var followUpId, out var acceptedError))
                 {
                     // HTTP 200 без JSON {"ok": true} приходит от captive-порталов и провайдерских заглушек —
                     // пробуем отправить через туннель, а не рапортуем ложный успех.
                     return new PostOutcome(false, true, acceptedError ?? "неожиданный ответ приёмника (не JSON)", null);
                 }
 
-                return new PostOutcome(true, false, string.Empty, ticketId, replyToken);
+                return new PostOutcome(true, false, string.Empty, ticketId, replyToken, continued, followUpId);
             }
 
             int code = (int)response.StatusCode;
@@ -380,10 +409,18 @@ public static partial class ReportSender
         return sb.Length == 0 ? "report.zip" : sb.ToString();
     }
 
-    private static bool TryParseAccepted(string body, out string? ticketId, out string? replyToken, out string? error)
+    private static bool TryParseAccepted(
+        string body,
+        out string? ticketId,
+        out string? replyToken,
+        out bool continued,
+        out string? followUpId,
+        out string? error)
     {
         ticketId = null;
         replyToken = null;
+        continued = false;
+        followUpId = null;
         error = null;
 
         if (string.IsNullOrWhiteSpace(body))
@@ -419,6 +456,16 @@ public static partial class ReportSender
                 var tok = tokProp.GetString()?.Trim();
                 if (!string.IsNullOrEmpty(tok) && tok.Length >= 8)
                     replyToken = Clamp(tok, 128);
+            }
+
+            if (doc.RootElement.TryGetProperty("continued", out var contProp) && contProp.ValueKind == JsonValueKind.True)
+                continued = true;
+
+            if (doc.RootElement.TryGetProperty("followUpId", out var fidProp) && fidProp.ValueKind == JsonValueKind.String)
+            {
+                var fid = fidProp.GetString()?.Trim();
+                if (!string.IsNullOrEmpty(fid))
+                    followUpId = Clamp(fid, 48);
             }
 
             return true;

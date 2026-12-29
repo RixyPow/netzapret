@@ -18,6 +18,8 @@ public partial class ReportSendWindow : Window
     private readonly IWebProxy? _tunnelProxy;
     private readonly string? _endpointOverride;
     private readonly string _settingsPath;
+    private readonly Core.Notifications.NotificationHub _notifications;
+    private readonly Core.Notifications.SubmittedTicket? _continueTicket;
     private CancellationTokenSource? _sendCts;
     private bool _sending;
     private bool _preferenceSaved;
@@ -33,7 +35,9 @@ public partial class ReportSendWindow : Window
         IWebProxy? tunnelProxy,
         string? endpointOverride = null,
         string? settingsPath = null,
-        string? initialDescription = null)
+        string? initialDescription = null,
+        Core.Notifications.SubmittedTicket? continueTicket = null,
+        Core.Notifications.NotificationHub? notificationsHub = null)
     {
         InitializeComponent();
         TitleBarTheme.Follow(this);
@@ -42,8 +46,18 @@ public partial class ReportSendWindow : Window
         _tunnelProxy = tunnelProxy;
         _endpointOverride = endpointOverride;
         _settingsPath = settingsPath ?? AppSettings.DefaultPath;
+        _notifications = notificationsHub ?? Core.Notifications.NotificationHub.Default;
+        _continueTicket = continueTicket ?? _notifications.GetActiveTickets().FirstOrDefault();
 
         MaxHeight = SystemParameters.WorkArea.Height - 40;
+
+        if (_continueTicket is not null)
+        {
+            ContinueTicketBox.Visibility = Visibility.Visible;
+            ContinueTicketCheck.Content = $"Продолжить обращение {_continueTicket.TicketId} (сохранить прежний номер)";
+            ContinueTicketCheck.IsChecked = true;
+            ApplyContinueMode();
+        }
 
         var fileName = Path.GetFileName(report.Path);
         var sizeLabel = FormatSize(report.Path);
@@ -70,6 +84,33 @@ public partial class ReportSendWindow : Window
 
     protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer() =>
         WindowAutomation.PeerFor(this);
+
+    private void OnContinueTicketToggle(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded)
+            return;
+
+        ApplyContinueMode();
+    }
+
+    private void ApplyContinueMode()
+    {
+        bool continuing = _continueTicket is not null && ContinueTicketCheck.IsChecked == true;
+        if (continuing)
+        {
+            Title = $"Ответ по обращению {_continueTicket!.TicketId}";
+            HeaderTitle.Text = $"Ответ по обращению {_continueTicket.TicketId}";
+            DescriptionHeading.Text = "Что изменилось после ответа разработчика?";
+            Hint.SetText(DescriptionBox, "Опишите результат проверки: что помогло, а что по-прежнему не открывается…");
+        }
+        else
+        {
+            Title = "Отправить отчёт разработчику?";
+            HeaderTitle.Text = "Хотите отправить отчёт разработчику?";
+            DescriptionHeading.Text = "Опишите проблему";
+            Hint.SetText(DescriptionBox, "Что именно не работает, с какого времени, открывается ли в инкогнито или через другой пресет…");
+        }
+    }
 
     private void OnDescriptionChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
     {
@@ -106,10 +147,13 @@ public partial class ReportSendWindow : Window
 
         try
         {
+            var useContinue = _continueTicket is not null && ContinueTicketCheck.IsChecked == true;
             var submission = new ReportSubmission(
                 ArchivePath: _report.Path,
                 Description: description,
-                Contact: ContactBox.Text);
+                Contact: ContactBox.Text,
+                TicketId: useContinue ? _continueTicket!.TicketId : null,
+                ReplyToken: useContinue ? _continueTicket!.ReplyToken : null);
 
             var progress = new Progress<string>(text =>
             {
@@ -133,10 +177,21 @@ public partial class ReportSendWindow : Window
                 {
                     try
                     {
-                        Core.Notifications.NotificationHub.Default.RegisterTicket(
-                            result.TicketId,
-                            result.ReplyToken,
-                            description);
+                        if (result.Continued)
+                        {
+                            _notifications.RecordUserFollowUp(
+                                result.TicketId,
+                                result.ReplyToken,
+                                description,
+                                result.FollowUpId);
+                        }
+                        else
+                        {
+                            _notifications.RegisterTicket(
+                                result.TicketId,
+                                result.ReplyToken,
+                                description);
+                        }
                     }
                     catch (Exception)
                     {
@@ -207,6 +262,7 @@ public partial class ReportSendWindow : Window
     {
         DescriptionBox.IsEnabled = enabled;
         ContactBox.IsEnabled = enabled;
+        ContinueTicketCheck.IsEnabled = enabled;
         SendButton.IsEnabled = enabled;
     }
 
