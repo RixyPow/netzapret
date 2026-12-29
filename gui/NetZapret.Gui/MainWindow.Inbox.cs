@@ -485,7 +485,7 @@ public partial class MainWindow
 
         bool collapsible = NoticeMarkdown.NeedsCollapse(blocks);
         bool expanded = !collapsible || _expandedNoticeIds.Contains(item.Id);
-        var shownBlocks = expanded ? blocks : NoticeMarkdown.BuildPreview(blocks);
+        var shownBlocks = expanded ? blocks : NoticeMarkdown.BuildPreview(blocks, maxLines: 3);
 
         var bodyPanel = BuildFormattedNoticeBody(shownBlocks, read);
         bodyPanel.Margin = new Thickness(0, 6, 0, 0);
@@ -493,18 +493,22 @@ public partial class MainWindow
 
         if (collapsible)
         {
-            var toggleBtn = new Button
+            // Плоская кликабельная ссылка вместо лишней кнопки с рамкой.
+            var toggleText = new TextBlock
             {
-                Content = expanded ? "Свернуть" : "Развернуть полностью",
+                Text = expanded ? "Свернуть ▴" : "Развернуть ▾",
                 FontSize = 12,
-                Padding = new Thickness(10, 4, 10, 4),
-                Margin = new Thickness(0, 8, 0, 0),
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 6, 0, 0),
                 HorizontalAlignment = HorizontalAlignment.Left,
+                Cursor = Cursors.Hand,
+                Tag = expanded ? "collapse" : "expand",
             };
-            toggleBtn.SetResourceReference(StyleProperty, "Ghost");
+            toggleText.SetResourceReference(TextBlock.ForegroundProperty, "Accent");
             var capturedId = item.Id;
-            toggleBtn.Click += (_, _) =>
+            toggleText.MouseLeftButtonUp += (_, e) =>
             {
+                e.Handled = true;
                 if (!_expandedNoticeIds.Add(capturedId))
                     _expandedNoticeIds.Remove(capturedId);
                 else if (!read)
@@ -515,21 +519,33 @@ public partial class MainWindow
 
                 RefreshInboxView();
             };
-            stack.Children.Add(toggleBtn);
+            stack.Children.Add(toggleText);
         }
 
-        // Кнопки действий.
-        var actions = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
+        // Нижний ряд действий — строго в одну аккуратную строку:
+        // слева главные кнопки (раздел и/или «Ответить»), справа компактные значки (ссылка, прочитано, закрыть).
+        var actionsBar = new Grid { Margin = new Thickness(0, 10, 0, 0) };
+        actionsBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        actionsBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var leftActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var rightActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+        bool hasOpenTicket = !fromUser && isReply && item.TicketId is { } checkTid && activeTicketsById.ContainsKey(checkTid);
 
         if (!string.IsNullOrWhiteSpace(item.ActionSection))
         {
             var sec = item.ActionSection!;
+            var shortLabel = NoticeSafety.ShortSectionLabel(sec);
+            var fullLabel = item.ActionLabel ?? NoticeSafety.DefaultSectionLabel(sec);
             var secBtn = new Button
             {
-                Content = item.ActionLabel ?? NoticeSafety.DefaultSectionLabel(sec),
+                Content = shortLabel,
                 Padding = new Thickness(12, 6, 12, 6),
-                Margin = new Thickness(0, 0, 8, 4),
+                Margin = new Thickness(0, 0, 8, 0),
+                ToolTip = fullLabel,
             };
+            ButtonGlyph.SetLead(secBtn, "\uE8A7");
             secBtn.SetResourceReference(StyleProperty, read ? "Ghost" : "Primary");
             secBtn.Click += (_, _) =>
             {
@@ -538,61 +554,19 @@ public partial class MainWindow
                 CloseInbox();
                 NavigateFromNotice(sec);
             };
-            actions.Children.Add(secBtn);
+            leftActions.Children.Add(secBtn);
         }
 
-        if (!string.IsNullOrWhiteSpace(item.Url))
-        {
-            var linkUrl = item.Url!;
-            var label = string.IsNullOrWhiteSpace(item.ActionSection) && !string.IsNullOrWhiteSpace(item.ActionLabel)
-                ? item.ActionLabel!
-                : "Открыть ссылку";
-
-            var linkBtn = new Button
-            {
-                Content = label,
-                Padding = new Thickness(12, 6, 12, 6),
-                Margin = new Thickness(0, 0, 8, 4),
-            };
-            linkBtn.SetResourceReference(StyleProperty, "Ghost");
-            linkBtn.Click += (_, _) =>
-            {
-                _notifications.MarkRead(item.Id);
-                RefreshInboxView();
-                ShowUpdateBadge();
-                ShellOpen.Open(linkUrl, this,
-                    ex => InboxFooterStatus.Text = "Не удалось открыть ссылку: " + ex.GetBaseException().Message);
-            };
-            actions.Children.Add(linkBtn);
-        }
-
-        if (!read)
-        {
-            var readBtn = new Button
-            {
-                Content = "Прочитано",
-                Padding = new Thickness(12, 6, 12, 6),
-                Margin = new Thickness(0, 0, 8, 4),
-            };
-            readBtn.SetResourceReference(StyleProperty, "Ghost");
-            readBtn.Click += (_, _) =>
-            {
-                _notifications.MarkRead(item.Id);
-                RefreshInboxView();
-                ShowUpdateBadge();
-            };
-            actions.Children.Add(readBtn);
-        }
-
-        if (!fromUser && isReply && item.TicketId is { } tid && activeTicketsById.TryGetValue(tid, out var openTicket))
+        if (hasOpenTicket && item.TicketId is { } tid && activeTicketsById.TryGetValue(tid, out var openTicket))
         {
             var replyWithReportBtn = new Button
             {
-                Content = "Ответить с новым отчётом",
+                Content = "Ответить",
                 Padding = new Thickness(12, 6, 12, 6),
-                Margin = new Thickness(0, 0, 8, 4),
-                ToolTip = $"Собрать свежий отчёт и прикрепить его к обращению {tid}",
+                Margin = new Thickness(0, 0, 8, 0),
+                ToolTip = $"Собрать свежий отчёт и отправить его в обращение {tid}",
             };
+            ButtonGlyph.SetLead(replyWithReportBtn, "\uE724");
             replyWithReportBtn.SetResourceReference(StyleProperty, string.IsNullOrWhiteSpace(item.ActionSection) && !read ? "Primary" : "Ghost");
             var capturedTicket = openTicket;
             replyWithReportBtn.Click += async (_, _) =>
@@ -601,27 +575,111 @@ public partial class MainWindow
                 ShowUpdateBadge();
                 await ReplyToTicketWithReportAsync(capturedTicket);
             };
-            actions.Children.Add(replyWithReportBtn);
+            leftActions.Children.Add(replyWithReportBtn);
+        }
 
-            var closeTicketBtn = new Button
+        if (!string.IsNullOrWhiteSpace(item.Url))
+        {
+            var linkUrl = item.Url!;
+            if (leftActions.Children.Count == 0)
             {
-                Content = "Закрыть обращение",
-                Padding = new Thickness(12, 6, 12, 6),
-                Margin = new Thickness(0, 0, 8, 4),
+                // У объявления без раздела и тикета единственная кнопка ссылки — с подписью слева.
+                var label = !string.IsNullOrWhiteSpace(item.ActionLabel) ? item.ActionLabel! : "Открыть ссылку";
+                var linkBtn = new Button
+                {
+                    Content = label,
+                    Padding = new Thickness(12, 6, 12, 6),
+                    Margin = new Thickness(0, 0, 8, 0),
+                    ToolTip = linkUrl,
+                };
+                ButtonGlyph.SetLead(linkBtn, "\uE8A7");
+                linkBtn.SetResourceReference(StyleProperty, "Ghost");
+                linkBtn.Click += (_, _) =>
+                {
+                    _notifications.MarkRead(item.Id);
+                    RefreshInboxView();
+                    ShowUpdateBadge();
+                    ShellOpen.Open(linkUrl, this,
+                        ex => InboxFooterStatus.Text = "Не удалось открыть ссылку: " + ex.GetBaseException().Message);
+                };
+                leftActions.Children.Add(linkBtn);
+            }
+            else
+            {
+                // Рядом с разделом/ответом — компактный значок ссылки справа.
+                var linkIconBtn = new Button
+                {
+                    Content = "\uE71B",
+                    FontSize = 13,
+                    Padding = new Thickness(8, 6, 8, 6),
+                    MinWidth = 0,
+                    Margin = new Thickness(4, 0, 0, 0),
+                    ToolTip = $"Открыть ссылку: {linkUrl}",
+                };
+                linkIconBtn.SetResourceReference(StyleProperty, "IconGhost");
+                linkIconBtn.Click += (_, _) =>
+                {
+                    _notifications.MarkRead(item.Id);
+                    RefreshInboxView();
+                    ShowUpdateBadge();
+                    ShellOpen.Open(linkUrl, this,
+                        ex => InboxFooterStatus.Text = "Не удалось открыть ссылку: " + ex.GetBaseException().Message);
+                };
+                rightActions.Children.Add(linkIconBtn);
+            }
+        }
+
+        if (!read)
+        {
+            var readBtn = new Button
+            {
+                Content = "\uE73E",
+                FontSize = 13,
+                Padding = new Thickness(8, 6, 8, 6),
+                MinWidth = 0,
+                Margin = new Thickness(4, 0, 0, 0),
+                ToolTip = "Отметить прочитанным",
             };
-            closeTicketBtn.SetResourceReference(StyleProperty, "Ghost");
-            closeTicketBtn.Click += (_, _) =>
+            readBtn.SetResourceReference(StyleProperty, "IconGhost");
+            readBtn.Click += (_, _) =>
             {
                 _notifications.MarkRead(item.Id);
-                _notifications.CloseTicket(tid);
                 RefreshInboxView();
                 ShowUpdateBadge();
             };
-            actions.Children.Add(closeTicketBtn);
+            rightActions.Children.Add(readBtn);
         }
 
-        if (actions.Children.Count > 0)
-            stack.Children.Add(actions);
+        if (hasOpenTicket && item.TicketId is { } closeTid)
+        {
+            var closeTicketBtn = new Button
+            {
+                Content = "\uE711",
+                FontSize = 12,
+                Padding = new Thickness(8, 6, 8, 6),
+                MinWidth = 0,
+                Margin = new Thickness(4, 0, 0, 0),
+                ToolTip = $"Закрыть обращение {closeTid} (перестать проверять ответы)",
+            };
+            closeTicketBtn.SetResourceReference(StyleProperty, "IconGhost");
+            closeTicketBtn.Click += (_, _) =>
+            {
+                _notifications.MarkRead(item.Id);
+                _notifications.CloseTicket(closeTid);
+                RefreshInboxView();
+                ShowUpdateBadge();
+            };
+            rightActions.Children.Add(closeTicketBtn);
+        }
+
+        if (leftActions.Children.Count > 0 || rightActions.Children.Count > 0)
+        {
+            Grid.SetColumn(leftActions, 0);
+            Grid.SetColumn(rightActions, 1);
+            actionsBar.Children.Add(leftActions);
+            actionsBar.Children.Add(rightActions);
+            stack.Children.Add(actionsBar);
+        }
 
         card.Child = stack;
         return card;
@@ -826,8 +884,8 @@ public partial class MainWindow
 
             if (block.Kind == NoticeBlockKind.ListItem)
             {
-                var row = new Grid { Margin = new Thickness(4, topMargin, 0, 0) };
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var row = new Grid { Margin = new Thickness(2, topMargin, 0, 0) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 18 });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
                 var marker = new TextBlock
@@ -835,7 +893,7 @@ public partial class MainWindow
                     Text = block.Marker ?? "•",
                     FontSize = 12.5,
                     LineHeight = 19,
-                    Margin = new Thickness(0, 0, 8, 0),
+                    Margin = new Thickness(0, 0, 6, 0),
                     VerticalAlignment = VerticalAlignment.Top,
                 };
                 marker.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
@@ -867,15 +925,28 @@ public partial class MainWindow
                     break;
 
                 case NoticeSpanKind.Italic:
-                    inlines.Add(new Italic(new Run(span.Text)));
+                {
+                    // Без искусственного наклона FontStyle.Italic: у Bahnschrift нет настоящего курсива,
+                    // и синтетический скос выглядит неровно. Выделяем ровным приглушённым оттенком.
+                    var noteRun = new Run(span.Text);
+                    noteRun.SetResourceReference(TextElement.ForegroundProperty, "Muted");
+                    inlines.Add(noteRun);
                     break;
+                }
 
                 case NoticeSpanKind.Code:
                 {
-                    var run = new Run(span.Text);
-                    run.SetResourceReference(TextElement.FontFamilyProperty, "MonoFont");
-                    run.SetResourceReference(TextElement.ForegroundProperty, "Accent");
-                    inlines.Add(run);
+                    var codeText = span.Text;
+                    var copyLink = new Hyperlink(new Run(codeText))
+                    {
+                        TextDecorations = null,
+                        Cursor = Cursors.Hand,
+                        ToolTip = $"Нажмите, чтобы скопировать: {codeText}",
+                    };
+                    copyLink.SetResourceReference(TextElement.FontFamilyProperty, "MonoFont");
+                    copyLink.SetResourceReference(TextElement.ForegroundProperty, "Accent");
+                    copyLink.Click += (_, _) => CopyCodeWithNotice(codeText);
+                    inlines.Add(copyLink);
                     break;
                 }
 
@@ -899,5 +970,19 @@ public partial class MainWindow
                     break;
             }
         }
+    }
+
+    private int _copyNoticeGen;
+
+    private async void CopyCodeWithNotice(string value)
+    {
+        TextCopy.Copy(value);
+        int gen = ++_copyNoticeGen;
+        var preview = value.Length <= 42 ? value : value[..42] + "…";
+        InboxFooterStatus.Text = $"Скопировано: {preview}";
+
+        await Task.Delay(2000);
+        if (IsLoaded && gen == _copyNoticeGen)
+            InboxFooterStatus.Text = BuildInboxFooterText(_notifications.GetActiveTickets().Count);
     }
 }

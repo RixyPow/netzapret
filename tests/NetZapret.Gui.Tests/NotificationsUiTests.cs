@@ -341,14 +341,18 @@ public sealed class NotificationsUiTests
                 Pump();
 
                 var itemsPanel = (StackPanel)window.FindName("InboxItemsPanel");
-                var expandBtn = FindButtonByContent(itemsPanel, "Развернуть полностью");
-                Assert.NotNull(expandBtn);
+                var expandLink = FindTextBlockByTag(itemsPanel, "expand");
+                Assert.NotNull(expandLink);
 
-                expandBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                expandLink!.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(
+                    System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left)
+                {
+                    RoutedEvent = UIElement.MouseLeftButtonUpEvent,
+                });
                 Pump();
 
-                var collapseBtn = FindButtonByContent(itemsPanel, "Свернуть");
-                Assert.NotNull(collapseBtn);
+                var collapseLink = FindTextBlockByTag(itemsPanel, "collapse");
+                Assert.NotNull(collapseLink);
 
                 window.Hide();
             });
@@ -359,14 +363,14 @@ public sealed class NotificationsUiTests
         }
     }
 
-    private static Button? FindButtonByContent(DependencyObject root, string content)
+    private static TextBlock? FindTextBlockByTag(DependencyObject root, string tag)
     {
         for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
         {
             var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
-            if (child is Button b && string.Equals(b.Content as string, content, StringComparison.Ordinal))
-                return b;
-            if (FindButtonByContent(child, content) is { } found)
+            if (child is TextBlock tb && string.Equals(tb.Tag as string, tag, StringComparison.Ordinal))
+                return tb;
+            if (FindTextBlockByTag(child, tag) is { } found)
                 return found;
         }
         return null;

@@ -208,6 +208,27 @@ public static class NoticeSafety
         return id;
     }
 
+    /// <summary>Короткая подпись кнопки перехода (для компактного ряда действий в одну строку).</summary>
+    public static string ShortSectionLabel(string section) => section.ToLowerInvariant() switch
+    {
+        "status" => "Главная",
+        "vpn" => "VPN",
+        "desync" => "Десинк",
+        "routes" => "Маршруты",
+        "tgproxy" => "TG Proxy",
+        "check" => "Блокчек",
+        "speed" => "Скорость",
+        "dns" => "DNS",
+        "hosts" => "hosts",
+        "watch" => "Наблюдение",
+        "doctor" => "Диагностика",
+        "look" => "Оформление",
+        "mods" => "Моды",
+        "more" => "Ещё",
+        "update" => "Обновления",
+        _ => "Открыть",
+    };
+
     /// <summary>Подпись кнопки перехода по ключу встроенного раздела.</summary>
     public static string DefaultSectionLabel(string section) => section.ToLowerInvariant() switch
     {

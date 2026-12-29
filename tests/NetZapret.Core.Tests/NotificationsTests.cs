@@ -471,11 +471,13 @@ public sealed class NotificationsTests
         Assert.Contains(allSpans, s => s.Kind == NoticeSpanKind.Text && s.Text == "опасную ссылку");
 
         Assert.True(NoticeMarkdown.NeedsCollapse(blocks));
-        var preview = NoticeMarkdown.BuildPreview(blocks);
+        var preview = NoticeMarkdown.BuildPreview(blocks, maxLines: 3);
         var previewPlain = NoticeMarkdown.ToPlainText(preview);
-        Assert.EndsWith("…", previewPlain);
-        Assert.True(previewPlain.Length <= 260);
+        // Построчный отбор берёт целые строки/пункты без обрубков посередине слова и прячет блок кода до разворота.
+        Assert.DoesNotContain(preview, b => b.Kind == NoticeBlockKind.CodeBlock);
+        Assert.Equal(3, preview.Count);
         Assert.DoesNotContain("**", previewPlain);
+        Assert.DoesNotContain("nz restart", previewPlain);
     }
 
     private static string FindRepoFile(string relative)

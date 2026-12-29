@@ -196,119 +196,148 @@ public static class NoticeMarkdown
     }
 
     /// <summary>
-    /// Строит безопасное свёрнутое превью прямо по AST (сохраняя жирный, код и списки
-    /// и никогда не оставляя незакрытой разметки).
+    /// Строит построчное свёрнутое превью по целым строкам и пунктам списка:
+    /// никогда не обрубает строку посередине слова до «• По…».
     /// </summary>
     public static IReadOnlyList<NoticeBlock> BuildPreview(
         IReadOnlyList<NoticeBlock> blocks,
-        int maxChars = 230,
         int maxLines = 4)
     {
         var result = new List<NoticeBlock>();
-        int usedChars = 0;
         int usedLines = 0;
-        bool truncated = false;
 
         foreach (var b in blocks)
         {
-            if (usedChars >= maxChars || usedLines >= maxLines)
-            {
-                truncated = true;
+            if (usedLines >= maxLines)
                 break;
-            }
 
             if (b.Kind == NoticeBlockKind.CodeBlock)
             {
-                var code = b.Code ?? string.Empty;
-                int avail = Math.Max(24, maxChars - usedChars);
-                var codeLines = code.Split('\n');
-                int takeLines = Math.Min(codeLines.Length, Math.Max(1, maxLines - usedLines));
-                var slice = string.Join("\n", codeLines.Take(takeLines));
-                if (slice.Length > avail || takeLines < codeLines.Length)
-                {
-                    slice = TrimAtWord(slice, avail) + "…";
-                    truncated = true;
-                }
-
-                result.Add(b with { Code = slice });
-                usedChars += slice.Length;
-                usedLines += takeLines;
-                if (truncated)
+                // Блок кода после обычного текста прячем до разворота, чтобы превью оставалось компактным.
+                if (result.Count > 0)
                     break;
+
+                var codeLines = (b.Code ?? string.Empty).Split('\n');
+                int take = Math.Min(codeLines.Length, Math.Max(1, Math.Min(2, maxLines)));
+                result.Add(b with { Code = string.Join("\n", codeLines.Take(take)) });
+                usedLines += take;
+                break;
+            }
+
+            if (b.Kind == NoticeBlockKind.ListItem)
+            {
+                int itemLines = CountLines(SpansToText(b.Spans));
+                if (result.Count > 0 && usedLines + itemLines > maxLines)
+                    break;
+
+                // Пункты списка показываем только целиком — без обрезки по символам.
+                result.Add(b);
+                usedLines += itemLines;
                 continue;
             }
 
-            var outSpans = new List<NoticeSpan>();
-            // Сам блок занимает минимум 1 строку; дополнительные строки внутри блока дают только '\n'.
-            usedLines++;
-            foreach (var span in b.Spans)
-            {
-                int remaining = maxChars - usedChars;
-                int spanNewlines = CountNewlines(span.Text);
-                int remainingNewlines = maxLines - usedLines;
+            // Обычный абзац: берём целые строки до maxLines.
+            int remainingLines = maxLines - usedLines;
+            var paraLines = SplitSpansByLine(b.Spans);
 
-                if (remaining <= 0 || remainingNewlines < 0)
+            if (paraLines.Count <= remainingLines)
+            {
+                // Единственный сверхдлинный абзац без переносов — обрезаем по границе предложения (если влезает).
+                var wholeText = SpansToText(b.Spans);
+                if (result.Count == 0 && blocks.Count == 1 && wholeText.Length > CollapseCharThreshold)
                 {
-                    truncated = true;
+                    var sentenceTrimmed = TrimSpansAtSentenceOrWord(b.Spans, CollapseCharThreshold);
+                    result.Add(b with { Spans = sentenceTrimmed });
                     break;
                 }
 
-                string value = span.Text;
-                bool cutHere = false;
-
-                if (spanNewlines > remainingNewlines)
-                {
-                    var split = value.Split('\n');
-                    value = string.Join("\n", split.Take(remainingNewlines + 1));
-                    cutHere = true;
-                }
-
-                if (value.Length > remaining)
-                {
-                    value = TrimAtWord(value, remaining);
-                    cutHere = true;
-                }
-
-                if (value.Length > 0)
-                {
-                    outSpans.Add(span with { Text = cutHere ? value.TrimEnd() + "…" : value });
-                    usedChars += value.Length;
-                    usedLines += CountNewlines(value);
-                }
-                else if (cutHere)
-                {
-                    AppendEllipsis(outSpans);
-                }
-
-                if (cutHere)
-                {
-                    truncated = true;
-                    break;
-                }
+                result.Add(b);
+                usedLines += paraLines.Count;
+                continue;
             }
 
-            if (outSpans.Count > 0)
-                result.Add(b with { Spans = outSpans });
-
-            if (truncated)
-                break;
+            var takenSpans = JoinLines(paraLines.Take(remainingLines));
+            if (takenSpans.Count > 0)
+                result.Add(b with { Spans = takenSpans });
+            break;
         }
 
-        if (truncated && result.Count > 0)
-        {
-            var last = result[^1];
-            if (last.Kind != NoticeBlockKind.CodeBlock && last.Spans.Count > 0)
-            {
-                var mutable = last.Spans.ToList();
-                if (!mutable[^1].Text.EndsWith("…", StringComparison.Ordinal))
-                {
-                    AppendEllipsis(mutable);
-                    result[^1] = last with { Spans = mutable };
-                }
-            }
-        }
+        if (result.Count == 0 && blocks.Count > 0)
+            result.Add(blocks[0]);
 
         return result;
+    }
+
+    private static List<List<NoticeSpan>> SplitSpansByLine(IReadOnlyList<NoticeSpan> spans)
+    {
+        var lines = new List<List<NoticeSpan>> { new() };
+
+        foreach (var span in spans)
+        {
+            if (!span.Text.Contains('\n'))
+            {
+                if (span.Text.Length > 0)
+                    lines[^1].Add(span);
+                continue;
+            }
+
+            var parts = span.Text.Split('\n');
+            for (int i = 0; i < parts.Length; i++)
+            {
+                if (i > 0)
+                    lines.Add(new List<NoticeSpan>());
+                if (parts[i].Length > 0)
+                    lines[^1].Add(span with { Text = parts[i] });
+            }
+        }
+
+        return lines;
+    }
+
+    private static List<NoticeSpan> JoinLines(IEnumerable<List<NoticeSpan>> lines)
+    {
+        var result = new List<NoticeSpan>();
+        bool first = true;
+        foreach (var line in lines)
+        {
+            if (!first)
+                result.Add(new NoticeSpan(NoticeSpanKind.Text, "\n"));
+            first = false;
+            result.AddRange(line);
+        }
+        return result;
+    }
+
+    private static List<NoticeSpan> TrimSpansAtSentenceOrWord(IReadOnlyList<NoticeSpan> spans, int maxChars)
+    {
+        var outSpans = new List<NoticeSpan>();
+        int used = 0;
+        foreach (var span in spans)
+        {
+            int rem = maxChars - used;
+            if (rem <= 0)
+                break;
+
+            if (span.Text.Length <= rem)
+            {
+                outSpans.Add(span);
+                used += span.Text.Length;
+                continue;
+            }
+
+            // Ищем конец предложения в пределах остатка, иначе границу слова.
+            var slice = span.Text[..rem];
+            int sentenceEnd = Math.Max(slice.LastIndexOf(". ", StringComparison.Ordinal),
+                Math.Max(slice.LastIndexOf("! ", StringComparison.Ordinal), slice.LastIndexOf("? ", StringComparison.Ordinal)));
+            string trimmed = sentenceEnd >= rem / 2
+                ? slice[..(sentenceEnd + 1)]
+                : TrimAtWord(span.Text, rem) + "…";
+
+            outSpans.Add(span with { Text = trimmed });
+            break;
+        }
+
+        return outSpans;
     }
 
     private static bool TryParseListItem(string trimmed, out string marker, out string body)
@@ -508,14 +537,5 @@ public static class NoticeMarkdown
             cut = space;
 
         return value[..cut].TrimEnd();
-    }
-
-    private static void AppendEllipsis(List<NoticeSpan> spans)
-    {
-        if (spans.Count == 0)
-            return;
-
-        var last = spans[^1];
-        spans[^1] = last with { Text = last.Text.TrimEnd() + "…" };
     }
 }
