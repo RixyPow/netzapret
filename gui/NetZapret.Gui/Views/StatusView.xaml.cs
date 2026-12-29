@@ -12,6 +12,7 @@ using NetZapret.Core.Updates;
 using NetZapret.Gui.Mods;
 using NetZapret.ModApi;
 using NetZapret.Proxy;
+using NetZapret.Subscriptions;
 using NetZapret.Supervisor;
 
 namespace NetZapret.Gui.Views;
@@ -19,7 +20,7 @@ namespace NetZapret.Gui.Views;
 /// <summary>Строка про один движок.</summary>
 /// <param name="Word">Отметка в карточке одним-двумя словами (EngineHealth.Word).</param>
 /// <param name="Detail">Строка под ней: причина надзора, когда движок не в порядке.</param>
-public sealed record EngineRow(string Name, string Word, string Detail, Brush Color, int? ProcessId = null, string ColorKey = "Faint");
+public sealed record EngineRow(string Name, string Word, string Detail, Brush Color, int? ProcessId = null, string ColorKey = "Faint", int RestartCount = 0);
 
 /// <summary>Предупреждение, которое стоит прочитать до запуска.</summary>
 public sealed record WarningRow(string Title, string Body);
@@ -337,19 +338,6 @@ public partial class StatusView : UserControl, IConfigRefreshable
 
         ApplyCardsLayout();
 
-        bool stackSettings = _advanced && _narrowHomeRows;
-        SettingsGap.Width = new GridLength(_advanced && !stackSettings ? 14 : 0);
-        SettingsRightCol.Width = stackSettings ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
-        SettingsGapRow.Height = new GridLength(stackSettings ? 8 : 0);
-
-        Grid.SetRow(AutostartCard, 0);
-        Grid.SetColumn(AutostartCard, 0);
-        Grid.SetColumnSpan(AutostartCard, stackSettings ? 3 : 1);
-
-        Grid.SetRow(Updates, stackSettings ? 2 : 0);
-        Grid.SetColumn(Updates, _advanced && !stackSettings ? 2 : 0);
-        Grid.SetColumnSpan(Updates, _advanced && !stackSettings ? 1 : 3);
-
         ActionsMidGap.Width = new GridLength(_narrowHomeRows ? 0 : 14);
         ActionsCol3.Width = _narrowHomeRows ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
         ActionsGap3.Width = new GridLength(_narrowHomeRows ? 0 : 8);
@@ -360,6 +348,8 @@ public partial class StatusView : UserControl, IConfigRefreshable
         Grid.SetColumn(ActionDoctor, _narrowHomeRows ? 0 : 4);
         Grid.SetRow(ActionConfig, _narrowHomeRows ? 2 : 0);
         Grid.SetColumn(ActionConfig, _narrowHomeRows ? 2 : 6);
+
+        ShowModeLine();
     }
 
     private void OnQuickCheck(object sender, RoutedEventArgs e) => Open("check");
@@ -549,7 +539,21 @@ public partial class StatusView : UserControl, IConfigRefreshable
             Art.OpacityMask = null;
             ArtGround.Fill = null;
             ArtShade.Fill = null;
+
+            CancelNotice(ref _paramsNoticeCts);
+            CancelNotice(ref _quickNoticeCts);
+            CancelNotice(ref _proxyCopyCts);
         };
+    }
+
+    private static void CancelNotice(ref CancellationTokenSource? slot)
+    {
+        var cts = Interlocked.Exchange(ref slot, null);
+        if (cts is null)
+            return;
+
+        try { cts.Cancel(); }
+        catch (ObjectDisposedException) { }
     }
 
     private void OnThemeChanged()
@@ -571,11 +575,18 @@ public partial class StatusView : UserControl, IConfigRefreshable
             ShowModHomeActions();
     });
 
-    /// <summary>Отрисовывает плитки быстрых действий, зарегистрированные активными модами.</summary>
+    private readonly List<(Button Chip, System.Windows.Shapes.Ellipse Dot, Func<bool> IsActive, string ModId, string Title)> _modToggleChips = [];
+
+    /// <summary>
+    /// Отрисовывает компактные чипы быстрых действий активных модов внутри
+    /// карточки «Быстрые переключатели» (если у действия задан <see cref="ModHomeAction.IsActive"/>,
+    /// чип показывает живой индикатор вкл/выкл).
+    /// </summary>
     internal void ShowModHomeActions()
     {
         var actions = ModRuntime.Current.ActiveHomeActions;
         ModHomeActions.Children.Clear();
+        _modToggleChips.Clear();
 
         // В «Простом» виде быстрые действия (встроенные и от модов) скрыты.
         if (!_advanced || actions.Count == 0)
@@ -588,66 +599,97 @@ public partial class StatusView : UserControl, IConfigRefreshable
 
         foreach (var reg in actions)
         {
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            System.Windows.Shapes.Ellipse? dot = null;
 
-            var iconBox = new Border
+            if (reg.Action.IsActive is not null)
             {
-                Width = 32,
-                Height = 32,
-                CornerRadius = new CornerRadius(10),
-                BorderThickness = new Thickness(2),
-                Margin = new Thickness(0, 0, 9, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = ModUi.Icon(reg.Action.Icon, 16, "Accent"),
-            };
-            iconBox.SetResourceReference(Border.BackgroundProperty, "Raised");
-            iconBox.SetResourceReference(Border.BorderBrushProperty, "Border");
+                dot = new System.Windows.Shapes.Ellipse
+                {
+                    Width = 7,
+                    Height = 7,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 6, 0),
+                };
+                dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "Faint");
+                row.Children.Add(dot);
+            }
+
+            var icon = ModUi.Icon(reg.Action.Icon, 13, "Accent");
+            icon.Margin = new Thickness(0, 0, 6, 0);
+            icon.VerticalAlignment = VerticalAlignment.Center;
+            row.Children.Add(icon);
 
             var title = new TextBlock
             {
                 Text = reg.Action.Title,
-                FontSize = 13,
-                FontWeight = FontWeights.SemiBold,
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxWidth = 180,
             };
+            row.Children.Add(title);
 
-            var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            words.Children.Add(title);
-
-            if (!string.IsNullOrWhiteSpace(reg.Action.Note))
-            {
-                var note = new TextBlock
-                {
-                    Text = reg.Action.Note,
-                    FontSize = 11,
-                    Margin = new Thickness(0, 2, 0, 0),
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                };
-                note.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
-                words.Children.Add(note);
-            }
-
-            Grid.SetColumn(words, 1);
-            grid.Children.Add(iconBox);
-            grid.Children.Add(words);
+            string tip = !string.IsNullOrWhiteSpace(reg.Action.Tooltip)
+                ? reg.Action.Tooltip
+                : !string.IsNullOrWhiteSpace(reg.Action.Note)
+                    ? $"{reg.ModName}: {reg.Action.Note}"
+                    : reg.ModName;
 
             var button = new Button
             {
-                Content = grid,
-                Margin = new Thickness(0, 0, 8, 8),
-                MinWidth = 200,
-                MaxWidth = 300,
-                ToolTip = string.IsNullOrWhiteSpace(reg.Action.Tooltip) ? reg.ModName : reg.Action.Tooltip,
+                Content = row,
+                Margin = new Thickness(0, 0, 6, 6),
+                ToolTip = tip,
             };
-            button.SetResourceReference(StyleProperty, "QuickAction");
+            button.SetResourceReference(StyleProperty, "ModChipButton");
 
             var captured = reg;
+            if (dot is not null && captured.Action.IsActive is { } probe)
+                _modToggleChips.Add((button, dot, probe, captured.ModId, captured.Action.Title));
+
             button.Click += (_, _) =>
+            {
                 ModRuntime.Current.InvokeSafe(captured.ModId, captured.Action.Title, captured.Action.OnClick);
+                RefreshModToggleChips();
+
+                // Часть модов (например, AdBlock) переключается асинхронно — обновим чип после завершения.
+                if (captured.Action.IsActive is not null)
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(450).ConfigureAwait(false);
+                        _ = Dispatcher.BeginInvoke(() =>
+                        {
+                            if (IsLoaded)
+                                RefreshModToggleChips();
+                        });
+                    });
+                }
+            };
 
             ModHomeActions.Children.Add(button);
+        }
+
+        RefreshModToggleChips();
+    }
+
+    private void RefreshModToggleChips()
+    {
+        foreach (var (chip, dot, probe, modId, title) in _modToggleChips)
+        {
+            bool active = false;
+            try
+            {
+                active = probe();
+            }
+            catch (Exception ex)
+            {
+                Journal.Write("моды", $"{modId} ({title}): сбой проверки статуса чипа — {ex.GetBaseException().Message}");
+            }
+
+            chip.Tag = active ? "Active" : null;
+            dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, active ? "Accent" : "Faint");
         }
     }
 
@@ -758,7 +800,9 @@ public partial class StatusView : UserControl, IConfigRefreshable
         string PresetNote = "",
         string PresetProblem = "",
         string Subscriptions = "",
-        DateTime? ConfigBuilt = null);
+        DateTime? ConfigBuilt = null,
+        SubscriptionAlert? SubscriptionAlert = null,
+        bool TgProxyKeeperRunning = false);
 
     private static readonly TimeSpan ReadCacheFreshnessGuard = TimeSpan.FromSeconds(2);
 
@@ -853,6 +897,8 @@ public partial class StatusView : UserControl, IConfigRefreshable
         StateCache.Clear();
         lock (SubscriptionsCacheSync)
             _subscriptionsCache = null;
+        lock (SubscriptionAlertSync)
+            _subscriptionAlertCache = null;
     }
 
     internal static AppSettings LoadSettingsCached(string path) =>
@@ -918,6 +964,40 @@ public partial class StatusView : UserControl, IConfigRefreshable
         return loaded;
     }
 
+    private static readonly object SubscriptionAlertSync = new();
+    private static (string Key, DateTimeOffset AtUtc, SubscriptionAlert? Alert)? _subscriptionAlertCache;
+
+    private static SubscriptionAlert? LoadSubscriptionAlertCached(SubscriptionBook book)
+    {
+        var working = book.Pool.Select(e => (e.Name, e.Url)).ToList();
+        if (working.Count == 0)
+            return null;
+
+        var key = string.Join("|", working.Select(w => w.Name + ":" + w.Url.Length));
+        var now = DateTimeOffset.UtcNow;
+
+        lock (SubscriptionAlertSync)
+        {
+            if (_subscriptionAlertCache is { } cached
+                && cached.Key == key
+                && now - cached.AtUtc < TimeSpan.FromSeconds(30))
+            {
+                return cached.Alert;
+            }
+        }
+
+        var alert = SubscriptionAlerts.Evaluate(
+            working,
+            url => SubscriptionPool.Kept(url)?.Info,
+            url => SubscriptionUsage.Samples(url),
+            DateTimeOffset.Now);
+
+        lock (SubscriptionAlertSync)
+            _subscriptionAlertCache = (key, now, alert);
+
+        return alert;
+    }
+
     private static Seen Read(bool starting, bool advanced)
     {
         AppSettings settings;
@@ -937,17 +1017,20 @@ public partial class StatusView : UserControl, IConfigRefreshable
         var (presetNote, presetProblem) = PresetNoteOf(settings.PresetName);
 
         // Ссылки на подписки — пароли, и в окне им не место: показываем лишь
-        // счёт. Время файла конфига — время, когда взяты серверы подписок:
-        // конфиг собирается при каждом запуске. Оба — только подробному виду.
+        // счёт и сводное предупреждение из локального запаса. Время файла конфига —
+        // когда взяты серверы подписок: конфиг собирается при каждом запуске.
         string subscriptions = string.Empty;
         DateTime? built = null;
+        SubscriptionAlert? subAlert = null;
+        bool tgKeeper = false;
 
         if (advanced)
         {
             try
             {
-                subscriptions = LoadSubscriptionsCached(SubscriptionBook.DefaultPath, AppSettings.DefaultPath)
-                    .Describe(settings);
+                var book = LoadSubscriptionsCached(SubscriptionBook.DefaultPath, AppSettings.DefaultPath);
+                subscriptions = book.Describe(settings);
+                subAlert = LoadSubscriptionAlertCached(book);
             }
             catch (Exception)
             {
@@ -963,10 +1046,12 @@ public partial class StatusView : UserControl, IConfigRefreshable
             catch (Exception)
             {
             }
+
+            tgKeeper = TgWsProxyKeeper.Running;
         }
 
         return new Seen(settings, null, state, running, starting && !running && IsRunning("sing-box"),
-            !running && EngineControl.Coming, presetNote, presetProblem, subscriptions, built);
+            !running && EngineControl.Coming, presetNote, presetProblem, subscriptions, built, subAlert, tgKeeper);
     }
 
     private bool _updating;
@@ -1050,14 +1135,25 @@ public partial class StatusView : UserControl, IConfigRefreshable
         ShowCards(settings);
         SetRouterDnsWarning(settings);
 
+        var state = seen.State;
+        bool running = seen.Running;
+        bool tunnel = running && state!.Services.Any(s => s.Name == "sing-box");
+        bool tgProxyRunning = seen.TgProxyKeeperRunning
+            || (running && state!.Services.Any(s => s.Name == TgWsProxyService.ServiceName && s.Health == ServiceHealth.Healthy));
+
+        _lastSettings = settings;
+        _lastTunnelRunning = tunnel;
+        _lastTgProxyRunning = tgProxyRunning;
+        _lastConfigBuilt = seen.ConfigBuilt;
+
         if (_advanced)
         {
             ShowDnsValue(settings);
             SubscriptionValue.Text = seen.Subscriptions;
+            ShowSubscriptionAlert(seen.SubscriptionAlert);
+            ShowQuickControls(settings, state, running, seen.TgProxyKeeperRunning);
+            RefreshModToggleChips();
         }
-
-        var state = seen.State;
-        bool running = seen.Running;
 
         // Движки поднимает не эта кнопка — перезапуск из всплывающего
         // сообщения, трей, автозапуск: запуск показывается и тогда.
@@ -1068,14 +1164,16 @@ public partial class StatusView : UserControl, IConfigRefreshable
         }
 
         ShowState(settings, state, running, seen.SingBoxUp, seen.Coming);
+
+        if (_advanced)
+            ShowExtraServices(state, running, seen.TgProxyKeeperRunning);
+
         ShowModeLine();
 
         if (_advanced)
-            ShowFooter(settings, state, running, seen.ConfigBuilt);
+            ShowFooter(settings, running, tunnel, seen.ConfigBuilt);
 
         ShowWarnings(settings);
-
-        bool tunnel = running && state!.Services.Any(s => s.Name == "sing-box");
 
         _ = ReadExitAsync(settings, tunnel);
 
@@ -1086,31 +1184,45 @@ public partial class StatusView : UserControl, IConfigRefreshable
         else
         {
             // Счётчики видны всегда (владелец 19.10) — у остановленных движков прочерками.
-            UpValue.Text = DownValue.Text = CpuValue.Text = RamValue.Text = "—";
+            _prevTrafficSample = null;
+            _lastTotals = null;
+            _lastRates = null;
+            _activeConnections = null;
+            _liveLatencyMs = null;
+            _liveHistoryAt = DateTimeOffset.MinValue;
+            ShowServerLatency(null);
+            RenderMeters();
+            CpuValue.Text = RamValue.Text = "—";
             CpuMeter.ToolTip = RamMeter.ToolTip = "Движки не запущены.";
         }
     }
 
+    private AppSettings? _lastSettings;
+    private bool _lastTunnelRunning;
+    private bool _lastTgProxyRunning;
+    private DateTime? _lastConfigBuilt;
+
     /// <summary>Выход, который держит движок; <c>null</c> — не знаем или туннеля нет.</summary>
     private string? _exit;
+
+    /// <summary>Последняя известная задержка текущего выхода (мс) без сетевых проб.</summary>
+    private int? _liveLatencyMs;
+    private DateTimeOffset _liveHistoryAt = DateTimeOffset.MinValue;
 
     private bool _readingExit;
 
     /// <summary>
-    /// Спрашивает у движка, через какой сервер идёт трафик, — для строки «Сервер».
+    /// Спрашивает у движка, через какой сервер идёт трафик, — для строки «Сервер»,
+    /// а в подробном виде раз в 15 с (или при смене выхода) подтягивает известную задержку
+    /// из локального кэша самого <c>sing-box</c> без сетевых замеров.
     /// </summary>
-    /// <remarks>
-    /// Владелец 26.09: «нигде так и не написано, какой сервер активен». Строка
-    /// говорила «авто (по задержке)» — то, что в настройках, а не то, чем идёт
-    /// трафик. Спрашиваем движок, как nz status: 23.09 настройки говорили
-    /// «авто», а движок держался WARP из кэша. Прежний ответ держится до нового,
-    /// чтобы строка не мигала на каждом тике.
-    /// </remarks>
     private async Task ReadExitAsync(AppSettings settings, bool tunnel)
     {
         if (!tunnel)
         {
             _exit = null;
+            _liveLatencyMs = null;
+            ShowServerLatency(null);
             return;
         }
 
@@ -1121,21 +1233,92 @@ public partial class StatusView : UserControl, IConfigRefreshable
 
         try
         {
-            // В пуле целиком: до первого ожидания запрос идёт синхронно
-            // (клиент, поиск прокси системы), а ответ пишется в журнал
-            // недавних выходов — файлом.
-            var (server, _) = await Task.Run(() => TunnelStatus.CurrentExitAsync(CancellationToken.None));
+            bool needLatency = _advanced && (DateTimeOffset.UtcNow - _liveHistoryAt > TimeSpan.FromSeconds(15) || _liveLatencyMs is null);
 
-            if (!IsLoaded || server is null || server == _exit)
+            var (server, latencyMs, latencyRead) = await Task.Run(async () =>
+            {
+                var (s, _) = await TunnelStatus.CurrentExitAsync(CancellationToken.None).ConfigureAwait(false);
+                int? ms = null;
+                bool readLatency = false;
+
+                if (s is not null && (needLatency || s != _exit))
+                {
+                    readLatency = true;
+                    IReadOnlyDictionary<string, (double Ms, DateTimeOffset At)>? history = null;
+                    try
+                    {
+                        using var api = new ClashApi();
+                        history = await api.HistoryAsync(CancellationToken.None).ConfigureAwait(false);
+                    }
+                    catch (Exception)
+                    {
+                    }
+
+                    IReadOnlyDictionary<string, ServerHealth>? cached = null;
+                    if (history is null || !history.ContainsKey(s))
+                    {
+                        try { cached = ServerHealthCache.Load().Entries; }
+                        catch (Exception) { }
+                    }
+
+                    ms = ServerQuickPick.LatencyOf(s, history, cached);
+                }
+
+                return (s, ms, readLatency);
+            });
+
+            if (!IsLoaded)
                 return;
 
-            _exit = server;
-            ShowServer(settings, server);
+            if (server is not null && server != _exit)
+            {
+                _exit = server;
+                ShowServer(settings, server);
+            }
+
+            if (latencyRead)
+            {
+                _liveHistoryAt = DateTimeOffset.UtcNow;
+                _liveLatencyMs = latencyMs;
+                ShowServerLatency(latencyMs);
+            }
         }
         finally
         {
             _readingExit = false;
         }
+    }
+
+    private void ShowServerLatency(int? latencyMs)
+    {
+        if (!_advanced || latencyMs is not { } ms)
+        {
+            ParamsLatency.Visibility = Visibility.Collapsed;
+            ParamsLatency.Text = string.Empty;
+            return;
+        }
+
+        ParamsLatency.Text = $"{ms}\u00A0мс";
+        ParamsLatency.SetResourceReference(TextBlock.ForegroundProperty, ServerQuickPick.LatencyColorKey(ms));
+        ParamsLatency.Visibility = Visibility.Visible;
+    }
+
+    private void ShowSubscriptionAlert(SubscriptionAlert? alert)
+    {
+        if (!_advanced || alert is null)
+        {
+            SubscriptionAlertBadge.Visibility = Visibility.Collapsed;
+            SubscriptionParamButton.ToolTip = "Открыть раздел «VPN»";
+            return;
+        }
+
+        var tone = alert.IsDanger ? "Danger" : "Warn";
+        SubscriptionAlertText.Text = alert.ShortBadge;
+        SubscriptionAlertText.SetResourceReference(TextBlock.ForegroundProperty, tone);
+        SubscriptionAlertBadge.SetResourceReference(Border.BorderBrushProperty, tone);
+        SubscriptionAlertBadge.ToolTip = alert.Detail;
+        SubscriptionAlertBadge.Visibility = Visibility.Visible;
+        SubscriptionParamButton.ToolTip = alert.Detail + "\n\nНажмите, чтобы открыть раздел «VPN».";
     }
 
     private void ShowState(AppSettings settings, SupervisorState? state, bool running, bool singBoxUp, bool coming)
@@ -1386,36 +1569,96 @@ public partial class StatusView : UserControl, IConfigRefreshable
     private Color StateColour(string colourKey) =>
         (FindResource(colourKey == "Warn" ? "WarnFill" : colourKey) as SolidColorBrush)?.Color ?? Colors.Gray;
 
-    /// <summary>Прошлый замер трафика: из разницы — скорость, от неё — сила волны.</summary>
-    private (long Total, DateTime At)? _moved;
+    /// <summary>Прошлый замер трафика: из разницы — скорость в карточке и сила волны.</summary>
+    private (long Up, long Down, DateTime AtUtc)? _prevTrafficSample;
+    private (long Up, long Down)? _lastTotals;
+    private TrafficRate.Reading? _lastRates;
+    private int? _activeConnections;
+    private bool _metersShowTotalsFirst;
 
     /// <summary>
-    /// Сила волны по скорости трафика туннеля: 1 КБ/с — тихо, 10 МБ/с — во всю.
+    /// Считает живую скорость трафика и силу волны туннеля: 1 КБ/с — тихо, 10 МБ/с — во всю.
     /// </summary>
-    /// <remarks>
-    /// Шкала логарифмическая: между фоновым шумом и закачкой три порядка,
-    /// и в прямой шкале волна почти всё время стояла бы у нуля. В «Десинке»
-    /// туннеля нет и считать нечем — средняя сила, чтобы волна не замирала.
-    /// </remarks>
     private void ShowTraffic((long Up, long Down)? totals)
     {
+        _lastTotals = totals;
+
         if (totals is not { } moved)
         {
-            _moved = null;
+            _prevTrafficSample = null;
+            _lastRates = null;
             Wave.Traffic = 0.4;
             return;
         }
 
-        long total = moved.Up + moved.Down;
         var now = DateTime.UtcNow;
 
-        if (_moved is { } before && now > before.At && total >= before.Total)
+        if (_prevTrafficSample is { } before
+            && TrafficRate.Compute(before.Up, before.Down, before.AtUtc, moved.Up, moved.Down, now) is { } rates)
         {
-            double rate = (total - before.Total) / (now - before.At).TotalSeconds;
-            Wave.Traffic = Math.Clamp((Math.Log10(Math.Max(rate, 1)) - 3) / 4, 0.1, 1);
+            _lastRates = rates;
+            double combined = rates.DownBytesPerSec + rates.UpBytesPerSec;
+            Wave.Traffic = Math.Clamp((Math.Log10(Math.Max(combined, 1)) - 3) / 4, 0.1, 1);
+        }
+        else if (_prevTrafficSample is { } reset && (moved.Up < reset.Up || moved.Down < reset.Down))
+        {
+            _lastRates = null;
         }
 
-        _moved = (total, now);
+        _prevTrafficSample = (moved.Up, moved.Down, now);
+    }
+
+    private void OnMetersClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (!_advanced)
+            return;
+
+        _metersShowTotalsFirst = !_metersShowTotalsFirst;
+        RenderMeters();
+    }
+
+    internal void RenderMeters()
+    {
+        if (!_advanced)
+        {
+            Meters.Cursor = null;
+            DownMeter.FontWeight = UpMeter.FontWeight = FontWeights.Normal;
+            DownMeter.FontSize = UpMeter.FontSize = 14;
+            DownSubMeter.Visibility = UpSubMeter.Visibility = Visibility.Collapsed;
+            DownValue.Text = _lastTotals is { } d ? SubscriptionUsage.Size(d.Down) : "—";
+            UpValue.Text = _lastTotals is { } u ? SubscriptionUsage.Size(u.Up) : "—";
+            DownMeter.ToolTip = "Получено через движок туннеля с его запуска. В «Гибриде» — то, что пришло из туннеля; в «Туннеле» — всё, включая «напрямую».";
+            UpMeter.ToolTip = "Отдано через движок туннеля с его запуска. В «Гибриде» — то, что ушло в туннель; в «Туннеле» — всё, включая «напрямую».";
+            return;
+        }
+
+        Meters.Cursor = System.Windows.Input.Cursors.Hand;
+        DownMeter.FontWeight = UpMeter.FontWeight = FontWeights.SemiBold;
+        DownMeter.FontSize = UpMeter.FontSize = 13.5;
+        DownSubMeter.Visibility = UpSubMeter.Visibility = Visibility.Visible;
+
+        string downSpeed = _lastRates is { } r1 ? TrafficRate.Format(r1.DownBytesPerSec) : (_lastTotals is not null ? "0 Б/с" : "—");
+        string upSpeed = _lastRates is { } r2 ? TrafficRate.Format(r2.UpBytesPerSec) : (_lastTotals is not null ? "0 Б/с" : "—");
+        string downTot = _lastTotals is { } t1 ? SubscriptionUsage.Size(t1.Down) : "—";
+        string upTot = _lastTotals is { } t2 ? SubscriptionUsage.Size(t2.Up) : "—";
+
+        if (!_metersShowTotalsFirst)
+        {
+            DownValue.Text = downSpeed;
+            UpValue.Text = upSpeed;
+            DownSubValue.Text = downTot;
+            UpSubValue.Text = upTot;
+        }
+        else
+        {
+            DownValue.Text = downTot;
+            UpValue.Text = upTot;
+            DownSubValue.Text = downSpeed;
+            UpSubValue.Text = upSpeed;
+        }
+
+        string tip = $"Текущая скорость: ↓ {downSpeed}  ↑ {upSpeed}\nВсего за сеанс: ↓ {downTot}  ↑ {upTot}\n\nНажмите, чтобы поменять местами скорость и объём.";
+        DownMeter.ToolTip = UpMeter.ToolTip = DownSubMeter.ToolTip = UpSubMeter.ToolTip = tip;
     }
 
     /// <summary>
@@ -1547,15 +1790,15 @@ public partial class StatusView : UserControl, IConfigRefreshable
 
         try
         {
-            var (engines, totals) = await Task.Run(async () =>
+            var (engines, snap) = await Task.Run(async () =>
             {
                 var used = Load.Sample(state);
-                (long Up, long Down)? moved = null;
+                ClashTrafficSnapshot? moved = null;
 
                 if (tunnel)
                 {
                     using var api = new ClashApi();
-                    moved = await api.TotalsAsync(CancellationToken.None);
+                    moved = await api.TrafficSnapshotAsync(CancellationToken.None);
                 }
 
                 return (used, moved);
@@ -1564,19 +1807,21 @@ public partial class StatusView : UserControl, IConfigRefreshable
             if (!IsLoaded)
                 return;
 
-            // Туннеля нет («Десинк») или движок не ответил — прочерк, а не пропавшая колонка:
-            // блок постоянной ширины (владелец 19.10), и колонки в нём не прыгают.
-            UpValue.Text = totals is { } moved ? NetZapret.Subscriptions.SubscriptionUsage.Size(moved.Up) : "—";
-            DownValue.Text = totals is { } back ? NetZapret.Subscriptions.SubscriptionUsage.Size(back.Down) : "—";
+            (long Up, long Down)? totals = snap is { } s ? (s.Up, s.Down) : null;
+            _activeConnections = snap?.ActiveConnections;
 
             ShowTraffic(totals);
+            RenderMeters();
 
             CpuValue.Text = EngineLoad.Cores(engines);
-            RamValue.Text = engines.Count > 0 ? NetZapret.Subscriptions.SubscriptionUsage.Size(engines.Sum(e => e.Memory)) : "—";
+            RamValue.Text = engines.Count > 0 ? SubscriptionUsage.Size(engines.Sum(e => e.Memory)) : "—";
 
-            var explained = EngineLoad.Explain(engines, NetZapret.Subscriptions.SubscriptionUsage.Size);
+            var explained = EngineLoad.Explain(engines, SubscriptionUsage.Size);
             CpuMeter.ToolTip = explained;
             RamMeter.ToolTip = explained;
+
+            if (_advanced && _lastSettings is { } lastSettings)
+                ShowFooter(lastSettings, _lastRunning, tunnel, _lastConfigBuilt);
         }
         catch (Exception)
         {
@@ -1636,8 +1881,8 @@ public partial class StatusView : UserControl, IConfigRefreshable
 
     /// <summary>
     /// Сервисное меню у кнопки «…»: в простом виде — журнал, папка настроек и оба
-    /// выхода; в подробном журнал и папка уже лежат плитками внизу, поэтому остаются
-    /// только пункты выхода.
+    /// выхода; в подробном — инженерные действия (сброс зависших соединений туннеля,
+    /// сброс кэша DNS, отчёт, проверка обновлений) и пункты выхода.
     /// </summary>
     internal ContextMenu BuildEngineMenu()
     {
@@ -1660,6 +1905,43 @@ public partial class StatusView : UserControl, IConfigRefreshable
 
             menu.Items.Add(new Separator { Style = (Style)FindResource("MenuLine") });
         }
+        else
+        {
+            var resetConns = new MenuItem
+            {
+                Header = "Сбросить соединения туннеля",
+                IsEnabled = _lastTunnelRunning,
+                ToolTip = "Закрывает текущие соединения sing-box без перезапуска движков (помогает после сна или смены сети)",
+            };
+            resetConns.Click += (_, _) => OnResetTunnelConnections();
+            menu.Items.Add(resetConns);
+
+            var flushDns = new MenuItem
+            {
+                Header = "Сбросить кэш DNS Windows",
+                ToolTip = "Выполняет ipconfig /flushdns в фоне, не прерывая работу движков",
+            };
+            flushDns.Click += (_, _) => OnFlushDnsCache();
+            menu.Items.Add(flushDns);
+
+            var report = new MenuItem
+            {
+                Header = "Собрать отчёт для разбора",
+                ToolTip = "Архив журналов и настроек без ссылок подписок и ключей",
+            };
+            report.Click += OnReport;
+            menu.Items.Add(report);
+
+            var update = new MenuItem
+            {
+                Header = "Проверить обновления",
+                ToolTip = "Спросить GitHub о новой версии и открыть окно обновления",
+            };
+            update.Click += OnHomeUpdate;
+            menu.Items.Add(update);
+
+            menu.Items.Add(new Separator { Style = (Style)FindResource("MenuLine") });
+        }
 
         // Те же два выхода, что в трее (TrayMenu): «убрать окно» и «выключить
         // обход» — разные желания, и ошибка в любую сторону дорогая.
@@ -1675,30 +1957,71 @@ public partial class StatusView : UserControl, IConfigRefreshable
         return menu;
     }
 
+    private async void OnResetTunnelConnections()
+    {
+        try
+        {
+            bool ok = await Task.Run(async () =>
+            {
+                using var api = new ClashApi();
+                return await api.CloseAllConnectionsAsync(CancellationToken.None).ConfigureAwait(false);
+            });
+
+            if (!IsLoaded)
+                return;
+
+            if (ok)
+                ShowQuickNotice("Соединения туннеля сброшены.");
+            else
+                ShowProblem("Не удалось сбросить соединения — Clash API туннеля не ответил.");
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                ShowProblem("Не удалось сбросить соединения: " + ex.GetBaseException().Message);
+        }
+    }
+
+    private async void OnFlushDnsCache()
+    {
+        try
+        {
+            bool ok = await HostsEditor.FlushDnsAsync();
+            if (!IsLoaded)
+                return;
+
+            if (ok)
+                ShowQuickNotice("Кэш DNS Windows сброшен.");
+            else
+                ShowProblem("Не удалось сбросить кэш DNS Windows.");
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                ShowProblem("Ошибка сброса кэша DNS: " + ex.GetBaseException().Message);
+        }
+    }
+
     private void OnEngineMenu(object sender, RoutedEventArgs e)
     {
         BuildEngineMenu().IsOpen = true;
     }
 
     /// <summary>
-    /// Полная строка внизу — подробный вид: состояние с длительностью, режим
-    /// и пресет — и время сборки конфига туннеля.
+    /// Нижняя строка в подробном виде: недублирующая телеметрия (живые соединения
+    /// туннеля и активные защиты) и компактное время сборки конфига.
     /// </summary>
-    /// <remarks>
-    /// Режим и пресет — по макету 19.10: внизу их видно одной строкой, не читая карточек.
-    /// </remarks>
-    private void ShowFooter(AppSettings settings, SupervisorState? state, bool running, DateTime? configBuilt)
+    private void ShowFooter(AppSettings settings, bool running, bool tunnel, DateTime? configBuilt)
     {
-        var said = running && _startingSince is null
-            ? $"{StateLine.Text} · {Span(DateTimeOffset.Now - state!.StartedAt)}"
-            : StateLine.Text;
-
-        FooterState.Text = $"{said} · Режим: {settings.DescribeMode()}"
-            + (settings.NeedsDesync ? $" · Пресет: {settings.DescribePreset()}" : string.Empty);
+        FooterState.Text = HomeFooterSummary.Build(running, tunnel, _activeConnections, settings, _lastTgProxyRunning);
+        FooterState.ToolTip = FooterState.Text;
 
         FooterConfig.Text = configBuilt is { } at
-            ? $"Конфиг туннеля собран {at:dd.MM.yyyy} в {at:HH:mm}"
+            ? $"Конфиг {at:HH:mm}"
             : string.Empty;
+        FooterConfig.ToolTip = configBuilt is { } full
+            ? $"Конфиг туннеля собран {full:dd.MM.yyyy} в {full:HH:mm}"
+            : null;
     }
 
     /// <summary>Красит точку в полной строке внизу — тем же ключом, что волну (ShowWave).</summary>
@@ -1712,8 +2035,8 @@ public partial class StatusView : UserControl, IConfigRefreshable
     }
 
     /// <summary>
-    /// Строка внизу: в простом виде — одна нагрузка, всегда; в подробном —
-    /// полная, и на узком окне её нет (OnActionsSize).
+    /// Строка внизу: в простом виде — нагрузка, обновление и отчёт; в подробном —
+    /// живая телеметрия, нагрузка, конфиг и компактные кнопки (на узком окне &lt; 850 скрыта).
     /// </summary>
     private void ShowFooterRow()
     {
@@ -1721,12 +2044,15 @@ public partial class StatusView : UserControl, IConfigRefreshable
         FooterConfig.Visibility = _advanced ? Visibility.Visible : Visibility.Collapsed;
         Footer.Visibility = _advanced && _narrow ? Visibility.Collapsed : Visibility.Visible;
 
-        // Простой вид (макет, 11.11): нагрузка слева, отчёт справа.
+        // Простой вид (макет, 11.11): нагрузка слева, отчёт и обновление справа.
         Grid.SetColumn(FooterMeters, _advanced ? 1 : 0);
         ReportButton.Visibility = _advanced ? Visibility.Collapsed : Visibility.Visible;
         HomeUpdateButton.Visibility = ReportButton.Visibility;
 
-        if (_advanced)
+        AdvUpdateButton.Visibility = _advanced ? Visibility.Visible : Visibility.Collapsed;
+        AdvReportButton.Visibility = AdvUpdateButton.Visibility;
+
+        if (string.IsNullOrWhiteSpace(ReportNote.Text))
             ReportNote.Visibility = Visibility.Collapsed;
     }
 
@@ -1878,6 +2204,304 @@ public partial class StatusView : UserControl, IConfigRefreshable
         menu.IsOpen = true;
     }
 
+    private bool _serverMenuBusy;
+    private CancellationTokenSource? _paramsNoticeCts;
+    private CancellationTokenSource? _quickNoticeCts;
+    private CancellationTokenSource? _proxyCopyCts;
+
+    private void OnDnsParamClick(object sender, RoutedEventArgs e) => Open("dns");
+
+    private void OnSubscriptionParamClick(object sender, RoutedEventArgs e) => Open("vpn");
+
+    /// <summary>
+    /// Выпадающее меню мгновенной смены выхода на строке «Сервер» в подробном виде:
+    /// при работающем туннеле переключает селектор <c>auto</c> через Clash API без перезапуска,
+    /// при остановленных движках — сохраняет выбор в <see cref="AppSettings.PreferredServer"/>.
+    /// </summary>
+    private async void OnServerMenu(object sender, RoutedEventArgs e)
+    {
+        if (_serverMenuBusy)
+            return;
+
+        _serverMenuBusy = true;
+        ServerParamButton.IsEnabled = false;
+
+        bool liveTunnel = _lastTunnelRunning;
+        string? currentExit = _exit;
+        AppSettings settings;
+        bool supportsAuto = false;
+        IReadOnlyList<QuickServerOption> options;
+
+        try
+        {
+            (settings, supportsAuto, options) = await Task.Run(async () =>
+            {
+                var loaded = AppSettings.Load(AppSettings.DefaultPath);
+                var recent = ExitHistory.Recent(10);
+                IReadOnlyDictionary<string, ServerHealth>? cached = null;
+                try { cached = ServerHealthCache.Load().Entries; }
+                catch (Exception) { }
+
+                if (liveTunnel)
+                {
+                    IReadOnlyList<string>? members = null;
+                    IReadOnlyDictionary<string, (double Ms, DateTimeOffset At)>? history = null;
+                    try
+                    {
+                        using var api = new ClashApi();
+                        members = await api.MembersAsync("auto", CancellationToken.None).ConfigureAwait(false);
+                        history = await api.HistoryAsync(CancellationToken.None).ConfigureAwait(false);
+                    }
+                    catch (Exception)
+                    {
+                    }
+
+                    if (members is { Count: > 0 })
+                    {
+                        var built = ServerQuickPick.Build(members, history, recent, cached, currentExit, maxItems: 14);
+                        return (loaded, ServerQuickPick.SupportsAutoLatency(members), built);
+                    }
+                }
+
+                // Движки остановлены или селектор не ответил: показываем недавние и живые из кэша.
+                var fallbackTags = recent.Select(r => r.Tag)
+                    .Concat(cached?.Values.Where(h => h.Success).OrderBy(h => h.LatencyMs ?? double.MaxValue).Select(h => h.Tag) ?? [])
+                    .ToList();
+                var offlineBuilt = ServerQuickPick.Build(fallbackTags, null, recent, cached, Warp.PreferredExit(loaded), maxItems: 12);
+                return (loaded, true, offlineBuilt);
+            });
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                ShowProblem("Серверы не читаются: " + ex.GetBaseException().Message);
+            return;
+        }
+        finally
+        {
+            _serverMenuBusy = false;
+            if (IsLoaded)
+                ServerParamButton.IsEnabled = true;
+        }
+
+        if (!IsLoaded)
+            return;
+
+        var menu = new ContextMenu
+        {
+            PlacementTarget = ServerParamButton,
+            Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
+            VerticalOffset = 4,
+        };
+        var iconFont = (FontFamily)FindResource("IconFont");
+        var accent = (Brush)FindResource("Accent");
+
+        var caption = new MenuItem
+        {
+            Header = liveTunnel
+                ? "Мгновенная смена выхода (без перезапуска)"
+                : "Движки остановлены — выбор сохранится в настройки",
+            IsEnabled = false,
+            FontSize = 11.5,
+        };
+        menu.Items.Add(caption);
+
+        if (supportsAuto)
+        {
+            bool isAuto = string.IsNullOrWhiteSpace(Warp.PreferredExit(settings));
+            var autoItem = new MenuItem
+            {
+                Header = "Автоподбор (быстрейший)",
+                ToolTip = liveTunnel
+                    ? "Вернуть селектор на автоподбор по задержке без перезапуска движков"
+                    : "Снять закрепление сервера и использовать автоподбор",
+            };
+            if (!liveTunnel && isAuto)
+                autoItem.Icon = new TextBlock { Text = "\uE73E", FontFamily = iconFont, Foreground = accent };
+
+            autoItem.Click += (_, _) =>
+            {
+                if (liveTunnel)
+                    _ = SwitchExitLiveAsync(ServerQuickPick.AutoLatencyTag, "Автоподбор");
+                else
+                    SavePreferredServer(null, "Автоподбор");
+            };
+            menu.Items.Add(autoItem);
+        }
+
+        if (options.Count > 0)
+        {
+            menu.Items.Add(new Separator { Style = (Style)FindResource("MenuLine") });
+
+            foreach (var opt in options)
+            {
+                var headerGrid = new Grid { MinWidth = 220 };
+                headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var flagBrush = opt.CountryCode.Length == 2 ? FlagImages.BrushFor(opt.CountryCode) : null;
+                if (flagBrush is not null)
+                {
+                    var flag = new Border
+                    {
+                        Width = 18,
+                        Height = 12,
+                        CornerRadius = new CornerRadius(2),
+                        Margin = new Thickness(0, 0, 8, 0),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Background = flagBrush,
+                    };
+                    Grid.SetColumn(flag, 0);
+                    headerGrid.Children.Add(flag);
+                }
+
+                var nameText = new TextBlock
+                {
+                    Text = opt.DisplayName,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    MaxWidth = 220,
+                };
+                Grid.SetColumn(nameText, 1);
+                headerGrid.Children.Add(nameText);
+
+                if (opt.LatencyMs is { } ms)
+                {
+                    var msText = new TextBlock
+                    {
+                        Text = $"{ms}\u00A0мс",
+                        FontSize = 11.5,
+                        Margin = new Thickness(12, 0, 0, 0),
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    msText.SetResourceReference(TextBlock.ForegroundProperty, ServerQuickPick.LatencyColorKey(ms));
+                    Grid.SetColumn(msText, 2);
+                    headerGrid.Children.Add(msText);
+                }
+
+                var item = new MenuItem { Header = headerGrid, Tag = opt.Tag };
+                if (opt.IsCurrent)
+                    item.Icon = new TextBlock { Text = "\uE73E", FontFamily = iconFont, Foreground = accent };
+
+                var captured = opt;
+                item.Click += (_, _) =>
+                {
+                    if (liveTunnel)
+                        _ = SwitchExitLiveAsync(captured.Tag, captured.DisplayName);
+                    else
+                        SavePreferredServer(captured.Tag, captured.DisplayName);
+                };
+                menu.Items.Add(item);
+            }
+        }
+
+        menu.Items.Add(new Separator { Style = (Style)FindResource("MenuLine") });
+
+        var openVpn = new MenuItem { Header = "Все серверы и подписки — вкладка «VPN»" };
+        openVpn.Click += (_, _) => Open("vpn");
+        menu.Items.Add(openVpn);
+
+        menu.IsOpen = true;
+    }
+
+    private async Task SwitchExitLiveAsync(string targetTag, string displayName)
+    {
+        try
+        {
+            var (ok, resolvedExit) = await Task.Run(async () =>
+            {
+                using var api = new ClashApi();
+                bool switched = await api.SelectWithProxyMirrorAsync(targetTag, CancellationToken.None).ConfigureAwait(false);
+                if (!switched)
+                    return (false, (string?)null);
+
+                var (current, _) = await TunnelStatus.CurrentExitAsync(CancellationToken.None).ConfigureAwait(false);
+                return (true, current ?? (targetTag == ServerQuickPick.AutoLatencyTag ? null : targetTag));
+            });
+
+            if (!IsLoaded)
+                return;
+
+            if (!ok)
+            {
+                ShowProblem($"Не удалось переключить выход на «{displayName}» — движок не принял команду.");
+                return;
+            }
+
+            if (resolvedExit is not null)
+            {
+                _exit = resolvedExit;
+                if (_lastSettings is { } s)
+                    ShowServer(s, resolvedExit);
+            }
+
+            _liveHistoryAt = DateTimeOffset.MinValue;
+            ShowParamsNotice(targetTag == ServerQuickPick.AutoLatencyTag
+                ? "Автоподбор включён"
+                : $"Выход: {displayName}");
+            Update();
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+                ShowProblem("Ошибка переключения сервера: " + ex.GetBaseException().Message);
+        }
+    }
+
+    private void SavePreferredServer(string? tag, string displayName)
+    {
+        try
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            if (string.Equals(settings.PreferredServer, tag, StringComparison.Ordinal))
+                return;
+
+            var next = settings with { PreferredServer = tag };
+            next.Save(AppSettings.DefaultPath);
+            ShowServer(next, _exit);
+            ShowParamsNotice(tag is null ? "Автоподбор сохранён" : $"Выбран: {displayName}");
+            Update();
+        }
+        catch (Exception ex)
+        {
+            ShowProblem("Не удалось сохранить выбор сервера: " + ex.GetBaseException().Message);
+        }
+    }
+
+    private void ShowParamsNotice(string text) => ShowTransientNotice(ParamsNotice, ref _paramsNoticeCts, () => _paramsNoticeCts, text);
+
+    private void ShowQuickNotice(string text) => ShowTransientNotice(QuickControlsNotice, ref _quickNoticeCts, () => _quickNoticeCts, text);
+
+    private void ShowTransientNotice(TextBlock target, ref CancellationTokenSource? slot, Func<CancellationTokenSource?> readSlot, string text)
+    {
+        var cts = new CancellationTokenSource();
+        CancelNotice(ref slot);
+        slot = cts;
+
+        target.Text = text;
+        target.Visibility = Visibility.Visible;
+        _ = HideNoticeLaterAsync(target, cts, readSlot);
+    }
+
+    private async Task HideNoticeLaterAsync(TextBlock target, CancellationTokenSource cts, Func<CancellationTokenSource?> readSlot)
+    {
+        try
+        {
+            await Task.Delay(3000, cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (IsLoaded && ReferenceEquals(readSlot(), cts))
+        {
+            target.Text = string.Empty;
+            target.Visibility = Visibility.Collapsed;
+        }
+    }
+
     private void ChoosePreset(string name)
     {
         try
@@ -1942,7 +2566,7 @@ public partial class StatusView : UserControl, IConfigRefreshable
             ? service.Remark ?? string.Empty
             : EngineHealth.Status(service);
 
-        return new EngineRow(service.Name, EngineHealth.Word(service.Health), detail, (Brush)FindResource(key), service.ProcessId, key);
+        return new EngineRow(service.Name, EngineHealth.Word(service.Health), detail, (Brush)FindResource(key), service.ProcessId, key, service.RestartCount);
     }
 
     /// <summary>
@@ -1999,22 +2623,117 @@ public partial class StatusView : UserControl, IConfigRefreshable
     /// 12.11 владелец попросил их постоянными — двумя плашками во всю строку.
     /// Оговорка — режим не выбран или «без исключений».
     /// </remarks>
-    private (bool Advanced, bool Said)? _modeLineState;
+    private (bool Advanced, bool Said, bool HasExtra, bool Narrow)? _modeLineState;
+    private IReadOnlyList<ExtraServiceChip> _extraServices = [];
 
     private void ShowModeLine()
     {
         bool said = ModeText.Text.Length > 0;
-        var key = (_advanced, said);
+        bool hasExtra = _advanced && !said && _extraServices.Count > 0;
+        var key = (_advanced, said, hasExtra, _narrowHomeRows);
         if (_modeLineState == key)
             return;
         _modeLineState = key;
 
         ModeText.Visibility = said ? Visibility.Visible : Visibility.Collapsed;
+        ExtraServicesPanel.Visibility = hasExtra ? Visibility.Visible : Visibility.Collapsed;
         DesyncChip.Visibility = TunnelChip.Visibility = Visibility.Visible;
         ModeLine.Visibility = Visibility.Visible;
 
+        // В подробном виде на узком окне (< 700) доп. службы переносятся строкой ниже,
+        // чтобы не наползать на чип Десинка.
+        bool stackExtra = hasExtra && _narrowHomeRows;
+        ModeLine.Height = _advanced ? (stackExtra ? double.NaN : 34) : double.NaN;
+        Grid.SetRow(ExtraServicesPanel, stackExtra ? 1 : 0);
+        Grid.SetColumn(ExtraServicesPanel, 0);
+        Grid.SetColumnSpan(ExtraServicesPanel, stackExtra ? 2 : 1);
+        ExtraServicesPanel.Margin = stackExtra ? new Thickness(-4, 6, 0, 0) : new Thickness(-4, 0, 14, 0);
+
         // В простом виде оговорка — строкой над плашками, с отступом до них.
         ModeText.Margin = _advanced ? new Thickness(0, 0, 14, 0) : new Thickness(0, 0, 0, said ? 8 : 0);
+    }
+
+    private void ShowExtraServices(SupervisorState? state, bool running, bool tgProxyKeeperRunning)
+    {
+        var chips = EngineHealth.ExtraHomeServices(state, running, tgProxyKeeperRunning, ResolveModDisplayName);
+        if (_extraServices.SequenceEqual(chips))
+            return;
+
+        _extraServices = chips;
+        ExtraServicesPanel.Children.Clear();
+
+        foreach (var chip in chips)
+        {
+            var dotKey = chip.Health switch
+            {
+                ServiceHealth.Healthy => "Accent",
+                ServiceHealth.Degraded => "Warn",
+                ServiceHealth.Dead or ServiceHealth.Faulted => "Danger",
+                _ => "Faint",
+            };
+
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            var dot = new System.Windows.Shapes.Ellipse
+            {
+                Width = 7,
+                Height = 7,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 6, 0),
+            };
+            dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, dotKey);
+            row.Children.Add(dot);
+
+            var label = new TextBlock
+            {
+                Text = chip.RestartCount > 0 ? $"{chip.Label} (перез. {chip.RestartCount})" : chip.Label,
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            label.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+            row.Children.Add(label);
+
+            var pill = new Button
+            {
+                Content = row,
+                Margin = new Thickness(0, 0, 6, 0),
+                ToolTip = chip.Detail,
+            };
+            pill.SetResourceReference(StyleProperty, "ExtraServicePill");
+
+            var target = chip.TargetSection;
+            if (!string.IsNullOrWhiteSpace(target))
+            {
+                pill.Click += (_, _) => OpenExtraServiceSection(target);
+            }
+            else
+            {
+                pill.IsHitTestVisible = false;
+            }
+
+            ExtraServicesPanel.Children.Add(pill);
+        }
+    }
+
+    private static string? ResolveModDisplayName(string modId)
+    {
+        var tab = ModRuntime.Current.ActiveTabs.FirstOrDefault(t => string.Equals(t.ModId, modId, StringComparison.OrdinalIgnoreCase));
+        if (tab is not null)
+            return !string.IsNullOrWhiteSpace(tab.Title) ? tab.Title : tab.ModName;
+
+        return null;
+    }
+
+    private void OpenExtraServiceSection(string targetSection)
+    {
+        if (targetSection.StartsWith("mod:", StringComparison.Ordinal))
+        {
+            var modId = targetSection["mod:".Length..];
+            var tab = ModRuntime.Current.ActiveTabs.FirstOrDefault(t => string.Equals(t.ModId, modId, StringComparison.OrdinalIgnoreCase));
+            Open(tab is not null ? tab.SectionKey : "mods");
+            return;
+        }
+
+        Open(targetSection);
     }
 
     /// <summary>
@@ -2048,15 +2767,13 @@ public partial class StatusView : UserControl, IConfigRefreshable
         state.Text = row.Word;
 
         // Причина надзора у движка не в порядке; в строке места мало — целиком
-        // в подсказке. Номер процесса — чтобы найти движок в диспетчере задач
-        // (владелец, 26.09) — только в подробном виде: в простом строка видна
-        // лишь при беде, и номер в ней лишний.
+        // в подсказке. Номер процесса и счёт перезапусков — только в подробном виде.
         pid.Text = row.Detail.Length > 0
             ? row.Detail
-            : _advanced && row.ProcessId is { } id ? $"№{id}" : string.Empty;
+            : EngineHealth.EnginePidSummary(row.ProcessId, row.RestartCount, _advanced);
         pid.ToolTip = row.Detail.Length > 0
             ? row.Detail
-            : _advanced && row.ProcessId is { } shown ? $"Процесс {shown} — так его ищут в диспетчере задач" : null;
+            : EngineHealth.EnginePidTooltip(row.ProcessId, row.RestartCount, _advanced);
     }
 
     /// <summary>
@@ -2334,12 +3051,6 @@ public partial class StatusView : UserControl, IConfigRefreshable
 
         EnginesLine.Text = complaint ?? string.Empty;
         EnginesLine.Visibility = complaint is null ? Visibility.Collapsed : Visibility.Visible;
-
-        if (_advanced && Autostart.Known is { Stale: false } known)
-        {
-            AutostartValue.Text = known.Installed ? Autostart.Raises(settings, atLogon: true) : string.Empty;
-            AutostartValue.Visibility = AutostartValue.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        }
     }
 
     // --- Вид «Главной»: простой или подробный (11.11) ---------------------------
@@ -2347,20 +3058,6 @@ public partial class StatusView : UserControl, IConfigRefreshable
     /// <summary>
     /// Показывает «Главную» в выбранном виде.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Простой — состояние, пресет, сервер, режим и нагрузка; прочее встаёт,
-    /// только когда есть что сказать. Подробный — как было до 11.11: параметры
-    /// подключения, движки с номерами и пояснение режима всегда, автозапуск,
-    /// обновление, быстрые действия и полная строка внизу. Ссылки в шапке —
-    /// в обоих видах.
-    /// </para>
-    /// <para>
-    /// Раздел один, а не два: состояние, волна, кнопка и режимы общие, вид
-    /// меняет видимость частей и то, что из них заполняется. Переключение
-    /// перестраивает раздел сразу, без перезапуска.
-    /// </para>
-    /// </remarks>
     internal void ApplyView(bool advanced, AppSettings settings)
     {
         _advanced = advanced;
@@ -2371,24 +3068,31 @@ public partial class StatusView : UserControl, IConfigRefreshable
         var shown = advanced ? Visibility.Visible : Visibility.Collapsed;
 
         Actions.Visibility = shown;
+        QuickControlsCard.Visibility = shown;
         ShowModHomeActions();
-        AutostartCard.Visibility = shown;
 
-        // Обновление: в подробном — рядом с автозапуском (или друг под другом на узком окне < 700),
-        // в простом — во всю ширину и только на время установки (UpdatePanel.ShowView).
+        // UpdatePanel в обоих видах занимает 0 пкс в покое и появляется
+        // на всю ширину только во время скачивания обновления или при ошибке.
         ApplyNarrowHomeRows();
-        Updates.ShowView(advanced, settings);
+        Updates.Margin = advanced ? new Thickness(0, 8, 0, 0) : new Thickness(0);
+        Updates.ShowView(false, settings);
 
         if (advanced)
         {
-            ShowAutostart();
             ShowDnsValue(settings);
+            ShowQuickControls(settings, null, _lastRunning, TgWsProxyKeeper.Running);
+        }
+        else
+        {
+            ParamsLatency.Visibility = Visibility.Collapsed;
+            SubscriptionAlertBadge.Visibility = Visibility.Collapsed;
         }
 
         ShowLayout(advanced);
         ShowFooterRow();
         ShowCards(settings);
         ShowModes(settings);
+        RenderMeters();
 
         if (_engines is { } rows)
             ShowEngines(rows);
@@ -2442,8 +3146,9 @@ public partial class StatusView : UserControl, IConfigRefreshable
         StateHint.FontSize = advanced ? 13.5 : 15;
         StateHint.Margin = new Thickness(0, advanced ? 4 : 6, 0, 0);
 
-        // Движки: подробному — справа от пояснения одной строкой 34; простому —
+        // Движки: подробному — справа от пояснения одной строкой 34 (или в 2 на узком окне с доп. службами); простому —
         // двумя плашками пополам во всю ширину, пояснение (оговорка) — над ними.
+        _modeLineState = null;
         ModeLine.Height = advanced ? 34 : double.NaN;
         Grid.SetRow(EngineChips, advanced ? 0 : 1);
         Grid.SetColumn(EngineChips, advanced ? 1 : 0);
@@ -2570,6 +3275,7 @@ public partial class StatusView : UserControl, IConfigRefreshable
     private async void OnHomeUpdate(object sender, RoutedEventArgs e)
     {
         HomeUpdateButton.IsEnabled = false;
+        AdvUpdateButton.IsEnabled = false;
         ReportNote.Text = "Спрашиваю GitHub…";
         ReportNote.ToolTip = null;
         ReportNote.Visibility = Visibility.Visible;
@@ -2589,6 +3295,10 @@ public partial class StatusView : UserControl, IConfigRefreshable
                 ReportNote.Visibility = Visibility.Collapsed;
                 (Window.GetWindow(this) as MainWindow)?.ShowUpdateWindow(found);
             }
+            else if (_advanced && _narrow)
+            {
+                ShowQuickNotice(text);
+            }
         }
         catch (Exception ex)
         {
@@ -2597,17 +3307,21 @@ public partial class StatusView : UserControl, IConfigRefreshable
                 var msg = "Не удалось проверить обновления: " + ex.GetBaseException().Message;
                 ReportNote.Text = msg;
                 ReportNote.ToolTip = msg;
+                if (_advanced && _narrow)
+                    ShowQuickNotice(msg);
             }
         }
         finally
         {
             HomeUpdateButton.IsEnabled = true;
+            AdvUpdateButton.IsEnabled = true;
         }
     }
 
     private async void OnReport(object sender, RoutedEventArgs e)
     {
         ReportButton.IsEnabled = false;
+        AdvReportButton.IsEnabled = false;
         ReportNote.Text = "Собираю отчёт…";
         ReportNote.ToolTip = null;
         ReportNote.Visibility = Visibility.Visible;
@@ -2621,6 +3335,8 @@ public partial class StatusView : UserControl, IConfigRefreshable
 
             ReportNote.Text = said;
             ReportNote.ToolTip = said;
+            if (_advanced && _narrow)
+                ShowQuickNotice(said);
         }
         catch (Exception ex)
         {
@@ -2629,11 +3345,14 @@ public partial class StatusView : UserControl, IConfigRefreshable
                 var said = "Не удалось собрать отчёт: " + ex.GetBaseException().Message;
                 ReportNote.Text = said;
                 ReportNote.ToolTip = said;
+                if (_advanced && _narrow)
+                    ShowQuickNotice(said);
             }
         }
         finally
         {
             ReportButton.IsEnabled = true;
+            AdvReportButton.IsEnabled = true;
         }
     }
 
@@ -2663,80 +3382,264 @@ public partial class StatusView : UserControl, IConfigRefreshable
         }
     }
 
-    // --- Автозапуск — карточка подробного вида; логика общая с «Ещё» (Autostart) ---
+    // --- Быстрые переключатели («боевые ручки») подробного вида -----------------
 
-    private int _autostartGen;
-
-    private async void ShowAutostart()
+    internal void ShowQuickControls(AppSettings settings, SupervisorState? state, bool running, bool tgProxyKeeperRunning)
     {
-        int gen = ++_autostartGen;
+        // 1. Game filter
+        bool gf = settings.GameFilter;
+        QuickGameFilterChip.IsChecked = gf;
+        QuickGameFilterChip.Tag = gf && !settings.NeedsDesync ? "Warn" : null;
+        QuickGameFilterDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,
+            !gf ? "Faint" : settings.NeedsDesync ? "Accent" : "Warn");
+        QuickGameFilterChip.ToolTip = gf && !settings.NeedsDesync
+            ? "Game filter включён, но в текущем режиме десинк не работает."
+            : "Game filter: расширяет перехват десинка на игровые TCP/UDP-порты (1024–65535). По умолчанию выключен.";
 
-        if (Autostart.Known is { } known)
-        {
-            ApplyAutostart(known);
-        }
-        else
-        {
-            AutostartValue.Text = Autostart.Asking;
-            AutostartSwitch.IsEnabled = false;
-        }
+        // 2. TG Proxy
+        bool tgOn = settings.TelegramProxy;
+        bool tgAlive = tgProxyKeeperRunning
+            || (running && state is not null && state.Services.Any(s => s.Name == TgWsProxyService.ServiceName && s.Health == ServiceHealth.Healthy));
+        bool tgWarn = tgOn && (!settings.NeedsDesync || (running && !settings.TelegramProxyAlways && !tgAlive));
+        QuickTgProxyChip.IsChecked = tgOn;
+        QuickTgProxyChip.Tag = tgWarn ? "Warn" : null;
+        QuickTgProxyDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,
+            !tgOn ? "Faint" : tgWarn ? "Warn" : "Accent");
+        QuickTgProxyChip.ToolTip = !tgOn
+            ? "Прокси Telegram (tg-ws-proxy): обход блокировки Telegram Desktop через WebSocket."
+            : tgAlive
+                ? $"TG Proxy работает на 127.0.0.1:{settings.TelegramProxyPort}."
+                : !settings.NeedsDesync
+                    ? "TG Proxy включён, но без десинка его соединения к Cloudflare режет DPI."
+                    : "TG Proxy включён — поднимется после запуска/перезапуска движков.";
 
+        // 3. Локальный прокси (SOCKS5 / HTTP) + кнопка копирования адреса
+        bool proxyOn = settings.LocalProxyOn;
+        bool proxyActive = settings.LocalProxyActive;
+        var proxyAddr = LocalProxy.Address(settings.LocalProxyPort);
+        QuickLocalProxyText.Text = $"Прокси :{settings.LocalProxyPort}";
+        QuickLocalProxyChip.IsChecked = proxyOn;
+        QuickLocalProxyChip.Tag = proxyOn && !proxyActive ? "Warn" : null;
+        QuickLocalProxyDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,
+            !proxyOn ? "Faint" : proxyActive ? "Accent" : "Warn");
+        QuickLocalProxyChip.ToolTip = !proxyOn
+            ? $"Локальный SOCKS5/HTTP-прокси ({proxyAddr}): приложения с прописанным прокси пойдут через VPN."
+            : proxyActive
+                ? $"Локальный прокси активен: socks5://{proxyAddr} (и HTTP на том же порту)."
+                : "Локальный прокси включён, но в этом режиме туннель выключен.";
+        QuickLocalProxyCopy.Visibility = proxyOn ? Visibility.Visible : Visibility.Collapsed;
+        QuickLocalProxyCopy.ToolTip = $"Скопировать адрес socks5://{proxyAddr}";
+
+        // 4. Защита от утечки DNS (WFP)
+        bool dnsGuard = settings.DnsLeakGuard;
+        bool dnsGuardActive = settings.DnsLeakGuardActive;
+        QuickDnsGuardChip.IsChecked = dnsGuard;
+        QuickDnsGuardChip.Tag = dnsGuard && !dnsGuardActive ? "Warn" : null;
+        QuickDnsGuardDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,
+            !dnsGuard ? "Faint" : dnsGuardActive ? "Accent" : "Warn");
+        QuickDnsGuardChip.ToolTip = !dnsGuard
+            ? "Защита от утечки DNS (WFP): блокирует открытые DNS-запросы (порт 53) мимо движка sing-box."
+            : dnsGuardActive
+                ? "Щит DNS активен: открытые DNS-запросы мимо sing-box блокируются фильтрами WFP."
+                : "Щит DNS включён, но сейчас неактивен — DNS-движок выключен.";
+
+        // 5. Kill switch (WFP)
+        bool ks = settings.KillSwitch;
+        bool ksActive = settings.KillSwitchActive;
+        QuickKillSwitchChip.IsChecked = ks;
+        QuickKillSwitchChip.Tag = ks && !ksActive ? "Warn" : null;
+        QuickKillSwitchDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,
+            !ks ? "Faint" : ksActive ? "Accent" : "Warn");
+        QuickKillSwitchChip.ToolTip = !ks
+            ? "Kill switch (WFP): при падении туннеля закрывает выход в сеть, чтобы не раскрыть домашний адрес. Действует в «Туннеле» и с «Всё в VPN»."
+            : ksActive
+                ? "Kill switch активен: при обрыве туннеля трафик в обход блокируется."
+                : "Kill switch включён, но сейчас неактивен — действует только в режиме «Туннель» или при включённом «Всё в VPN».";
+
+        // 6. Всё в VPN (IgnoreExclusions)
+        bool allVpn = settings.Engines.IgnoreExclusions;
+        QuickAllVpnChip.IsChecked = allVpn;
+        QuickAllVpnChip.Tag = allVpn ? "Warn" : null;
+        QuickAllVpnDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,
+            allVpn ? "Warn" : "Faint");
+        QuickAllVpnChip.ToolTip = allVpn
+            ? "Включено «Игнорировать исключения»: весь трафик идёт через VPN, маршруты и десинк на паузе."
+            : "Всё в VPN («Игнорировать исключения»): временно направляет весь трафик через туннель, включая российские сервисы и десинк.";
+    }
+
+    private void OnQuickGameFilter(object sender, RoutedEventArgs e)
+    {
         try
         {
-            var state = await Autostart.QueryAsync();
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            var next = settings with { GameFilter = !settings.GameFilter, GameFilterReset = true };
+            next.Save(AppSettings.DefaultPath);
 
-            if (gen != _autostartGen || !IsLoaded)
-                return;
-
-            ApplyAutostart(state);
+            ShowQuickControls(next, null, _lastRunning, TgWsProxyKeeper.Running);
+            ShowQuickNotice(next.GameFilter ? "Game filter включён." : "Game filter выключен.");
+            this.Offer(next.GameFilter ? "Game filter включён" : "Game filter выключен");
+            Update();
         }
         catch (Exception ex)
         {
-            if (gen != _autostartGen || !IsLoaded)
-                return;
-
-            AutostartValue.Text = "Задача планировщика не читается.";
-            AutostartSwitch.IsEnabled = false;
-            ShowProblem("Планировщик не отвечает: " + ex.GetBaseException().Message);
+            ShowProblem("Не удалось сохранить Game filter: " + ex.GetBaseException().Message);
         }
     }
 
-    private void ApplyAutostart((bool Installed, bool Stale) state)
+    private void OnQuickTgProxy(object sender, RoutedEventArgs e)
     {
-        AutostartSwitch.IsChecked = state.Installed;
-        AutostartSwitch.IsEnabled = true;
-        AutostartValue.Text = state.Stale
-            ? Autostart.StaleText
-            : state.Installed
-                ? Autostart.Raises(AppSettings.Load(AppSettings.DefaultPath), atLogon: true)
-                : string.Empty;
-        AutostartValue.Visibility = AutostartValue.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private async void OnAutostart(object sender, RoutedEventArgs e)
-    {
-        int gen = ++_autostartGen;
-        AutostartSwitch.IsEnabled = false;
-
         try
         {
-            var failure = await Task.Run(Autostart.Toggle);
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            var next = TgWsProxy.Switch(settings, !settings.TelegramProxy);
+            next.Save(AppSettings.DefaultPath);
 
-            if (gen != _autostartGen || !IsLoaded)
-                return;
+            EngineControl.SyncTelegramProxy();
 
-            if (failure is not null)
-                ShowProblem(failure);
+            ShowQuickControls(next, null, _lastRunning, TgWsProxyKeeper.Running);
+            ShowQuickNotice(next.TelegramProxy
+                ? (next.TelegramProxyAlways ? "TG Proxy запускается без движков." : "TG Proxy включён.")
+                : "TG Proxy выключен.");
 
-            ShowAutostart();
-        }
-        catch (Exception ex)
-        {
-            if (IsLoaded)
+            if (!next.TelegramProxyAlways && EngineControl.IsRunning)
+                this.Offer(next.TelegramProxy ? "Прокси Telegram включён" : "Прокси Telegram выключен");
+
+            Update();
+
+            if (next.TelegramProxyAlways)
             {
-                ShowProblem("Планировщик не отвечает: " + ex.GetBaseException().Message);
-                AutostartSwitch.IsEnabled = true;
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(1200).ConfigureAwait(false);
+                    _ = Dispatcher.BeginInvoke(() =>
+                    {
+                        if (IsLoaded)
+                            Update();
+                    });
+                });
             }
+        }
+        catch (Exception ex)
+        {
+            ShowProblem("Не удалось переключить TG Proxy: " + ex.GetBaseException().Message);
+        }
+    }
+
+    private void OnQuickLocalProxy(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            bool nextOn = !settings.LocalProxyOn;
+            var next = nextOn
+                ? settings with { LocalProxyOn = true, LocalProxyCard = true }
+                : settings with { LocalProxyOn = false };
+            next.Save(AppSettings.DefaultPath);
+
+            ShowQuickControls(next, null, _lastRunning, TgWsProxyKeeper.Running);
+            ShowQuickNotice(nextOn
+                ? $"Локальный прокси :{next.LocalProxyPort} включён."
+                : "Локальный прокси выключен.");
+            this.Offer(nextOn ? $"Локальный прокси :{next.LocalProxyPort} включён" : "Локальный прокси выключен");
+            Update();
+        }
+        catch (Exception ex)
+        {
+            ShowProblem("Не удалось переключить локальный прокси: " + ex.GetBaseException().Message);
+        }
+    }
+
+    private async void OnQuickLocalProxyCopy(object sender, RoutedEventArgs e)
+    {
+        var address = "socks5://" + LocalProxy.Address(AppSettings.Load(AppSettings.DefaultPath).LocalProxyPort);
+
+        try
+        {
+            Clipboard.SetText(address);
+            ShowQuickNotice($"Скопировано: {address}");
+
+            var cts = new CancellationTokenSource();
+            CancelNotice(ref _proxyCopyCts);
+            _proxyCopyCts = cts;
+
+            QuickLocalProxyCopy.Content = "\uE73E";
+            try
+            {
+                await Task.Delay(1800, cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (IsLoaded && ReferenceEquals(_proxyCopyCts, cts))
+                QuickLocalProxyCopy.Content = "\uE8C8";
+        }
+        catch (Exception ex)
+        {
+            ShowProblem("Буфер обмена занят: " + ex.GetBaseException().Message);
+        }
+    }
+
+    private void OnQuickDnsGuard(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            var next = settings with { DnsLeakGuard = !settings.DnsLeakGuard };
+            next.Save(AppSettings.DefaultPath);
+
+            ShowQuickControls(next, null, _lastRunning, TgWsProxyKeeper.Running);
+            ShowQuickNotice(next.DnsLeakGuard ? "Защита от утечки DNS включена." : "Защита от утечки DNS выключена.");
+            this.Offer(next.DnsLeakGuard ? "Защита от утечки DNS включена" : "Защита от утечки DNS выключена");
+            Update();
+        }
+        catch (Exception ex)
+        {
+            ShowProblem("Не удалось сохранить защиту DNS: " + ex.GetBaseException().Message);
+        }
+    }
+
+    private void OnQuickKillSwitch(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            bool nextOn = !settings.KillSwitch;
+            var next = nextOn
+                ? settings with { KillSwitch = true, KillSwitchCard = true }
+                : settings with { KillSwitch = false };
+            next.Save(AppSettings.DefaultPath);
+
+            ShowQuickControls(next, null, _lastRunning, TgWsProxyKeeper.Running);
+            ShowQuickNotice(nextOn ? "Kill switch включён." : "Kill switch выключен.");
+            this.Offer(nextOn ? "Kill switch включён" : "Kill switch выключен");
+            Update();
+        }
+        catch (Exception ex)
+        {
+            ShowProblem("Не удалось сохранить Kill switch: " + ex.GetBaseException().Message);
+        }
+    }
+
+    private void OnQuickAllVpn(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            bool nextOn = !settings.Engines.IgnoreExclusions;
+            var next = settings.With(settings.Engines with { IgnoreExclusions = nextOn });
+            next.Save(AppSettings.DefaultPath);
+
+            ShowModes(next);
+            ShowQuickControls(next, null, _lastRunning, TgWsProxyKeeper.Running);
+            ShowQuickNotice(nextOn ? "Всё в VPN: исключения отключены." : "Исключения снова действуют.");
+            this.Offer(nextOn ? "Всё в VPN (без исключений)" : "Исключения снова действуют");
+            Update();
+        }
+        catch (Exception ex)
+        {
+            ShowProblem("Не удалось сохранить режим без исключений: " + ex.GetBaseException().Message);
         }
     }
 

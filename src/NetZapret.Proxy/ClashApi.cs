@@ -28,6 +28,9 @@ public readonly record struct ClashMeasureResult(ClashMeasureStatus Status, Time
     public bool IsApiUnavailable => Status == ClashMeasureStatus.ApiUnavailable;
 }
 
+/// <summary>Снимок трафика и живых соединений из Clash API (<c>/connections</c>).</summary>
+public readonly record struct ClashTrafficSnapshot(long Up, long Down, int ActiveConnections);
+
 /// <summary>
 /// Разговор с работающим движком через его Clash API.
 /// </summary>
@@ -333,6 +336,30 @@ public sealed class ClashApi : IDisposable
     }
 
     /// <summary>
+    /// Переключает основной селектор <c>auto</c> и синхронно зеркалирует выбор
+    /// в селекторе локального прокси (<see cref="SingBoxOptions.ProxyExitTag"/>),
+    /// если тот присутствует в текущем конфиге и содержит этот выход.
+    /// </summary>
+    public async Task<bool> SelectWithProxyMirrorAsync(string tag, CancellationToken cancellationToken)
+    {
+        if (!await SelectAsync("auto", tag, cancellationToken).ConfigureAwait(false))
+            return false;
+
+        try
+        {
+            var mirror = await MembersAsync(SingBoxOptions.ProxyExitTag, cancellationToken).ConfigureAwait(false);
+            if (mirror is not null && mirror.Contains(tag, StringComparer.Ordinal))
+                await SelectAsync(SingBoxOptions.ProxyExitTag, tag, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Ошибка зеркала локального прокси не отменяет уже выполненный перевод auto.
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// Ставит режим Clash (<c>PATCH /configs</c>); <c>true</c> — движок принял.
     /// </summary>
     /// <remarks>
@@ -455,6 +482,311 @@ public sealed class ClashApi : IDisposable
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// Сколько движок провёз с запуска (байтами) и сколько соединений активно прямо сейчас;
+    /// <c>null</c> — движок не ответил.
+    /// </summary>
+    /// <remarks>
+    /// Читается тем же потоковым <see cref="Utf8JsonReader"/> без построения DOM,
+    /// поэтому не создаёт лишней нагрузки на GC даже при сотнях соединений.
+    /// </remarks>
+    public async Task<ClashTrafficSnapshot?> TrafficSnapshotAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = await SendAsync(
+                HttpMethod.Get, $"{Root}/connections", null, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+
+            if (!response.IsSuccessStatusCode)
+                return null;
+
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            return await ReadTrafficSnapshotStreamAsync(stream, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    internal static async Task<ClashTrafficSnapshot?> ReadTrafficSnapshotStreamAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        const int InitialBufferSize = 8 * 1024;
+        const int MaxBufferSize = 4 * 1024 * 1024;
+        const int MaxDrainBytes = 1024 * 1024;
+
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(InitialBufferSize);
+        int filled = 0;
+        bool checkedBom = false;
+        int depth = 0;
+        bool rootStarted = false;
+        int expecting = 0; // 0 = нет, 1 = uploadTotal, 2 = downloadTotal, 3 = connections
+        bool hasUp = false;
+        bool hasDown = false;
+        bool inConnectionsArray = false;
+        bool connectionsDone = false;
+        long upVal = 0;
+        long downVal = 0;
+        int activeConnections = 0;
+        var state = new JsonReaderState(new JsonReaderOptions
+        {
+            CommentHandling = JsonCommentHandling.Skip,
+            AllowTrailingCommas = true,
+        });
+
+        try
+        {
+            while (true)
+            {
+                int read = await stream.ReadAsync(buffer.AsMemory(filled, buffer.Length - filled), cancellationToken).ConfigureAwait(false);
+                bool isFinalBlock = read == 0;
+                filled += read;
+
+                if (!checkedBom)
+                {
+                    if (filled < 3 && !isFinalBlock)
+                        continue;
+
+                    checkedBom = true;
+                    if (filled >= 3 && buffer[0] == 0xEF && buffer[1] == 0xBB && buffer[2] == 0xBF)
+                    {
+                        filled -= 3;
+                        if (filled > 0)
+                            Buffer.BlockCopy(buffer, 3, buffer, 0, filled);
+                    }
+                }
+
+                if (filled == 0 && isFinalBlock)
+                    return hasUp && hasDown ? new ClashTrafficSnapshot(upVal, downVal, activeConnections) : null;
+
+                TotalsParseStep step;
+                int consumed;
+
+                try
+                {
+                    step = ParseSnapshotChunk(
+                        buffer.AsSpan(0, filled),
+                        isFinalBlock,
+                        ref state,
+                        ref depth,
+                        ref rootStarted,
+                        ref expecting,
+                        ref hasUp,
+                        ref upVal,
+                        ref hasDown,
+                        ref downVal,
+                        ref inConnectionsArray,
+                        ref connectionsDone,
+                        ref activeConnections,
+                        out consumed);
+                }
+                catch (JsonException)
+                {
+                    return null;
+                }
+
+                if (step == TotalsParseStep.Invalid)
+                    return null;
+
+                if (step == TotalsParseStep.FoundBoth)
+                {
+                    if (!isFinalBlock)
+                    {
+                        int drained = 0;
+                        while (drained < MaxDrainBytes)
+                        {
+                            int n = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken).ConfigureAwait(false);
+                            if (n == 0)
+                                break;
+                            drained += n;
+                        }
+                    }
+
+                    return new ClashTrafficSnapshot(upVal, downVal, activeConnections);
+                }
+
+                if (step == TotalsParseStep.Done || isFinalBlock)
+                    return hasUp && hasDown ? new ClashTrafficSnapshot(upVal, downVal, activeConnections) : null;
+
+                if (consumed > 0)
+                {
+                    int leftover = filled - consumed;
+                    if (leftover > 0)
+                        Buffer.BlockCopy(buffer, consumed, buffer, 0, leftover);
+                    filled = leftover;
+                }
+                else if (filled == buffer.Length)
+                {
+                    if (buffer.Length >= MaxBufferSize)
+                        return null;
+
+                    int nextSize = Math.Min(buffer.Length * 2, MaxBufferSize);
+                    byte[] grown = ArrayPool<byte>.Shared.Rent(nextSize);
+                    Buffer.BlockCopy(buffer, 0, grown, 0, filled);
+                    ArrayPool<byte>.Shared.Return(buffer);
+                    buffer = grown;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private static TotalsParseStep ParseSnapshotChunk(
+        ReadOnlySpan<byte> data,
+        bool isFinalBlock,
+        ref JsonReaderState state,
+        ref int depth,
+        ref bool rootStarted,
+        ref int expecting,
+        ref bool hasUp,
+        ref long upVal,
+        ref bool hasDown,
+        ref long downVal,
+        ref bool inConnectionsArray,
+        ref bool connectionsDone,
+        ref int activeConnections,
+        out int consumed)
+    {
+        var reader = new Utf8JsonReader(data, isFinalBlock, state);
+
+        while (reader.Read())
+        {
+            switch (reader.TokenType)
+            {
+                case JsonTokenType.StartObject:
+                    if (!rootStarted && depth == 0)
+                        rootStarted = true;
+                    else if (depth == 2 && inConnectionsArray)
+                        activeConnections++;
+
+                    depth++;
+                    if (depth == 2)
+                        expecting = 0;
+                    break;
+
+                case JsonTokenType.StartArray:
+                    if (!rootStarted && depth == 0)
+                    {
+                        consumed = (int)reader.BytesConsumed;
+                        state = reader.CurrentState;
+                        return TotalsParseStep.Invalid;
+                    }
+
+                    if (depth == 1 && expecting == 3)
+                    {
+                        inConnectionsArray = true;
+                        expecting = 0;
+                    }
+                    else if (depth == 1)
+                    {
+                        expecting = 0;
+                    }
+
+                    depth++;
+                    break;
+
+                case JsonTokenType.EndObject:
+                    depth--;
+                    if (rootStarted && depth == 0)
+                    {
+                        consumed = (int)reader.BytesConsumed;
+                        state = reader.CurrentState;
+                        return TotalsParseStep.Done;
+                    }
+
+                    break;
+
+                case JsonTokenType.EndArray:
+                    depth--;
+                    if (depth == 1 && inConnectionsArray)
+                    {
+                        inConnectionsArray = false;
+                        connectionsDone = true;
+                        if (hasUp && hasDown)
+                        {
+                            consumed = (int)reader.BytesConsumed;
+                            state = reader.CurrentState;
+                            return TotalsParseStep.FoundBoth;
+                        }
+                    }
+
+                    break;
+
+                case JsonTokenType.PropertyName:
+                    if (depth == 1)
+                    {
+                        if (reader.ValueTextEquals("uploadTotal"u8))
+                            expecting = 1;
+                        else if (reader.ValueTextEquals("downloadTotal"u8))
+                            expecting = 2;
+                        else if (reader.ValueTextEquals("connections"u8))
+                            expecting = 3;
+                        else
+                            expecting = 0;
+                    }
+
+                    break;
+
+                case JsonTokenType.Number:
+                    if (depth == 1 && expecting is 1 or 2)
+                    {
+                        if (expecting == 1 && reader.TryGetInt64(out long u))
+                        {
+                            upVal = u;
+                            hasUp = true;
+                        }
+                        else if (expecting == 2 && reader.TryGetInt64(out long d))
+                        {
+                            downVal = d;
+                            hasDown = true;
+                        }
+
+                        expecting = 0;
+
+                        if (hasUp && hasDown && connectionsDone)
+                        {
+                            consumed = (int)reader.BytesConsumed;
+                            state = reader.CurrentState;
+                            return TotalsParseStep.FoundBoth;
+                        }
+                    }
+
+                    break;
+
+                case JsonTokenType.Null:
+                    if (depth == 1 && expecting == 3)
+                    {
+                        connectionsDone = true;
+                        expecting = 0;
+                        if (hasUp && hasDown)
+                        {
+                            consumed = (int)reader.BytesConsumed;
+                            state = reader.CurrentState;
+                            return TotalsParseStep.FoundBoth;
+                        }
+                    }
+                    else if (depth == 1)
+                    {
+                        expecting = 0;
+                    }
+
+                    break;
+
+                default:
+                    if (depth == 1)
+                        expecting = 0;
+                    break;
+            }
+        }
+
+        consumed = (int)reader.BytesConsumed;
+        state = reader.CurrentState;
+        return TotalsParseStep.NeedMore;
     }
 
     /// <summary>

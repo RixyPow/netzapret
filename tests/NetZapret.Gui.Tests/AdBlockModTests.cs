@@ -297,7 +297,7 @@ public sealed class AdBlockModTests
         try
         {
             var root = FindRepoRoot();
-            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.1.2.nzmod");
+            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.1.3.nzmod");
             Assert.True(File.Exists(archivePath), $"Не найден архив мода: {archivePath}");
 
             var modsDir = Path.Combine(temp, "mods");
@@ -333,6 +333,11 @@ public sealed class AdBlockModTests
                 Assert.Equal("mod:adblock:adblock", tab.SectionKey);
                 Assert.Equal("dns", tab.Placement?.AnchorSection);
                 Assert.Equal(ModTabPosition.After, tab.Placement?.Position);
+
+                var homeChip = Assert.Single(runtime.ActiveHomeActions, a => a.ModId == "adblock");
+                Assert.Equal("toggle-adblock", homeChip.Action.Id);
+                Assert.NotNull(homeChip.Action.IsActive);
+                Assert.True(homeChip.Action.IsActive());
 
                 var view = runtime.CreateTabView(tab);
                 Assert.NotNull(view);
@@ -416,7 +421,7 @@ public sealed class AdBlockModTests
     {
         var root = FindRepoRoot();
         var catalogPath = Path.Combine(root, "mods", "catalog.json");
-        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.1.2.nzmod");
+        var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.1.3.nzmod");
 
         Assert.True(File.Exists(catalogPath));
         Assert.True(File.Exists(archivePath));
@@ -424,7 +429,7 @@ public sealed class AdBlockModTests
         var mods = ModsCatalog.Parse(File.ReadAllText(catalogPath, Encoding.UTF8));
         var adblock = Assert.Single(mods, m => m.Id == "adblock");
 
-        Assert.Equal("1.1.2", adblock.Version);
+        Assert.Equal("1.1.3", adblock.Version);
         Assert.Equal(ModTrust.Official, adblock.Trust);
         Assert.Equal(1, adblock.ApiVersion);
         Assert.True(adblock.IsCompatible);
@@ -589,7 +594,7 @@ public sealed class AdBlockModTests
         try
         {
             var root = FindRepoRoot();
-            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.1.2.nzmod");
+            var archivePath = Path.Combine(root, "docs", "mods", "adblock-1.1.3.nzmod");
             Assert.True(File.Exists(archivePath), $"Не найден архив мода: {archivePath}");
 
             var modsDir = Path.Combine(temp, "mods");

@@ -50,7 +50,14 @@ public sealed record ModHomeAction(
     string Note,
     ModIcon Icon,
     Action OnClick,
-    string? Tooltip = null);
+    string? Tooltip = null)
+{
+    /// <summary>
+    /// Необязательный опрос состояния вкл/выкл: если задан, плитка на «Главной»
+    /// рисуется как чип-переключатель с живым индикатором активности.
+    /// </summary>
+    public Func<bool>? IsActive { get; init; }
+}
 
 /// <summary>Пункт меню мода в контекстном меню значка в трее.</summary>
 public sealed record ModTrayItem(

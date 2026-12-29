@@ -117,6 +117,185 @@
         <Style x:Key="HomeCard" TargetType="local:Card" BasedOn="{StaticResource Card}">
             <Setter Property="Padding" Value="18,13" />
         </Style>
+
+        <!-- Кликабельная строка параметров подключения в подробном виде (Сервер, DNS, Подписки). -->
+        <Style x:Key="ParamRowButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="6,2" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource Text}" />
+            <Setter Property="FontFamily" Value="{DynamicResource UiFont}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Shape" Background="{TemplateBinding Background}"
+                                CornerRadius="7" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Raised}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Border}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!--
+            Компактный чип-переключатель «боевых ручек» в подробном виде «Главной».
+            Рамка 1,5 (плашки — window.md), сумма полей 16 и 12 (кратно 4 — BorderThicknessTests).
+            Tag="Warn" перекрашивает активную рамку в предупреждающий тон (например, «Всё в VPN»
+            или включённая, но сейчас неактивная защита).
+        -->
+        <Style x:Key="QuickToggleChip" TargetType="ToggleButton">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Foreground" Value="{DynamicResource Text}" />
+            <Setter Property="FontFamily" Value="{DynamicResource UiFont}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="8,6" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Shape" Background="Transparent"
+                                BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
+                                CornerRadius="9" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Raised}" />
+                                <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Muted}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Raised}" />
+                                <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                            </Trigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsChecked" Value="True" />
+                                    <Condition Property="Tag" Value="Warn" />
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Warn}" />
+                            </MultiTrigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.55" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Компактный чип быстрого действия мода внутри «Быстрых переключателей». -->
+        <Style x:Key="ModChipButton" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Foreground" Value="{DynamicResource Text}" />
+            <Setter Property="FontFamily" Value="{DynamicResource UiFont}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="8,6" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Shape" Background="Transparent"
+                                BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
+                                CornerRadius="9" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Raised}" />
+                                <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Muted}" />
+                            </Trigger>
+                            <Trigger Property="Tag" Value="Active">
+                                <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Raised}" />
+                                <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Border}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Малая кнопка копирования рядом с чипом локального прокси (поля 12×8 — кратно 4). -->
+        <Style x:Key="ChipIconButton" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+            <Setter Property="FontSize" Value="13.5" />
+            <Setter Property="Padding" Value="6,4" />
+            <Setter Property="MinWidth" Value="32" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Shape" Background="{DynamicResource Raised}"
+                                BorderBrush="{DynamicResource Border}" BorderThickness="1.5"
+                                CornerRadius="9" Padding="{TemplateBinding Padding}">
+                            <!-- Явный TextBlock с IconFont: общий стиль TextBlock в Controls.xaml иначе перебивает FontFamily на UiFont. -->
+                            <TextBlock Text="{TemplateBinding Content}"
+                                       FontFamily="{DynamicResource IconFont}"
+                                       FontSize="{TemplateBinding FontSize}"
+                                       Foreground="{TemplateBinding Foreground}"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource Muted}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Text}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Border}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Компактная плашка доп. службы в строке движков (TG Proxy, DNS-движок, службы модов). -->
+        <Style x:Key="ExtraServicePill" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="6,2" />
+            <Setter Property="Foreground" Value="{DynamicResource Text}" />
+            <Setter Property="FontFamily" Value="{DynamicResource UiFont}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Shape" Background="{TemplateBinding Background}"
+                                CornerRadius="7" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Raised}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Shape" Property="Background" Value="{DynamicResource Border}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </UserControl.Resources>
 
     <!--
@@ -269,7 +448,7 @@
                                          ToolTip="Состояние, пресет, сервер и режим — остальное, только когда есть что сказать" />
                             <RadioButton x:Name="ViewAdvanced" Style="{StaticResource Segment}" GroupName="HomeView"
                                          Content="Продвинутый" Click="OnHomeView"
-                                         ToolTip="Как раньше: ссылки, параметры подключения, движки, автозапуск, обновление и быстрые действия" />
+                                         ToolTip="Живая скорость и соединения, мгновенная смена сервера, быстрые переключатели обхода, активные службы и диагностика" />
                         </StackPanel>
                     </Border>
 
@@ -407,7 +586,7 @@
                             с трафиком, и без неё карточка дышала бы от «390.4 КБ»
                             к «1.2 ГБ». С 05.11 — узкая: место отдано волне.
                         -->
-                        <Border Grid.Column="1" Margin="0,16" BorderThickness="1.5,0,0,0" BorderBrush="{DynamicResource Border}">
+                        <Border Grid.Column="1" Margin="0,12" BorderThickness="1.5,0,0,0" BorderBrush="{DynamicResource Border}">
                             <StackPanel x:Name="ActionColumn" MinWidth="264" Margin="14,0,14,0" VerticalAlignment="Center">
                                 <!--
                                     Три раздельные кнопки: основное действие («Запустить» залита,
@@ -448,34 +627,43 @@
 
                                 <!--
                                     Счётчики — всегда, а не только при работе (владелец 19.10):
-                                    при остановленных движках — прочерки. Получено и отдано —
-                                    движком туннеля с его запуска; процессор — в долях одного
-                                    ядра: winws2 однопоточный (EngineLoad). С 08.11 здесь только
-                                    получено и отдано, ЦП и память — в нижней строке (Footer);
-                                    с 05.11 по 08.11 — сеткой 2×2 без подписи над числом: колонка
-                                    стала узкой, а карточка не выше 128 — иначе «Главная»
-                                    в не развёрнутом окне владельца уходит под прокрутку
-                                    (HomeFitTests: на 156 страница 666 при видимых 651).
-                                    140 проходило при 125 % впритык (651,2 из 651,2), а при
-                                    100 % строки прочих карточек округляются вверх, и страница
-                                    660 при видимых 652 — так падала сборка на GitHub.
+                                    при остановленных движках — прочерки. В подробном виде — живая
+                                    текущая скорость туннеля и объём с запуска второй приглушённой
+                                    строкой (щелчок меняет местами скорость и итог за сеанс).
                                 -->
-                                <Grid x:Name="Meters" Margin="4,12,4,0"
+                                <Grid x:Name="Meters" Margin="4,8,4,0" Background="Transparent"
+                                      MouseLeftButtonUp="OnMetersClick"
                                       MaxWidth="{Binding ActualWidth, ElementName=EngineButtons}">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
 
                                     <TextBlock x:Name="DownMeter" Grid.Row="0" Grid.Column="0" FontSize="14" Background="Transparent"
+                                               TextTrimming="CharacterEllipsis"
                                                ToolTip="Получено через движок туннеля с его запуска. В «Гибриде» — то, что пришло из туннеля; в «Туннеле» — всё, включая «напрямую».">
                                         <Run Text="↓ " Foreground="{DynamicResource Muted}" /><Run x:Name="DownValue" Text="—" />
                                     </TextBlock>
                                     <TextBlock x:Name="UpMeter" Grid.Row="0" Grid.Column="1" FontSize="14" Background="Transparent"
+                                               TextTrimming="CharacterEllipsis"
                                                ToolTip="Отдано через движок туннеля с его запуска. В «Гибриде» — то, что ушло в туннель; в «Туннеле» — всё, включая «напрямую».">
                                         <Run Text="↑ " Foreground="{DynamicResource Muted}" /><Run x:Name="UpValue" Text="—" />
                                     </TextBlock>
 
+                                    <TextBlock x:Name="DownSubMeter" Grid.Row="1" Grid.Column="0" FontSize="11" Margin="0,2,0,0"
+                                               Foreground="{DynamicResource Muted}" Background="Transparent"
+                                               TextTrimming="CharacterEllipsis" Visibility="Collapsed">
+                                        <Run Text="↓ " /><Run x:Name="DownSubValue" Text="—" />
+                                    </TextBlock>
+                                    <TextBlock x:Name="UpSubMeter" Grid.Row="1" Grid.Column="1" FontSize="11" Margin="0,2,0,0"
+                                               Foreground="{DynamicResource Muted}" Background="Transparent"
+                                               TextTrimming="CharacterEllipsis" Visibility="Collapsed">
+                                        <Run Text="↑ " /><Run x:Name="UpSubValue" Text="—" />
+                                    </TextBlock>
                                 </Grid>
                             </StackPanel>
                         </Border>
@@ -636,54 +824,98 @@
                     </local:Card>
 
                     <!--
-                        Подробный вид: параметры подключения строками — сервер, DNS
-                        и подписки, как было до 11.11. Только показ: правка — в своих
-                        разделах. Стоит в той же клетке, что «Сервер» простого вида.
+                        Подробный вид: живые параметры подключения — сервер с мгновенным
+                        выбором и задержкой, кликабельные DNS и подписки с предупреждением
+                        о сроке/квоте. Стоит в той же клетке, что «Сервер» простого вида.
                     -->
                     <local:Card Grid.Column="2" x:Name="ParamsCard" Style="{StaticResource HomeCard}"
                                 Visibility="Collapsed">
                         <StackPanel>
-                            <TextBlock Text="Параметры подключения" Style="{StaticResource Caption}" FontSize="12.5" />
-
-                            <Grid Margin="0,12,0,0">
+                            <Grid>
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="26" />
-                                    <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
-                                </Grid.RowDefinitions>
-
-                                <TextBlock Grid.Row="0" Style="{StaticResource LineGlyph}" Text="&#xE8CE;" Margin="0,0,0,7" />
-                                <TextBlock Grid.Row="0" Grid.Column="1" Style="{StaticResource Caption}" Text="Сервер"
-                                           Margin="0,0,14,7" VerticalAlignment="Center" />
-                                <!-- Флаг выхода — фоном слоя (FlagImages): Windows флагов не рисует. -->
-                                <Grid Grid.Row="0" Grid.Column="2" Margin="0,0,0,7">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <Border x:Name="ParamsFlag" Width="22" Height="15" CornerRadius="3" Margin="0,0,8,0"
-                                            VerticalAlignment="Center" Visibility="Collapsed" />
-                                    <TextBlock Grid.Column="1" x:Name="ParamsServer" Text="—"
-                                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                </Grid>
-
-                                <TextBlock Grid.Row="1" Style="{StaticResource LineGlyph}" Text="&#xE774;" Margin="0,0,0,7" />
-                                <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource Caption}" Text="DNS"
-                                           Margin="0,0,14,7" VerticalAlignment="Center" />
-                                <TextBlock Grid.Row="1" Grid.Column="2" x:Name="DnsValue" Text="—" Margin="0,0,0,7"
-                                           Background="Transparent" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-
-                                <TextBlock Grid.Row="2" Style="{StaticResource LineGlyph}" Text="&#xE7C3;" />
-                                <TextBlock Grid.Row="2" Grid.Column="1" Style="{StaticResource Caption}" Text="Подписки"
-                                           Margin="0,0,14,0" VerticalAlignment="Center" />
-                                <TextBlock Grid.Row="2" Grid.Column="2" x:Name="SubscriptionValue" Text="—"
-                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                <TextBlock Text="Параметры подключения" Style="{StaticResource Caption}" FontSize="12.5" />
+                                <TextBlock Grid.Column="1" x:Name="ParamsNotice" Style="{StaticResource Caption}" FontSize="11.5"
+                                           Foreground="{DynamicResource Accent}" Margin="8,0,0,0"
+                                           TextTrimming="CharacterEllipsis" MaxWidth="220" Visibility="Collapsed" />
                             </Grid>
+
+                            <StackPanel Margin="0,9,0,0">
+                                <Button x:Name="ServerParamButton" Style="{StaticResource ParamRowButton}"
+                                        Margin="-6,0,-6,2" Click="OnServerMenu"
+                                        ToolTip="Нажмите, чтобы переключить выход без перезапуска движков">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="24" />
+                                            <ColumnDefinition Width="76" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Style="{StaticResource LineGlyph}" Text="&#xE8CE;" />
+                                        <TextBlock Grid.Column="1" Style="{StaticResource Caption}" Text="Сервер" VerticalAlignment="Center" />
+                                        <!-- Флаг выхода — фоном слоя (FlagImages): Windows флагов не рисует. -->
+                                        <Grid Grid.Column="2" VerticalAlignment="Center">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <Border x:Name="ParamsFlag" Width="22" Height="15" CornerRadius="3" Margin="0,0,8,0"
+                                                    VerticalAlignment="Center" Visibility="Collapsed" />
+                                            <TextBlock Grid.Column="1" x:Name="ParamsServer" Text="—"
+                                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                        </Grid>
+                                        <TextBlock Grid.Column="3" x:Name="ParamsLatency" FontSize="11.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Accent}" Margin="8,0,0,0"
+                                                   VerticalAlignment="Center" Visibility="Collapsed" />
+                                        <TextBlock Grid.Column="4" FontFamily="{DynamicResource IconFont}" FontSize="10"
+                                                   Foreground="{DynamicResource Muted}" Text="&#xE70D;"
+                                                   Margin="6,1,0,0" VerticalAlignment="Center" />
+                                    </Grid>
+                                </Button>
+
+                                <Button x:Name="DnsParamButton" Style="{StaticResource ParamRowButton}"
+                                        Margin="-6,0,-6,2" Click="OnDnsParamClick"
+                                        ToolTip="Открыть раздел «DNS»">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="24" />
+                                            <ColumnDefinition Width="76" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Style="{StaticResource LineGlyph}" Text="&#xE774;" />
+                                        <TextBlock Grid.Column="1" Style="{StaticResource Caption}" Text="DNS" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="2" x:Name="DnsValue" Text="—"
+                                                   Background="Transparent" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                    </Grid>
+                                </Button>
+
+                                <Button x:Name="SubscriptionParamButton" Style="{StaticResource ParamRowButton}"
+                                        Margin="-6,0,-6,0" Click="OnSubscriptionParamClick"
+                                        ToolTip="Открыть раздел «VPN»">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="24" />
+                                            <ColumnDefinition Width="76" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Style="{StaticResource LineGlyph}" Text="&#xE7C3;" />
+                                        <TextBlock Grid.Column="1" Style="{StaticResource Caption}" Text="Подписки" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="2" x:Name="SubscriptionValue" Text="—"
+                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                        <Border Grid.Column="3" x:Name="SubscriptionAlertBadge" CornerRadius="6"
+                                                Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Warn}"
+                                                BorderThickness="1.5" Visibility="Collapsed">
+                                            <TextBlock x:Name="SubscriptionAlertText" FontSize="11" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource Warn}" />
+                                        </Border>
+                                    </Grid>
+                                </Button>
+                            </StackPanel>
                         </StackPanel>
                     </local:Card>
                 </Grid>
@@ -881,6 +1113,10 @@
                                        TextWrapping="Wrap" TextTrimming="CharacterEllipsis" LineHeight="16"
                                        LineStackingStrategy="BlockLineHeight" MaxHeight="32" Margin="0,0,14,0" />
 
+                            <!-- Дополнительные запущенные службы (TG Proxy, DNS-движок, DNSCrypt, службы модов) — в подробном виде, когда нет оговорки режима. -->
+                            <WrapPanel x:Name="ExtraServicesPanel" Orientation="Horizontal" VerticalAlignment="Center"
+                                       ClipToBounds="True" Margin="-4,0,14,0" Visibility="Collapsed" />
+
                             <Grid x:Name="EngineChips" Grid.Column="1" VerticalAlignment="Center">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition x:Name="DesyncChipColumn" Width="Auto" />
@@ -937,74 +1173,100 @@
                            Margin="4,10,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
 
                 <!--
-                    Автозапуск и обновление — рядом, как в макете 30.09; в подробном
-                    виде. В простом автозапуска здесь нет (он в «Ещё»), а обновление —
-                    только пока идёт установка или она не удалась: ход закачки
-                    и ошибка (UpdatePanel). Найденную версию объявляет карточка
-                    наверху (UpdateCard), проверка руками есть и в «Ещё → Обслуживание».
+                    Быстрые переключатели («боевые ручки») в подробном виде вместо
+                    редко используемого ряда «Автозапуск + Обновление» (оба есть в «Ещё»,
+                    проверка обновления — кнопкой внизу и в «…», а UpdatePanel появляется
+                    на время закачки или ошибки в обоих видах).
                 -->
-                <Grid Grid.Row="13" x:Name="SettingsRow" Margin="0,8,0,0">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition x:Name="SettingsGap" Width="14" />
-                        <ColumnDefinition x:Name="SettingsRightCol" Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition x:Name="SettingsGapRow" Height="0" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
+                <StackPanel Grid.Row="13" x:Name="SettingsRow" Margin="0,8,0,0">
+                    <local:Card x:Name="QuickControlsCard" Style="{StaticResource HomeCard}" Padding="16,10" Visibility="Collapsed">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
 
-                    <local:Card Grid.Column="0" x:Name="AutostartCard" Style="{StaticResource HomeCard}" Visibility="Collapsed">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-
-                            <Border Grid.Column="0" Style="{StaticResource IconTile}" Margin="0,0,14,0">
-                                <TextBlock Style="{StaticResource TileGlyph}" Text="&#xE945;" />
-                            </Border>
-
-                            <StackPanel Grid.Column="1" Margin="0,0,12,0">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="Автозапуск" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center" />
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="Быстрые переключатели" Style="{StaticResource Caption}" FontSize="12.5" VerticalAlignment="Center" />
                                     <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                    Content="Задача планировщика с правами администратора — запроса UAC при входе нет. Поднимает то же, что кнопка «Запустить»." />
+                                                    Content="Частые настройки обхода и установленных модов.&#x0a;&#x0a;Прокси Telegram в режиме «без движков» и моды срабатывают сразу, настройки движков — после их перезапуска." />
                                 </StackPanel>
 
-                                <!--
-                                    Что поднимется при входе или, когда с задачей не всё ясно
-                                    (проверяется, не читается, устарела), — что с ней (Autostart).
-                                -->
-                                <TextBlock x:Name="AutostartValue" Margin="0,5,0,0" TextWrapping="Wrap">
-                                    <TextBlock.Style>
-                                        <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
-                                            <Style.Triggers>
-                                                <Trigger Property="Text" Value="">
-                                                    <Setter Property="Visibility" Value="Collapsed" />
-                                                </Trigger>
-                                                <Trigger Property="Text" Value="{x:Null}">
-                                                    <Setter Property="Visibility" Value="Collapsed" />
-                                                </Trigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </TextBlock.Style>
-                                </TextBlock>
-                            </StackPanel>
+                                <TextBlock Grid.Column="1" x:Name="QuickControlsNotice" Style="{StaticResource Caption}"
+                                           FontSize="11.5" Foreground="{DynamicResource Accent}"
+                                           HorizontalAlignment="Right" VerticalAlignment="Center"
+                                           Margin="12,0,0,0" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                            </Grid>
 
-                            <!--
-                                Положение ставится по ответу планировщика, не по щелчку:
-                                отказал планировщик — выключатель вернётся.
-                            -->
-                            <ToggleButton Grid.Column="2" x:Name="AutostartSwitch" Style="{StaticResource Switch}"
-                                          Click="OnAutostart" VerticalAlignment="Top" />
-                        </Grid>
+                            <WrapPanel x:Name="QuickControlsWrap" Orientation="Horizontal" Margin="0,0,-6,-6">
+                                <ToggleButton x:Name="QuickGameFilterChip" Style="{StaticResource QuickToggleChip}"
+                                              Margin="0,0,6,6" Click="OnQuickGameFilter"
+                                              ToolTip="Game filter: расширяет перехват десинка на игровые TCP/UDP-порты (1024–65535). По умолчанию выключен.">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Ellipse x:Name="QuickGameFilterDot" Width="7" Height="7" VerticalAlignment="Center" Fill="{DynamicResource Faint}" Margin="0,0,6,0" />
+                                        <TextBlock Text="Game filter" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </ToggleButton>
+
+                                <ToggleButton x:Name="QuickTgProxyChip" Style="{StaticResource QuickToggleChip}"
+                                              Margin="0,0,6,6" Click="OnQuickTgProxy"
+                                              ToolTip="Прокси Telegram (tg-ws-proxy): обход блокировки Telegram Desktop через WebSocket.">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Ellipse x:Name="QuickTgProxyDot" Width="7" Height="7" VerticalAlignment="Center" Fill="{DynamicResource Faint}" Margin="0,0,6,0" />
+                                        <TextBlock Text="TG Proxy" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </ToggleButton>
+
+                                <StackPanel Orientation="Horizontal" Margin="0,0,6,6">
+                                    <ToggleButton x:Name="QuickLocalProxyChip" Style="{StaticResource QuickToggleChip}"
+                                                  Click="OnQuickLocalProxy"
+                                                  ToolTip="Локальный SOCKS5/HTTP-прокси туннеля: приложения с прописанным прокси пойдут через VPN.">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Ellipse x:Name="QuickLocalProxyDot" Width="7" Height="7" VerticalAlignment="Center" Fill="{DynamicResource Faint}" Margin="0,0,6,0" />
+                                            <TextBlock x:Name="QuickLocalProxyText" Text="Прокси :2080" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </ToggleButton>
+                                    <Button x:Name="QuickLocalProxyCopy" Style="{StaticResource ChipIconButton}"
+                                            Content="&#xE8C8;" Margin="4,0,0,0" Click="OnQuickLocalProxyCopy"
+                                            Visibility="Collapsed" ToolTip="Скопировать адрес socks5://127.0.0.1:2080" />
+                                </StackPanel>
+
+                                <ToggleButton x:Name="QuickDnsGuardChip" Style="{StaticResource QuickToggleChip}"
+                                              Margin="0,0,6,6" Click="OnQuickDnsGuard"
+                                              ToolTip="Защита от утечки DNS (WFP): блокирует открытые DNS-запросы (порт 53) мимо движка sing-box.">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Ellipse x:Name="QuickDnsGuardDot" Width="7" Height="7" VerticalAlignment="Center" Fill="{DynamicResource Faint}" Margin="0,0,6,0" />
+                                        <TextBlock Text="Щит DNS" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </ToggleButton>
+
+                                <ToggleButton x:Name="QuickKillSwitchChip" Style="{StaticResource QuickToggleChip}"
+                                              Margin="0,0,6,6" Click="OnQuickKillSwitch"
+                                              ToolTip="Kill switch (WFP): при падении туннеля закрывает выход в сеть, чтобы не раскрыть домашний адрес.">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Ellipse x:Name="QuickKillSwitchDot" Width="7" Height="7" VerticalAlignment="Center" Fill="{DynamicResource Faint}" Margin="0,0,6,0" />
+                                        <TextBlock Text="Kill switch" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </ToggleButton>
+
+                                <ToggleButton x:Name="QuickAllVpnChip" Style="{StaticResource QuickToggleChip}"
+                                              Margin="0,0,6,6" Click="OnQuickAllVpn"
+                                              ToolTip="Всё в VPN («Игнорировать исключения»): временно направляет весь трафик через туннель, включая российские сервисы и десинк.">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Ellipse x:Name="QuickAllVpnDot" Width="7" Height="7" VerticalAlignment="Center" Fill="{DynamicResource Faint}" Margin="0,0,6,0" />
+                                        <TextBlock Text="Всё в VPN" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </ToggleButton>
+
+                                <!-- Чипы быстрых действий активных модов в той же строке (переносятся автоматически при нехватке ширины). -->
+                                <WrapPanel x:Name="ModHomeActions" Orientation="Horizontal" Visibility="Collapsed" />
+                            </WrapPanel>
+                        </StackPanel>
                     </local:Card>
 
-                    <views:UpdatePanel Grid.Column="2" x:Name="Updates" />
-                </Grid>
+                    <views:UpdatePanel x:Name="Updates" Margin="0,8,0,0" />
+                </StackPanel>
 
                 <!--
                     Быстрые действия (макет 30.09) — в подробном виде: переходы
@@ -1044,20 +1306,12 @@
                     </Button>
                 </Grid>
 
-                <!-- Быстрые действия активных модов; когда их нет — скрыто и высоты не занимает. -->
-                <WrapPanel Grid.Row="16" x:Name="ModHomeActions" Margin="0,8,0,0" Visibility="Collapsed" />
-
                 <!--
-                    Строка внизу. Нагрузка движков — в обоих видах (с 08.11 здесь,
-                    а не в карточке состояния: место крупной кнопке). Состояние
-                    с длительностью, режим и пресет и время сборки конфига туннеля —
-                    только в подробном: в простом они видны карточками выше,
-                    а время сборки — в «Диагностике».
-                -->
-                <!--
-                    В простом виде (макет владельца, 11.11) — без карточки и рамки:
-                    нагрузка слева, справа рамкой «Собрать отчёт для разбора» — тот же
-                    отчёт, что в «Диагностике» (ReportMaker). Итог — строкой рядом.
+                    Строка внизу. В подробном виде — недублирующая телеметрия (живые
+                    соединения туннеля и активные щиты), нагрузка движков, время сборки
+                    конфига и компактные кнопки «Обновление» и «Отчёт».
+                    В простом виде (макет владельца, 11.11) — нагрузка слева, справа
+                    «Обновление» и «Собрать отчёт для разбора».
                 -->
                 <Grid Grid.Row="18" x:Name="Footer" Margin="4,10,0,0">
                     <Grid.ColumnDefinitions>
@@ -1065,36 +1319,37 @@
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
-                    <StackPanel Grid.Column="0" x:Name="FooterStatePanel" Orientation="Horizontal" Margin="0,0,16,0" Visibility="Collapsed">
+                    <StackPanel Grid.Column="0" x:Name="FooterStatePanel" Orientation="Horizontal" Margin="0,0,14,0" Visibility="Collapsed">
                         <Ellipse x:Name="FooterDot" Width="8" Height="8" VerticalAlignment="Center"
                                  Fill="{DynamicResource Faint}" />
-                        <TextBlock x:Name="FooterState" Style="{StaticResource Caption}" Margin="8,0,0,0" />
+                        <TextBlock x:Name="FooterState" Style="{StaticResource Caption}" Margin="8,0,0,0"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
 
                     <StackPanel Grid.Column="1" x:Name="FooterMeters" Orientation="Horizontal" VerticalAlignment="Center">
                         <TextBlock x:Name="CpuMeter" Style="{StaticResource Caption}" Background="Transparent">
                             <Run Text="ЦП " /><Run x:Name="CpuValue" Text="—" Foreground="{DynamicResource Text}" />
                         </TextBlock>
-                        <TextBlock x:Name="RamMeter" Style="{StaticResource Caption}" Background="Transparent" Margin="16,0,0,0">
+                        <TextBlock x:Name="RamMeter" Style="{StaticResource Caption}" Background="Transparent" Margin="14,0,0,0">
                             <Run Text="Память " /><Run x:Name="RamValue" Text="—" Foreground="{DynamicResource Text}" />
                         </TextBlock>
                     </StackPanel>
 
-                    <TextBlock Grid.Column="2" x:Name="FooterConfig" Style="{StaticResource Caption}" Margin="24,0,0,0"
-                               Visibility="Collapsed" />
+                    <TextBlock Grid.Column="2" x:Name="FooterConfig" Style="{StaticResource Caption}" Margin="16,0,0,0"
+                               VerticalAlignment="Center" Background="Transparent" Visibility="Collapsed" />
 
-                    <TextBlock Grid.Column="2" x:Name="ReportNote" Style="{StaticResource Caption}" Margin="16,0,12,0"
-                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="420"
+                    <TextBlock Grid.Column="3" x:Name="ReportNote" Style="{StaticResource Caption}" Margin="12,0,10,0"
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="320"
                                Visibility="Collapsed" />
 
                     <!--
-                        «Обновление» — слева от отчёта (12.11, владелец): то же окно
-                        обновления, что «Проверить» подробного вида, — и когда ставить
-                        нечего, с чейнджлогом последней версии.
+                        В простом виде — «Обновление» и «Собрать отчёт для разбора» (12.11).
+                        В подробном — компактные «Обновление» и «Отчёт» (плюс те же действия в «…»).
                     -->
-                    <StackPanel Grid.Column="3" Orientation="Horizontal">
+                    <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button x:Name="HomeUpdateButton" Style="{StaticResource Ghost}" Margin="0,0,8,0"
                                 Content="Обновление" local:ButtonGlyph.Lead="&#xE895;" Click="OnHomeUpdate"
                                 Visibility="Collapsed" ToolTip="Спросить GitHub о новой версии и открыть окно обновления" />
@@ -1102,6 +1357,14 @@
                                 Content="Собрать отчёт для разбора" local:ButtonGlyph.Lead="&#xE896;" Click="OnReport"
                                 Visibility="Collapsed"
                                 ToolTip="Журналы, настройки, свои маршруты и последняя проверка блокировок одним архивом — для сообщения о неполадке. Ссылки подписок, ключи серверов и имя учётной записи Windows вычищаются." />
+
+                        <Button x:Name="AdvUpdateButton" Style="{StaticResource Ghost}" Padding="10,4" FontSize="12" Margin="12,0,6,0"
+                                Content="Обновление" local:ButtonGlyph.Lead="&#xE895;" Click="OnHomeUpdate"
+                                Visibility="Collapsed" ToolTip="Проверить новую версию на GitHub" />
+                        <Button x:Name="AdvReportButton" Style="{StaticResource Ghost}" Padding="10,4" FontSize="12"
+                                Content="Отчёт" local:ButtonGlyph.Lead="&#xE896;" Click="OnReport"
+                                Visibility="Collapsed"
+                                ToolTip="Собрать отчёт для разбора (секреты и ключи вычищаются)" />
                     </StackPanel>
                 </Grid>
 

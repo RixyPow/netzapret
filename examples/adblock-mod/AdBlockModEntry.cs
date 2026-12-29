@@ -104,6 +104,8 @@ public sealed class AdBlockModEntry : IMod
             OnClick: () => _ = ToggleEnabledAsync(!_settings.Enabled),
             Icon: ModIcon.FromGlyph("\uE7E8")));
 
+        TryRegisterHomeAction(context, shieldIcon);
+
         context.RegisterDoctorCheck("AdBlock (DNS)", RunDoctorCheck);
         TrySetNeedsDnsEngine(context, _settings.Enabled);
         TryRegisterAutomationActions(context);
@@ -358,6 +360,40 @@ public sealed class AdBlockModEntry : IMod
                 return new ModAutomationActionResult(ok, message, NeedsRestart: needsRestart);
             }));
     }
+
+    private void TryRegisterHomeAction(IModContext context, ModIcon shieldIcon)
+    {
+        try
+        {
+            RegisterHomeActionWithToggle(context, shieldIcon);
+        }
+        catch (MissingMethodException)
+        {
+            context.RegisterHomeAction(new ModHomeAction(
+                Id: "toggle-adblock",
+                Title: "AdBlock",
+                Note: "Вкл / выкл DNS-блокировщик",
+                Icon: shieldIcon,
+                OnClick: () => _ = ToggleEnabledAsync(!_settings.Enabled),
+                Tooltip: "Быстрое включение и отключение AdBlock (DNS)"));
+        }
+        catch (TypeLoadException)
+        {
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void RegisterHomeActionWithToggle(IModContext context, ModIcon shieldIcon) =>
+        context.RegisterHomeAction(new ModHomeAction(
+            Id: "toggle-adblock",
+            Title: "AdBlock",
+            Note: "Вкл / выкл DNS-блокировщик",
+            Icon: shieldIcon,
+            OnClick: () => _ = ToggleEnabledAsync(!_settings.Enabled),
+            Tooltip: "Быстрое включение и отключение AdBlock (DNS)")
+        {
+            IsActive = () => _settings.Enabled,
+        });
 
     private void TrySetNeedsDnsEngine(IModContext context, bool required)
     {

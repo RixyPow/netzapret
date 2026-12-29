@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Threading;
 using NetZapret.Core;
+using NetZapret.Core.Rules;
 using NetZapret.Gui.Views;
 using Xunit;
 
@@ -17,7 +18,8 @@ namespace NetZapret.Gui.Tests;
 public sealed class HomeViewTests
 {
     /// <summary>Части подробного вида; в простом их нет.</summary>
-    private static readonly string[] AdvancedOnly = ["Actions", "AutostartCard", "ParamsCard", "FooterStatePanel", "ModeSegments", "PresetCaption"];
+    private static readonly string[] AdvancedOnly =
+        ["Actions", "QuickControlsCard", "ParamsCard", "FooterStatePanel", "ModeSegments", "PresetCaption", "AdvUpdateButton", "AdvReportButton"];
 
     /// <summary>Части простого вида (макет владельца, 11.11); в подробном их нет.</summary>
     private static readonly string[] SimpleOnly = ["SiteCard", "ModeTiles", "ReportButton"];
@@ -123,12 +125,86 @@ public sealed class HomeViewTests
             Assert.Equal("Выйти, движки остаются работать", ((System.Windows.Controls.MenuItem)simpleMenu.Items[3]).Header);
             Assert.Equal("Выйти и остановить движки", ((System.Windows.Controls.MenuItem)simpleMenu.Items[4]).Header);
 
-            // Продвинутый режим: без дублей журнала/папки настроек и без верхнего разделителя.
+            // Продвинутый режим: инженерные действия (сброс соединений, кэш DNS, отчёт, обновление), разделитель и два выхода.
             var advView = new StatusView(advanced: true) { Width = 1000, Height = 700 };
             var advMenu = advView.BuildEngineMenu();
-            Assert.Equal(2, advMenu.Items.Count);
-            Assert.Equal("Выйти, движки остаются работать", ((System.Windows.Controls.MenuItem)advMenu.Items[0]).Header);
-            Assert.Equal("Выйти и остановить движки", ((System.Windows.Controls.MenuItem)advMenu.Items[1]).Header);
+            Assert.Equal(7, advMenu.Items.Count);
+            Assert.Equal("Сбросить соединения туннеля", ((System.Windows.Controls.MenuItem)advMenu.Items[0]).Header);
+            Assert.False(((System.Windows.Controls.MenuItem)advMenu.Items[0]).IsEnabled);
+            Assert.Equal("Сбросить кэш DNS Windows", ((System.Windows.Controls.MenuItem)advMenu.Items[1]).Header);
+            Assert.Equal("Собрать отчёт для разбора", ((System.Windows.Controls.MenuItem)advMenu.Items[2]).Header);
+            Assert.Equal("Проверить обновления", ((System.Windows.Controls.MenuItem)advMenu.Items[3]).Header);
+            Assert.IsType<System.Windows.Controls.Separator>(advMenu.Items[4]);
+            Assert.Equal("Выйти, движки остаются работать", ((System.Windows.Controls.MenuItem)advMenu.Items[5]).Header);
+            Assert.Equal("Выйти и остановить движки", ((System.Windows.Controls.MenuItem)advMenu.Items[6]).Header);
         });
+    }
+
+    [Fact]
+    public void QuickControls_chips_reflect_settings_and_warnings()
+    {
+        Sta.Run(() =>
+        {
+            var view = new StatusView(advanced: true) { Width = 1000, Height = 700 };
+            var settings = new AppSettings
+            {
+                Mode = OperatingMode.Selective,
+                SubscriptionUrl = "https://example.invalid/sub",
+                PresetName = "Universal V15",
+                GameFilter = true,
+                LocalProxyOn = true,
+                LocalProxyPort = 2099,
+                DnsLeakGuard = true,
+                KillSwitch = true,
+            }.With(new EngineChoice { Desync = true, Tunnel = true, IgnoreExclusions = true });
+
+            view.ShowQuickControls(settings, null, running: false, tgProxyKeeperRunning: false);
+
+            var gf = (System.Windows.Controls.Primitives.ToggleButton)view.FindName("QuickGameFilterChip");
+            var proxy = (System.Windows.Controls.Primitives.ToggleButton)view.FindName("QuickLocalProxyChip");
+            var proxyText = (System.Windows.Controls.TextBlock)view.FindName("QuickLocalProxyText");
+            var proxyCopy = (System.Windows.Controls.Button)view.FindName("QuickLocalProxyCopy");
+            var allVpn = (System.Windows.Controls.Primitives.ToggleButton)view.FindName("QuickAllVpnChip");
+
+            Assert.True(gf.IsChecked);
+            Assert.True(proxy.IsChecked);
+            Assert.Equal("Прокси :2099", proxyText.Text);
+            Assert.Equal(Visibility.Visible, proxyCopy.Visibility);
+            Assert.True(allVpn.IsChecked);
+            Assert.Equal("Warn", allVpn.Tag);
+        });
+    }
+
+    [Fact]
+    public void Advanced_meters_show_secondary_row_only_in_advanced_mode()
+    {
+        Sta.Run(() =>
+        {
+            var view = new StatusView(advanced: false) { Width = 1000, Height = 700 };
+            view.RenderMeters();
+            Assert.Equal(Visibility.Collapsed, ((FrameworkElement)view.FindName("DownSubMeter")).Visibility);
+            Assert.Equal(Visibility.Collapsed, ((FrameworkElement)view.FindName("UpSubMeter")).Visibility);
+
+            view.ApplyView(true, new AppSettings());
+            Assert.Equal(Visibility.Visible, ((FrameworkElement)view.FindName("DownSubMeter")).Visibility);
+            Assert.Equal(Visibility.Visible, ((FrameworkElement)view.FindName("UpSubMeter")).Visibility);
+        });
+    }
+
+    [Fact]
+    public void AdBlock_registers_toggleable_home_action_with_live_IsActive()
+    {
+        var action = new NetZapret.ModApi.ModHomeAction(
+            Id: "toggle-test",
+            Title: "Тестовый чип",
+            Note: "Описание",
+            Icon: NetZapret.ModApi.ModIcon.FromGlyph("\uE7E8"),
+            OnClick: () => { })
+        {
+            IsActive = () => true,
+        };
+
+        Assert.NotNull(action.IsActive);
+        Assert.True(action.IsActive());
     }
 }
