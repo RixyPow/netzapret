@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Forms;
 using System.Windows.Threading;
 using NetZapret.Core;
+using NetZapret.Core.Profiles;
 using NetZapret.Supervisor;
 using Application = System.Windows.Application;
 
@@ -446,13 +447,20 @@ internal sealed class TrayIcon : IDisposable
                 var status = TrayStatus.FromState(state, alive, busy, stopping);
 
                 AppSettings? settings = null;
+                IReadOnlyList<NetworkProfileSummary>? profiles = null;
                 if (menuVisible)
                 {
                     try { settings = AppSettings.Load(AppSettings.DefaultPath); }
                     catch (Exception) { }
+
+                    if (NetworkProfileStore.HasStoredProfiles())
+                    {
+                        try { profiles = NetworkProfileStore.ListSummaries(settings); }
+                        catch (Exception) { }
+                    }
                 }
 
-                return (notice, state, alive, status, settings);
+                return (notice, state, alive, status, settings, profiles);
             });
 
             // Если пока шёл опрос, уже пришёл более свежий Update (например immediate),
@@ -488,7 +496,7 @@ internal sealed class TrayIcon : IDisposable
             // Меню перерисовывается, только пока его видно: спрятанному
             // незачем, а открытое обязано показывать живое состояние.
             if (_menu is { IsVisible: true })
-                _menu.Render(status, snapshot.settings);
+                _menu.Render(status, snapshot.settings, snapshot.profiles);
 
             // Подсказка ограничена шестьюдесятью тремя знаками: Windows режет
             // длиннее молча, поэтому здесь коротко и по делу. Пишем только при
@@ -528,11 +536,18 @@ internal sealed class TrayIcon : IDisposable
         {
             var status = _lastStatus ?? TrayStatus.Read(_busy, _stopping);
             AppSettings? settings = null;
+            IReadOnlyList<NetworkProfileSummary>? profiles = null;
             try { settings = NetZapret.Core.AppSettings.Load(NetZapret.Core.AppSettings.DefaultPath); }
             catch (Exception) { }
 
-            _menu ??= new TrayMenu(Toggle, ChooseMode, Show, Quit);
-            _menu.Render(status, settings);
+            if (NetworkProfileStore.HasStoredProfiles())
+            {
+                try { profiles = NetworkProfileStore.ListSummaries(settings); }
+                catch (Exception) { }
+            }
+
+            _menu ??= new TrayMenu(Toggle, ChooseMode, Show, Quit, ChooseProfile);
+            _menu.Render(status, settings, profiles);
 
             try
             {
@@ -548,8 +563,8 @@ internal sealed class TrayIcon : IDisposable
                 // состояния, так что его не жалко собрать заново.
                 Discard(_menu);
 
-                _menu = new TrayMenu(Toggle, ChooseMode, Show, Quit);
-                _menu.Render(status, settings);
+                _menu = new TrayMenu(Toggle, ChooseMode, Show, Quit, ChooseProfile);
+                _menu.Render(status, settings, profiles);
                 _menu.PopUp(settings);
             }
 
@@ -641,6 +656,33 @@ internal sealed class TrayIcon : IDisposable
         catch (Exception)
         {
             // Разбор — в окне: там есть куда написать причину.
+        }
+        finally
+        {
+            _busy = false;
+            Update(immediate: true);
+        }
+    }
+
+    /// <summary>Переключение профиля сети из меню трея: сохраняет текущий, применяет выбранный и перезапускает работающие движки.</summary>
+    private async void ChooseProfile(string profileId)
+    {
+        if (_busy)
+            return;
+
+        _busy = true;
+        Update(immediate: true);
+
+        try
+        {
+            await NetworkProfilesRuntime.SwitchAsync(
+                profileId,
+                restartEnginesIfRunning: true,
+                sourceLabel: "меню трея");
+        }
+        catch (Exception)
+        {
+            // Подробности пишутся в журнал; окно покажет причину при открытии.
         }
         finally
         {

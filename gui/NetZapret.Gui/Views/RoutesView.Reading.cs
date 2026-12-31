@@ -1,6 +1,7 @@
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using NetZapret.Core;
+using NetZapret.Core.Profiles;
 using NetZapret.Core.Programs;
 using NetZapret.Core.Rules;
 using NetZapret.Core.Services;
@@ -20,7 +21,9 @@ internal readonly record struct RoutesStamp(
     DateTime PresetUtc,
     long PresetLength,
     DateTime OwnDirUtc,
-    DateTime ProgramsDirUtc);
+    DateTime ProgramsDirUtc,
+    DateTime ProfilesIndexUtc,
+    long ProfilesIndexLength);
 
 /// <summary>
 /// Всё, что «Маршруты» читают с диска для одной пересборки, — прочитанное в фоне.
@@ -43,6 +46,7 @@ internal sealed record RoutesData(
     IReadOnlyDictionary<string, (IReadOnlyList<string> Zones, int AddressCount)> OwnListsInfo,
     IReadOnlyDictionary<string, IReadOnlyList<string>> ProgramListLines,
     IReadOnlyDictionary<string, BitmapSource?> ProgramIconsByKey,
+    IReadOnlyList<NetworkProfileSummary> Profiles,
     string? PresetPath,
     RoutesStamp Stamp,
     DateTime ReadAtUtc);
@@ -327,13 +331,15 @@ public partial class RoutesView
         var (rUtc, rLen) = FileStamp(UserRulesFile.DefaultPath);
         var (hUtc, hLen) = FileStamp(HostsFile.DefaultPath);
         var (pUtc, pLen) = FileStamp(presetPath);
+        var (prUtc, prLen) = FileStamp(NetworkProfileStore.IndexPath());
         return new RoutesStamp(
             sUtc, sLen,
             rUtc, rLen,
             hUtc, hLen,
             pUtc, pLen,
             DirStamp(System.IO.Path.Combine("config", "lists", "own")),
-            DirStamp(System.IO.Path.Combine("config", "lists", "programs")));
+            DirStamp(System.IO.Path.Combine("config", "lists", "programs")),
+            prUtc, prLen);
     }
 
     /// <summary>Читает всё для пересборки — без обращения к окну.</summary>
@@ -489,10 +495,20 @@ public partial class RoutesView
             shadowReport = RouteShadowReport.Empty;
         }
 
+        IReadOnlyList<NetworkProfileSummary> profiles;
+        try
+        {
+            profiles = NetworkProfileStore.ListSummaries(settings, userRules.Entries);
+        }
+        catch (Exception)
+        {
+            profiles = [new NetworkProfileSummary(NetworkProfileStore.DefaultId, NetworkProfileStore.DefaultName, true, string.Empty, userRules.Entries.Count, DateTime.UtcNow)];
+        }
+
         var data = new RoutesData(
             settings, zapretRoot, userRules, preset, zones, providers, engine, problems,
             services, pins, pinZones, clashes, shadowReport, ownListsInfo, programListLines, programIcons,
-            presetPath, CurrentStamp(presetPath), DateTime.UtcNow);
+            profiles, presetPath, CurrentStamp(presetPath), DateTime.UtcNow);
 
         WarmIcons(data);
 

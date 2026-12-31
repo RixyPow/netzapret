@@ -90,7 +90,7 @@ public static class SupportReport
             At(root, Core.Notifications.NotificationStore.DefaultTicketsPath));
         var hidden = BuildKnownSecrets(settings, book, bookKeys, singBoxJson, customDnsProviders, ticketTokens, secrets);
         var redactor = PrepareRedactor(hidden);
-        var summaryPrefix = Summary(version, settings, state, tgState, book.Count, blockcheck, speed, when)
+        var summaryPrefix = Summary(version, settings, state, tgState, book.Count, blockcheck, speed, when, root)
             + SingBoxSummary(singBoxConfigPath, settingsPath, singBoxJson)
             + WinwsOptimizerSummary(At(root, NetZapret.Zapret.WinwsOptimizer.DefaultReportPath));
 
@@ -481,7 +481,8 @@ public static class SupportReport
         int subscriptions,
         FileInfo? blockcheck,
         IReadOnlyList<SpeedEntry> speed,
-        DateTime when)
+        DateTime when,
+        string? root = null)
     {
         var text = new StringBuilder();
 
@@ -489,6 +490,12 @@ public static class SupportReport
         text.AppendLine($"Снят: {when:dd.MM.yyyy HH:mm:ss}");
         text.AppendLine($"Windows: {Environment.OSVersion.Version}");
         text.AppendLine();
+        var profilesDir = At(root, Core.Profiles.NetworkProfileStore.DefaultDirectory);
+        if (Core.Profiles.NetworkProfileStore.HasStoredProfiles(profilesDir))
+        {
+            var profileIndex = Core.Profiles.NetworkProfileStore.LoadIndex(profilesDir);
+            text.AppendLine($"Профиль: {profileIndex.Active.Name} (всего: {profileIndex.Profiles.Count})");
+        }
         text.AppendLine($"Режим: {settings.Engines.Describe()}");
         text.AppendLine($"Игнорировать исключения: {YesNo(settings.Engines.IgnoreExclusions)}");
         text.AppendLine($"Пресет: {settings.PresetName ?? "не выбран"}");

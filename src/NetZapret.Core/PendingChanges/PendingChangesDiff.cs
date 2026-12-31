@@ -1,4 +1,5 @@
 using System.Globalization;
+using NetZapret.Core.Profiles;
 using NetZapret.Core.Rules;
 
 namespace NetZapret.Core.PendingChanges;
@@ -13,6 +14,7 @@ namespace NetZapret.Core.PendingChanges;
 /// </remarks>
 public static partial class PendingChangesDiff
 {
+    public const string CategoryProfile = "Профиль";
     public const string CategoryMode = "Режим";
     public const string CategoryDns = "DNS";
     public const string CategorySplitDns = "Split-DNS";
@@ -22,8 +24,11 @@ public static partial class PendingChangesDiff
     public const string CategoryTgProxy = "TG Proxy";
     public const string CategoryLogs = "Журнал";
 
+    public const string ActiveProfileKey = "profile.active";
+
     private static readonly string[] CategoryOrder =
     [
+        CategoryProfile,
         CategoryMode,
         CategoryDns,
         CategorySplitDns,
@@ -58,6 +63,24 @@ public static partial class PendingChangesDiff
                 return "отключён";
 
             return formatDns?.Invoke(trimmed) ?? trimmed;
+        }
+
+        // --- Профиль сети ---
+        // null и "default" означают один и тот же базовый профиль до/после создания папки профилей.
+        if (baseline.ActiveProfileId is not null || pending.ActiveProfileId is not null)
+        {
+            var baseProfileId = baseline.ActiveProfileId ?? NetworkProfileStore.DefaultId;
+            var pendProfileId = pending.ActiveProfileId ?? NetworkProfileStore.DefaultId;
+
+            if (!Eq(baseProfileId, pendProfileId))
+            {
+                items.Add(new PendingChange(
+                    ActiveProfileKey,
+                    CategoryProfile,
+                    "Профиль сети",
+                    baseline.ActiveProfileName ?? NetworkProfileStore.DefaultName,
+                    pending.ActiveProfileName ?? NetworkProfileStore.DefaultName));
+            }
         }
 
         // --- Режим ---
@@ -522,6 +545,9 @@ public static partial class PendingChangesDiff
         if (string.IsNullOrWhiteSpace(key))
             return current;
 
+        if (string.Equals(key, ActiveProfileKey, StringComparison.Ordinal))
+            return RevertAll(baseline, current);
+
         if (key.StartsWith("route:", StringComparison.Ordinal))
             return RevertRouteChange(baseline, current, key);
 
@@ -712,6 +738,8 @@ public static partial class PendingChangesDiff
         {
             Settings = revertedSettings,
             UserRules = baseline.UserRules.ToList(),
+            ActiveProfileId = baseline.ActiveProfileId,
+            ActiveProfileName = baseline.ActiveProfileName,
         };
     }
 

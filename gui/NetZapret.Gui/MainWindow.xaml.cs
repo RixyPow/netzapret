@@ -167,6 +167,7 @@ public partial class MainWindow : Window
 
         _onConfigReverted = () => Dispatcher.BeginInvoke(RefreshActiveViewFromConfig);
         PendingChangesService.Current.ConfigReverted += _onConfigReverted;
+        NetworkProfilesRuntime.Changed += _onConfigReverted;
 
         // Лёгкий опрос штампов файлов раз в 2 с, только пока окно видно и не свёрнуто,
         // чтобы подхватывать правки из MCP / nz CLI / внешних окон без холостых тиков в трее.
@@ -187,6 +188,7 @@ public partial class MainWindow : Window
             UpdateNotice.Changed -= _onUpdate;
             _notifications.Changed -= _onNotifications;
             PendingChangesService.Current.ConfigReverted -= _onConfigReverted;
+            NetworkProfilesRuntime.Changed -= _onConfigReverted;
             ModRuntime.Current.TabsChanged -= _onModTabs;
 
             if (ReferenceEquals(Glass.Root, Root))

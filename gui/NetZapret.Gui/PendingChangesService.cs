@@ -1,6 +1,7 @@
 using System.IO;
 using NetZapret.Core;
 using NetZapret.Core.PendingChanges;
+using NetZapret.Core.Profiles;
 using NetZapret.Core.Rules;
 using NetZapret.Proxy;
 using NetZapret.Supervisor;
@@ -22,6 +23,7 @@ internal sealed class PendingChangesService
     private readonly string _settingsPath;
     private readonly string _userRulesPath;
     private readonly string _snapshotPath;
+    private readonly string? _profilesDir;
     private readonly Func<int?> _liveSupervisorPid;
     private readonly Func<ConfigSnapshot?, CancellationToken, Task<EngineOutcome>> _restartAsync;
     private readonly Func<bool> _confirmRestart;
@@ -40,6 +42,7 @@ internal sealed class PendingChangesService
     private string _restartStageText = "Перезапуск…";
     private (DateTime WriteUtc, long Length) _lastSettingsStamp;
     private (DateTime WriteUtc, long Length) _lastRulesStamp;
+    private (DateTime WriteUtc, long Length) _lastProfilesStamp;
     private int _successHoldGen;
     private bool _baselineUpdatedDuringRestart;
     private bool _engineRestartInFlight;
@@ -65,7 +68,8 @@ internal sealed class PendingChangesService
             TimeSpan.FromMilliseconds(1500),
             subscribeEnginePhases: true,
             syncRoutePins: DefaultSyncRoutePins,
-            syncLiveShield: DefaultSyncLiveShield)
+            syncLiveShield: DefaultSyncLiveShield,
+            profilesDir: NetworkProfileStore.DefaultDirectory)
     {
     }
 
@@ -81,7 +85,8 @@ internal sealed class PendingChangesService
         TimeSpan? successHold = null,
         bool subscribeEnginePhases = false,
         Func<IReadOnlyList<UserRuleEntry>, IReadOnlyList<UserRuleEntry>, bool>? syncRoutePins = null,
-        Action<ConfigSnapshot>? syncLiveShield = null)
+        Action<ConfigSnapshot>? syncLiveShield = null,
+        string? profilesDir = null)
         : this(
             settingsPath,
             userRulesPath,
@@ -93,7 +98,8 @@ internal sealed class PendingChangesService
             successHold,
             subscribeEnginePhases,
             syncRoutePins,
-            syncLiveShield)
+            syncLiveShield,
+            profilesDir)
     {
     }
 
@@ -109,11 +115,13 @@ internal sealed class PendingChangesService
         TimeSpan? successHold = null,
         bool subscribeEnginePhases = false,
         Func<IReadOnlyList<UserRuleEntry>, IReadOnlyList<UserRuleEntry>, bool>? syncRoutePins = null,
-        Action<ConfigSnapshot>? syncLiveShield = null)
+        Action<ConfigSnapshot>? syncLiveShield = null,
+        string? profilesDir = null)
     {
         _settingsPath = settingsPath;
         _userRulesPath = userRulesPath;
         _snapshotPath = snapshotPath;
+        _profilesDir = profilesDir;
         _liveSupervisorPid = liveSupervisorPid;
         _restartAsync = restartWithSnapshotAsync;
         _confirmRestart = confirmRestart ?? (() => true);
@@ -190,7 +198,7 @@ internal sealed class PendingChangesService
             {
                 initialBaseline = saved;
             }
-            else if (ConfigSnapshot.TryCaptureFromDisk(_settingsPath, _userRulesPath, pid) is { } current)
+            else if (ConfigSnapshot.TryCaptureFromDisk(_settingsPath, _userRulesPath, pid, _profilesDir) is { } current)
             {
                 initialBaseline = current;
                 SaveSnapshotBestEffort(current);
@@ -490,7 +498,7 @@ internal sealed class PendingChangesService
                 var saved = ConfigSnapshot.TryLoad(_snapshotPath);
                 fresh = saved is not null && saved.SupervisorProcessId == pid
                     ? saved
-                    : ConfigSnapshot.TryCaptureFromDisk(_settingsPath, _userRulesPath, pid);
+                    : ConfigSnapshot.TryCaptureFromDisk(_settingsPath, _userRulesPath, pid, _profilesDir);
             }
 
             if (fresh is null)
@@ -509,13 +517,18 @@ internal sealed class PendingChangesService
 
         var settingsStamp = FileStamp(_settingsPath);
         var rulesStamp = FileStamp(_userRulesPath);
+        var profilesStamp = _profilesDir is null ? default : FileStamp(NetworkProfileStore.IndexPath(_profilesDir));
 
         if (!force)
         {
             lock (_gate)
             {
-                if (settingsStamp == _lastSettingsStamp && rulesStamp == _lastRulesStamp)
+                if (settingsStamp == _lastSettingsStamp
+                    && rulesStamp == _lastRulesStamp
+                    && profilesStamp == _lastProfilesStamp)
+                {
                     return;
+                }
             }
         }
 
@@ -523,7 +536,7 @@ internal sealed class PendingChangesService
         // оставляем предыдущий diff без ложного сброса к AppSettings.Fresh (аудит 18.12 п. 3.4).
         ConfigSnapshot? pending;
         lock (_ioLock)
-            pending = ConfigSnapshot.TryCaptureFromDisk(_settingsPath, _userRulesPath, pid);
+            pending = ConfigSnapshot.TryCaptureFromDisk(_settingsPath, _userRulesPath, pid, _profilesDir);
 
         if (pending is null)
             return;
@@ -540,6 +553,7 @@ internal sealed class PendingChangesService
 
             _lastSettingsStamp = settingsStamp;
             _lastRulesStamp = rulesStamp;
+            _lastProfilesStamp = profilesStamp;
 
             bool keyRemoved = false;
             if (_changes.Count > 0)
@@ -589,20 +603,24 @@ internal sealed class PendingChangesService
             return false;
 
         ConfigSnapshot? baseline;
+        bool touchTgProxy;
         lock (_gate)
         {
             if (_phase == PendingWidgetPhase.Restarting || _baseline is null)
                 return false;
 
             baseline = _baseline;
+            touchTgProxy = key.StartsWith("tgproxy.", StringComparison.Ordinal)
+                || (string.Equals(key, PendingChangesDiff.ActiveProfileKey, StringComparison.Ordinal)
+                    && _changes.Any(c => c.Key.StartsWith("tgproxy.", StringComparison.Ordinal)));
         }
 
-        bool touchTgProxy = key.StartsWith("tgproxy.", StringComparison.Ordinal);
         bool syncShield = false;
+        bool profileReverted = false;
 
         lock (_ioLock)
         {
-            var current = ConfigSnapshot.TryCaptureFromDisk(_settingsPath, _userRulesPath, baseline.SupervisorProcessId);
+            var current = ConfigSnapshot.TryCaptureFromDisk(_settingsPath, _userRulesPath, baseline.SupervisorProcessId, _profilesDir);
             if (current is null)
                 return false;
 
@@ -615,7 +633,7 @@ internal sealed class PendingChangesService
                 syncShield = TouchesShieldOrPins(current.UserRules, reverted.UserRules);
             }
 
-            PersistChangedFiles(current, reverted);
+            profileReverted = PersistChangedFiles(current, reverted);
         }
 
         if (syncShield)
@@ -623,6 +641,12 @@ internal sealed class PendingChangesService
 
         if (touchTgProxy)
             _syncTgProxy();
+
+        if (profileReverted)
+        {
+            Views.StatusView.ClearReadCaches();
+            NetworkProfilesRuntime.NotifyChanged();
+        }
 
         Refresh(force: true);
         ConfigReverted?.Invoke();
@@ -644,9 +668,10 @@ internal sealed class PendingChangesService
         }
 
         bool syncShield = false;
+        bool profileReverted = false;
         lock (_ioLock)
         {
-            var current = ConfigSnapshot.TryCaptureFromDisk(_settingsPath, _userRulesPath, baseline.SupervisorProcessId);
+            var current = ConfigSnapshot.TryCaptureFromDisk(_settingsPath, _userRulesPath, baseline.SupervisorProcessId, _profilesDir);
             if (current is null)
                 return false;
 
@@ -659,7 +684,7 @@ internal sealed class PendingChangesService
                 syncShield = TouchesShieldOrPins(current.UserRules, reverted.UserRules);
             }
 
-            PersistChangedFiles(current, reverted);
+            profileReverted = PersistChangedFiles(current, reverted);
         }
 
         if (syncShield)
@@ -667,6 +692,12 @@ internal sealed class PendingChangesService
 
         if (touchTgProxy)
             _syncTgProxy();
+
+        if (profileReverted)
+        {
+            Views.StatusView.ClearReadCaches();
+            NetworkProfilesRuntime.NotifyChanged();
+        }
 
         Refresh(force: true);
         ConfigReverted?.Invoke();
@@ -755,7 +786,7 @@ internal sealed class PendingChangesService
                     applied = launchSnapshot with { SupervisorProcessId = livePid };
                 else
                     lock (_ioLock)
-                        applied = ConfigSnapshot.TryCaptureFromDisk(_settingsPath, _userRulesPath, livePid);
+                        applied = ConfigSnapshot.TryCaptureFromDisk(_settingsPath, _userRulesPath, livePid, _profilesDir);
             }
 
             lock (_gate)
@@ -852,7 +883,7 @@ internal sealed class PendingChangesService
             RaiseStateChanged();
     }
 
-    private void PersistChangedFiles(ConfigSnapshot before, ConfigSnapshot after)
+    private bool PersistChangedFiles(ConfigSnapshot before, ConfigSnapshot after)
     {
         if (before.Settings != after.Settings)
             after.Settings.Save(_settingsPath);
@@ -863,6 +894,16 @@ internal sealed class PendingChangesService
             file.ReplaceAll(after.UserRules);
             file.Save();
         }
+
+        if (_profilesDir is not null
+            && !string.Equals(before.ActiveProfileId, after.ActiveProfileId, StringComparison.OrdinalIgnoreCase))
+        {
+            return NetworkProfileStore.RestoreActiveIdWithoutSavingCurrent(
+                after.ActiveProfileId ?? NetworkProfileStore.DefaultId,
+                _profilesDir);
+        }
+
+        return false;
     }
 
     private static bool RulesSequenceEqual(IReadOnlyList<UserRuleEntry> a, IReadOnlyList<UserRuleEntry> b)
@@ -1048,7 +1089,7 @@ internal sealed class PendingChangesService
     private ConfigSnapshot? CaptureSnapshotLocked()
     {
         lock (_ioLock)
-            return ConfigSnapshot.TryCaptureFromDisk(_settingsPath, _userRulesPath, supervisorProcessId: null);
+            return ConfigSnapshot.TryCaptureFromDisk(_settingsPath, _userRulesPath, supervisorProcessId: null, _profilesDir);
     }
 
     private static int? DefaultLiveSupervisorPid()

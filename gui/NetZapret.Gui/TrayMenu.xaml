@@ -194,6 +194,13 @@
                 <TextBlock x:Name="ModeNote" FontSize="10.5" Margin="1,6,0,0" TextWrapping="Wrap"
                            Foreground="{DynamicResource Muted}" Visibility="Collapsed" />
 
+                <!-- Профили сети — показываются, когда создано больше одного профиля. -->
+                <StackPanel x:Name="ProfileSection" Visibility="Collapsed" Margin="0,10,0,0">
+                    <TextBlock Text="Профиль" Margin="0,0,0,6" FontSize="11.5"
+                               Foreground="{DynamicResource Muted}" />
+                    <UniformGrid x:Name="TrayProfiles" Columns="2" Margin="0,0,-5,-5" />
+                </StackPanel>
+
                 <Grid Margin="0,10,0,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />

@@ -978,8 +978,34 @@
                 -->
                 <local:Card Grid.Row="10" Style="{StaticResource Card}" Margin="0,8,0,0" Padding="14,12,14,12">
                     <StackPanel>
-                        <!-- Подпись — как «Текущий пресет» у соседних карточек и с тем же отступом слева. -->
-                        <TextBlock x:Name="ModeCaption" Text="Режим работы" Style="{StaticResource Caption}" FontSize="12.5" Margin="4,0,0,6" />
+                        <!-- Подпись — как «Текущий пресет» у соседних карточек; справа в подробном виде — переключатель профиля сети. -->
+                        <Grid Margin="4,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <TextBlock x:Name="ModeCaption" Grid.Column="0" Text="Режим работы" Style="{StaticResource Caption}"
+                                       FontSize="12.5" VerticalAlignment="Center" />
+
+                            <Button x:Name="HomeProfileButton" Grid.Column="1" Style="{StaticResource ParamRowButton}"
+                                    Padding="8,1" Margin="8,-2,-4,-2" VerticalAlignment="Center"
+                                    Visibility="Collapsed" Click="OnHomeProfileMenu"
+                                    ToolTip="Активный сетевой профиль — нажмите, чтобы переключить">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Профиль" FontSize="12" Foreground="{DynamicResource Muted}"
+                                               VerticalAlignment="Center" Margin="0,0,6,0" />
+                                    <TextBlock x:Name="HomeProfileLabel" FontSize="12" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource Text}" VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis" MaxWidth="200" Text="Основной" />
+                                    <Path Style="{StaticResource Chevron}" Margin="7,1,0,0">
+                                        <Path.RenderTransform>
+                                            <RotateTransform Angle="90" />
+                                        </Path.RenderTransform>
+                                    </Path>
+                                </StackPanel>
+                            </Button>
+                        </Grid>
 
                         <Grid x:Name="ModeSegments">
                             <Grid.ColumnDefinitions>

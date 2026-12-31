@@ -9,6 +9,7 @@ using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using NetZapret.Core;
+using NetZapret.Core.Profiles;
 using NetZapret.Core.Rules;
 using NetZapret.Gui.Mods;
 using NetZapret.ModApi;
@@ -109,18 +110,26 @@ public partial class TrayMenu : Window
 
     private readonly Action _toggle;
     private readonly Action<WorkMode> _chooseMode;
+    private readonly Action<string>? _chooseProfile;
     private readonly Action _showWindow;
     private readonly Action<bool> _quit;
     private string? _dotKey;
     private string? _tunnelKey;
     private string? _desyncKey;
     private bool? _toggleStopMode;
+    private string _renderedProfilesSig = string.Empty;
     private (string ModId, string ModName, string Title, bool IsDanger, ModIcon? Icon, Action OnClick)[] _renderedModItems = [];
 
-    internal TrayMenu(Action toggle, Action<WorkMode> chooseMode, Action showWindow, Action<bool> quit)
+    internal TrayMenu(
+        Action toggle,
+        Action<WorkMode> chooseMode,
+        Action showWindow,
+        Action<bool> quit,
+        Action<string>? chooseProfile = null)
     {
         _toggle = toggle;
         _chooseMode = chooseMode;
+        _chooseProfile = chooseProfile;
         _showWindow = showWindow;
         _quit = quit;
 
@@ -133,7 +142,7 @@ public partial class TrayMenu : Window
         ModeRouteName.Text = WorkModes.Name(WorkMode.Route);
     }
 
-    internal void Render(TrayStatus status, AppSettings? settings = null)
+    internal void Render(TrayStatus status, AppSettings? settings = null, IReadOnlyList<NetworkProfileSummary>? profiles = null)
     {
         State.Text = status.Headline;
 
@@ -189,7 +198,66 @@ public partial class TrayMenu : Window
         Toggle.IsEnabled = !status.Busy;
 
         ShowModes(status, settings);
+        RenderProfiles(status, profiles);
         RenderModItems();
+    }
+
+    internal void RenderProfiles(TrayStatus status, IReadOnlyList<NetworkProfileSummary>? profiles)
+    {
+        if (profiles is null || profiles.Count <= 1)
+        {
+            if (ProfileSection.Visibility != Visibility.Collapsed)
+            {
+                ProfileSection.Visibility = Visibility.Collapsed;
+                TrayProfiles.Children.Clear();
+                _renderedProfilesSig = string.Empty;
+            }
+            return;
+        }
+
+        ProfileSection.Visibility = Visibility.Visible;
+        TrayProfiles.IsEnabled = !status.Busy;
+        TrayProfiles.ToolTip = status.Running
+            ? "Выбор профиля сразу перезапускает движки"
+            : "Переключить профиль сети";
+
+        var sig = string.Join("|", profiles.Select(p => $"{p.Id}\u001f{p.Name}\u001f{(p.IsActive ? 1 : 0)}\u001f{p.SummaryText}"));
+        if (sig == _renderedProfilesSig && TrayProfiles.Children.Count == profiles.Count)
+            return;
+
+        _renderedProfilesSig = sig;
+        TrayProfiles.Columns = profiles.Count == 3 ? 3 : 2;
+        TrayProfiles.Children.Clear();
+
+        foreach (var profile in profiles)
+        {
+            var captured = profile;
+            var label = new TextBlock
+            {
+                Text = captured.Name,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+
+            var button = new RadioButton
+            {
+                GroupName = "TrayProfile",
+                IsChecked = captured.IsActive,
+                Content = label,
+                Margin = new Thickness(0, 0, 5, 5),
+                ToolTip = string.IsNullOrEmpty(captured.SummaryText)
+                    ? captured.Name
+                    : $"{captured.Name}\n{captured.SummaryText}",
+            };
+            button.SetResourceReference(StyleProperty, "ModeSegment");
+            button.Click += (_, _) =>
+            {
+                if (!captured.IsActive)
+                    _chooseProfile?.Invoke(captured.Id);
+            };
+
+            TrayProfiles.Children.Add(button);
+        }
     }
 
     /// <summary>Добавляет пункты контекстного меню трея, зарегистрированные активными модами.</summary>

@@ -6,6 +6,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using NetZapret.Core;
+using NetZapret.Core.Profiles;
 using NetZapret.Core.Rules;
 using NetZapret.Core.Themes;
 using NetZapret.Core.Updates;
@@ -509,12 +510,14 @@ public partial class StatusView : UserControl, IConfigRefreshable
             Themes.Changed -= OnThemeChanged;
             EngineControl.PhaseChanged -= OnEnginePhaseChanged;
             _notifications.Changed -= OnNotificationsChanged;
+            NetworkProfilesRuntime.Changed -= OnProfilesChanged;
             UpdateNotice.Changed += OnUpdateChanged;
             UpdateRun.StateChanged += OnUpdateChanged;
             ModRuntime.Current.Changed += OnModsChanged;
             Themes.Changed += OnThemeChanged;
             EngineControl.PhaseChanged += OnEnginePhaseChanged;
             _notifications.Changed += OnNotificationsChanged;
+            NetworkProfilesRuntime.Changed += OnProfilesChanged;
             UpdateRestartButton();
             ShowUpdate(settings);
             ShowNoticesBadge();
@@ -530,6 +533,7 @@ public partial class StatusView : UserControl, IConfigRefreshable
             Themes.Changed -= OnThemeChanged;
             EngineControl.PhaseChanged -= OnEnginePhaseChanged;
             _notifications.Changed -= OnNotificationsChanged;
+            NetworkProfilesRuntime.Changed -= OnProfilesChanged;
 
             // Живой видеофон держит Visual/DrawingBrush через общее событие
             // MediaPlayer: отцепляем кисть при уходе со вкладки, чтобы скрытая
@@ -815,7 +819,8 @@ public partial class StatusView : UserControl, IConfigRefreshable
         string Subscriptions = "",
         DateTime? ConfigBuilt = null,
         SubscriptionAlert? SubscriptionAlert = null,
-        bool TgProxyKeeperRunning = false);
+        bool TgProxyKeeperRunning = false,
+        IReadOnlyList<NetworkProfileSummary>? Profiles = null);
 
     private static readonly TimeSpan ReadCacheFreshnessGuard = TimeSpan.FromSeconds(2);
 
@@ -1036,6 +1041,7 @@ public partial class StatusView : UserControl, IConfigRefreshable
         DateTime? built = null;
         SubscriptionAlert? subAlert = null;
         bool tgKeeper = false;
+        IReadOnlyList<NetworkProfileSummary>? profiles = null;
 
         if (advanced)
         {
@@ -1061,10 +1067,18 @@ public partial class StatusView : UserControl, IConfigRefreshable
             }
 
             tgKeeper = TgWsProxyKeeper.Running;
+
+            try
+            {
+                profiles = NetworkProfileStore.ListSummaries(settings);
+            }
+            catch (Exception)
+            {
+            }
         }
 
         return new Seen(settings, null, state, running, starting && !running && IsRunning("sing-box"),
-            !running && EngineControl.Coming, presetNote, presetProblem, subscriptions, built, subAlert, tgKeeper);
+            !running && EngineControl.Coming, presetNote, presetProblem, subscriptions, built, subAlert, tgKeeper, profiles);
     }
 
     private bool _updating;
@@ -1166,6 +1180,8 @@ public partial class StatusView : UserControl, IConfigRefreshable
             ShowSubscriptionAlert(seen.SubscriptionAlert);
             ShowQuickControls(settings, state, running, seen.TgProxyKeeperRunning);
             RefreshModToggleChips();
+            if (seen.Profiles is { } profiles)
+                ShowHomeProfile(profiles);
         }
 
         // Движки поднимает не эта кнопка — перезапуск из всплывающего
@@ -3082,6 +3098,7 @@ public partial class StatusView : UserControl, IConfigRefreshable
 
         Actions.Visibility = shown;
         QuickControlsCard.Visibility = shown;
+        HomeProfileButton.Visibility = shown;
         ShowModHomeActions(settings);
 
         // UpdatePanel в обоих видах занимает 0 пкс в покое и появляется

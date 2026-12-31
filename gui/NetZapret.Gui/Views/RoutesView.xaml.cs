@@ -900,6 +900,7 @@ public partial class RoutesView : UserControl, IConfigRefreshable
             ShowOrder(engine, data.ShadowReport);
 
             ShowShare(data);
+            ShowProfiles(data.Profiles);
             StartIcons(services);
 
             _engine = engine;

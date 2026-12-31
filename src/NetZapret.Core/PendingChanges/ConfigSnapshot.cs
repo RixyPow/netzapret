@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using NetZapret.Core.Profiles;
 using NetZapret.Core.Rules;
 
 namespace NetZapret.Core.PendingChanges;
@@ -51,6 +52,12 @@ public sealed record ConfigSnapshot
 
     public IReadOnlyList<UserRuleEntry> UserRules { get; init; } = [];
 
+    /// <summary>Идентификатор активного сетевого профиля (<see cref="NetworkProfileStore"/>); <c>null</c> — профили не заводились.</summary>
+    public string? ActiveProfileId { get; init; }
+
+    /// <summary>Название активного сетевого профиля для отображения в виджете неприменённых изменений.</summary>
+    public string? ActiveProfileName { get; init; }
+
     /// <summary>PID супервизора, с которым запущен этот снимок; используется при перезапуске GUI без остановки движков.</summary>
     public int? SupervisorProcessId { get; init; }
 
@@ -61,7 +68,8 @@ public sealed record ConfigSnapshot
     public static ConfigSnapshot? TryCaptureFromDisk(
         string? settingsPath = null,
         string? userRulesPath = null,
-        int? supervisorProcessId = null)
+        int? supervisorProcessId = null,
+        string? profilesDir = null)
     {
         // При временной блокировке JSON TryLoad вернул бы Fresh — пропускаем чтение,
         // иначе виджет показал бы ложный сброс всех настроек к значениям по умолчанию.
@@ -79,10 +87,18 @@ public sealed record ConfigSnapshot
             return null;
         }
 
+        // Читаем активный профиль только для штатных путей приложения либо при явно переданном profilesDir,
+        // чтобы изолированные тесты со своими временными путями не подхватывали реальные профили машины.
+        NetworkProfileMeta? activeProfile = null;
+        if (profilesDir is not null || (settingsPath is null && userRulesPath is null))
+            activeProfile = NetworkProfileStore.ReadActiveMeta(profilesDir);
+
         return new ConfigSnapshot
         {
             Settings = settings,
             UserRules = rules,
+            ActiveProfileId = activeProfile?.Id,
+            ActiveProfileName = activeProfile?.Name,
             SupervisorProcessId = supervisorProcessId,
         };
     }
