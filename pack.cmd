@@ -124,6 +124,7 @@ rem engines and strips a Defender exclusion for whatever folder it sits in,
 rem and run from a working copy by mistake it would do all of that there.
 copy /y "%ROOT%dist-template\uninstall.cmd" "%STAGE%\" >nul
 copy /y "%ROOT%LICENSE" "%STAGE%\" >nul
+copy /y "%ROOT%PRIVACY.md" "%STAGE%\" >nul
 
 rem No launcher script: one executable, and it asks for elevation itself
 rem through its manifest.
@@ -341,6 +342,12 @@ for %%F in ("%STAGE%\config\netzapret.json" "%STAGE%\config\subscriptions.json" 
 if exist "%STAGE%\config\subscriptions" (
     echo.
     echo Refusing to archive: config\subscriptions holds local subscription files with server keys.
+    exit /b 1
+)
+
+if exist "%STAGE%\config\profiles" (
+    echo.
+    echo Refusing to archive: config\profiles holds local network profiles with user routes and pins.
     exit /b 1
 )
 

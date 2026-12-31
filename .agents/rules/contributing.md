@@ -38,7 +38,7 @@ description: "Публичные правила репозитория NetZapret
   или PR секреты и личные файлы:** ссылки на подписки, ключи серверов
   (`vless://`, `vmess://`, `trojan://`, `hysteria2://`, `tuic://`, `ss://`,
   `happ://`, UUID, пароли, токены), а также `config/netzapret.json`,
-  `config/subscriptions.json`, `config/subscriptions/`, `config/warp.json`,
+  `config/subscriptions.json`, `config/subscriptions/`, `config/profiles/`, `config/warp.json`,
   `config/rules.user.yaml` (и резервные копии `config/*.bak*`),
   `config/dns.user.json`, `config/preset-order.json`, `config/lists/own/`,
   `config/mods.json`, `config/codeberg.token`, `runtime/`, `reports/`, `mods/`

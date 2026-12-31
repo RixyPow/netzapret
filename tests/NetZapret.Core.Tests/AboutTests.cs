@@ -148,4 +148,23 @@ public sealed class AboutTests
     {
         Assert.EndsWith("/" + UpdateCheck.Repository, About.Repository);
     }
+
+    /// <summary>
+    /// Архив поставки везёт PRIVACY.md и отказывается упаковывать личную папку
+    /// сетевых профилей config\profiles.
+    /// </summary>
+    [Fact]
+    public void PackShipsPrivacyAndGuardsProfiles()
+    {
+        var path = ThirdParty();
+        if (path is null)
+            return;
+
+        var root = Path.GetDirectoryName(Path.GetDirectoryName(path))!;
+        Assert.True(File.Exists(Path.Combine(root, "PRIVACY.md")), "нет PRIVACY.md в корне репозитория");
+
+        var pack = File.ReadAllText(Path.Combine(root, "pack.cmd"));
+        Assert.Contains("PRIVACY.md", pack);
+        Assert.Contains(@"config\profiles", pack);
+    }
 }
