@@ -470,6 +470,13 @@ public static class ServiceCatalog
                     Name = "Сайт и веб-версия",
                     List = "config/lists/telegram.txt",
                 },
+                new ServicePart
+                {
+                    Name = "Tribute",
+                    List = "config/lists/tribute.txt",
+                    Probe = "app.tribute.tg",
+                    Note = "мини-приложение в Telegram (через VPN по умолчанию — на десинке замирает на 16 КБ)",
+                },
             ],
         },
 

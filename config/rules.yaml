@@ -196,10 +196,10 @@ rules:
   # proxy.tribute.tg, web.tribute.tg). Замеры 27.12.2026 и 01.01.2027:
   # app.tribute.tg (DigitalOcean 178.128.142.124) замирает на 16 КБ или
   # уходит в таймаут на десинке (ни один из 8 рецептов десинка не открывает),
-  # через туннель отвечает 200. Маска *.tribute.tg покрывает сам домен и все
-  # поддомены.
-  - match: domain
-    value: "*.tribute.tg"
+  # через туннель отвечает 200. Списком каталога (Telegram -> Tribute), чтобы
+  # пользователь видел и мог менять путь в «Маршрутах».
+  - match: hostlist
+    value: config/lists/tribute.txt
     mode: proxy
 
   # Списки отзыва Let's Encrypt. Windows проверяет по ним каждый сертификат

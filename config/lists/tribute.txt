@@ -1,0 +1,5 @@
+# Tribute — мини-приложение в Telegram (tribute.tg, app.tribute.tg,
+# proxy.tribute.tg, web.tribute.tg). Замеры 27.12.2026 и 01.01.2027:
+# app.tribute.tg (DigitalOcean 178.128.142.124) замирает на 16 КБ или уходит
+# в таймаут на десинке (0/8 рецептов); через туннель отвечает 200.
+tribute.tg

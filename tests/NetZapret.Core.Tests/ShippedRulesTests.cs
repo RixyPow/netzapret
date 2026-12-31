@@ -422,9 +422,9 @@ public sealed class ShippedRulesTests
     }
 
     /// <summary>
-    /// Tribute (*.tribute.tg) идёт через VPN по умолчанию: app.tribute.tg на
-    /// DigitalOcean морозится/таймаутит под десинком (замеры 27.12.2026 и 01.01.2027),
-    /// а пользовательское правило в rules.user.yaml при желании его перекрывает.
+    /// Tribute (config/lists/tribute.txt, часть «Telegram → Tribute») идёт через VPN
+    /// по умолчанию: app.tribute.tg на DigitalOcean морозится/таймаутит под десинком
+    /// (замеры 27.12.2026 и 01.01.2027), а выбор пользователя перекрывает заводское правило.
     /// </summary>
     [Fact]
     public void Tribute_goes_through_the_tunnel_by_default()
@@ -432,6 +432,12 @@ public sealed class ShippedRulesTests
         var config = Config();
         if (config is null)
             return;
+
+        var root = Path.GetDirectoryName(config)!;
+        var telegram = Assert.Single(ServiceCatalog.All, s => s.Name == "Telegram");
+        var tribute = Assert.Single(telegram.Parts, p => p.List == "config/lists/tribute.txt");
+        Assert.Equal("Tribute", tribute.Name);
+        Assert.Equal("app.tribute.tg", tribute.Probe);
 
         static Connections.ConnectionEvent To(string host) => new()
         {
@@ -443,11 +449,31 @@ public sealed class ShippedRulesTests
         };
 
         var engine = RuleSetLoader.LoadFromFile(Path.Combine(config, "rules.yaml"));
-        NetZapret.Zapret.RuleSetExpander.Expand(engine.RuleSet, Path.GetDirectoryName(config));
+        NetZapret.Zapret.RuleSetExpander.Expand(engine.RuleSet, root);
 
         foreach (var host in new[] { "tribute.tg", "app.tribute.tg", "proxy.tribute.tg", "web.tribute.tg" })
             Assert.Equal(RoutingMode.Proxy, engine.Evaluate(To(host)).Mode);
 
         Assert.Equal(RoutingMode.Desync, engine.Evaluate(To("nottribute.tg")).Mode);
+
+        var user = Path.Combine(Path.GetTempPath(), $"rules-tribute-{Guid.NewGuid():N}.yaml");
+
+        try
+        {
+            File.WriteAllText(user, """
+                rules:
+                  - match: hostlist
+                    value: "config/lists/tribute.txt"
+                    mode: direct
+                """);
+
+            var layered = RuleSetLoader.LoadLayered(Path.Combine(config, "rules.yaml"), user);
+            NetZapret.Zapret.RuleSetExpander.Expand(layered.RuleSet, root);
+            Assert.Equal(RoutingMode.Direct, layered.Evaluate(To("app.tribute.tg")).Mode);
+        }
+        finally
+        {
+            File.Delete(user);
+        }
     }
 }
