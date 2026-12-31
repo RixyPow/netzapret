@@ -420,4 +420,34 @@ public sealed class ShippedRulesTests
             File.Delete(user);
         }
     }
+
+    /// <summary>
+    /// Tribute (*.tribute.tg) идёт через VPN по умолчанию: app.tribute.tg на
+    /// DigitalOcean морозится/таймаутит под десинком (замеры 27.12.2026 и 01.01.2027),
+    /// а пользовательское правило в rules.user.yaml при желании его перекрывает.
+    /// </summary>
+    [Fact]
+    public void Tribute_goes_through_the_tunnel_by_default()
+    {
+        var config = Config();
+        if (config is null)
+            return;
+
+        static Connections.ConnectionEvent To(string host) => new()
+        {
+            Timestamp = DateTimeOffset.UnixEpoch,
+            Protocol = Connections.ProtocolKind.Tcp,
+            RemoteAddress = System.Net.IPAddress.Parse("178.128.142.124"),
+            RemotePort = 443,
+            Hostname = host,
+        };
+
+        var engine = RuleSetLoader.LoadFromFile(Path.Combine(config, "rules.yaml"));
+        NetZapret.Zapret.RuleSetExpander.Expand(engine.RuleSet, Path.GetDirectoryName(config));
+
+        foreach (var host in new[] { "tribute.tg", "app.tribute.tg", "proxy.tribute.tg", "web.tribute.tg" })
+            Assert.Equal(RoutingMode.Proxy, engine.Evaluate(To(host)).Mode);
+
+        Assert.Equal(RoutingMode.Desync, engine.Evaluate(To("nottribute.tg")).Mode);
+    }
 }

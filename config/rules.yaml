@@ -192,6 +192,16 @@ rules:
     value: "*.bandcamp.com"
     mode: proxy
 
+  # Tribute — мини-приложение в Telegram (tribute.tg, app.tribute.tg,
+  # proxy.tribute.tg, web.tribute.tg). Замеры 27.12.2026 и 01.01.2027:
+  # app.tribute.tg (DigitalOcean 178.128.142.124) замирает на 16 КБ или
+  # уходит в таймаут на десинке (ни один из 8 рецептов десинка не открывает),
+  # через туннель отвечает 200. Маска *.tribute.tg покрывает сам домен и все
+  # поддомены.
+  - match: domain
+    value: "*.tribute.tg"
+    mode: proxy
+
   # Списки отзыва Let's Encrypt. Windows проверяет по ним каждый сертификат
   # (curl, PowerShell, установщики), и GitHub с 2026 года на Let's Encrypt.
   # Замер 28.09: yr1.c.lencr.org (Cloudflare) замирает на 19,7 КБ из 186 —
