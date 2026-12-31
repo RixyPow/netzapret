@@ -320,6 +320,22 @@ Object против дочерних процессов, при ошибке ч�
 без предупреждений (`4 027 / 4 027` Core, `658 / 658` GUI). Вживую на пакетах
 не проверено.
 
+С 31.12 — `v1.0.9-386-g6e61f5f-native` (SHA-256
+`49b660901cc545417aaa1e30c455031ca7e03cd2895ba104a1bd4d22bf7eefa0`, сверен
+с описанием выпуска 31.12 на `git.zapret.moe`), в
+`tools\zapret2-native-v1.0.9-386-g6e61f5f\`; прежний `-338-g0eaa719` — в своей
+папке как `winws2-native.exe.bak`. Внутри сверх `-338`: фоновый опрос имён
+процессов (`applist`) и сетевых адаптеров с лимитом ожидания 10 мс на пакетном
+потоке (`c6d7a2c`, `3e4f039`), закрепление рабочих страниц памяти `winws2` в
+ОЗУ (`d109d69`, потолок 96 МБ, отключается `WN_KEEP=0`), ускорение цикла
+`desync()` в оркестраторе (`07bf335`), плюс подтяжки `upstream/master` bol-van
+(`posix.poll`, `termios` для `--interpreter`, `zapret-checker` с DoH). Сверка
+31.12 через матричные тесты `AuditWave3BinariesCrossTests` (`--dry-run
+--debug=1`, `@file`, `SmallWindowProbeLine` и компиляция фильтра
+`WinDivertHelperCompileFilter` по всем 21 пресетам с копией Zapret GUI
+`22.0.1.143`): код 0 везде, без предупреждений (`4 226 / 4 226` Core,
+`685 / 685` GUI, `26 / 26` Installer). Вживую на пакетах не проверено.
+
 `winws2.exe` под `tools\` должен быть один: сборка берёт последний найденный.
 Прежний, `binaries\windows-x86_64\winws2.exe` из выпуска
 [bol-van/zapret2](https://github.com/bol-van/zapret2/releases), лежит
