@@ -2,5 +2,12 @@
 #
 # Античиты плохо переносят и десинк, и туннель — то же предупреждение,
 # что у Riot. Трогать стоит, только если игра не запускается вовсе.
+#
+# Узкие хосты Akamai для картинок/ассетов новостей и лаунчера Blizzard
+# (подтверждены в HTML news.blizzard.com 01.01.2027; широкий akamaized.net
+# сюда добавлять нельзя).
 battle.net
 blizzard.com
+blz-contentstack-assets.akamaized.net
+blz-contentstack-images.akamaized.net
+forge.akamaized.net
