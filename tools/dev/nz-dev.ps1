@@ -191,8 +191,8 @@ function Deploy-ForkBinaries {
         [Parameter(Mandatory = $true)][string]$ForkPath,
         [Parameter(Mandatory = $true)][string]$Config
     )
-    $nzOut = Join-Path (Join-Path (Join-Path (Join-Path $ForkPath 'tools') 'nz') 'bin') (Join-Path $Config 'net8.0-windows')
-    $guiOut = Join-Path (Join-Path (Join-Path (Join-Path $ForkPath 'gui') 'NetZapret.Gui') 'bin') (Join-Path $Config 'net8.0-windows')
+    $nzOut = Join-Path (Join-Path (Join-Path (Join-Path $ForkPath 'tools') 'nz') 'bin') (Join-Path $Config 'net10.0-windows')
+    $guiOut = Join-Path (Join-Path (Join-Path (Join-Path $ForkPath 'gui') 'NetZapret.Gui') 'bin') (Join-Path $Config 'net10.0-windows')
     $targetDir = Join-Path $ForkPath 'build'
 
     if (-not (Test-Path -LiteralPath $guiOut)) {
@@ -902,7 +902,7 @@ function Invoke-SwitchToFork {
     Stop-NetZapretInstance -ProdPath $ProdPath -ForkPath $ForkPath -ForceStop:$ForceStop
 
     Write-Host '[3/5] Выкладка форка в build\ и синхронизация ассетов/настроек...'
-    $guiOutCheck = Join-Path (Join-Path (Join-Path (Join-Path $ForkPath 'gui') 'NetZapret.Gui') 'bin') (Join-Path $Config 'net8.0-windows')
+    $guiOutCheck = Join-Path (Join-Path (Join-Path (Join-Path $ForkPath 'gui') 'NetZapret.Gui') 'bin') (Join-Path $Config 'net10.0-windows')
     $existingBuildExe = Join-Path (Join-Path $ForkPath 'build') 'NetZapret.exe'
     $buildReset = $false
     if ($SkipBuild -and (-not (Test-Path -LiteralPath $guiOutCheck)) -and (Test-Path -LiteralPath $existingBuildExe)) {

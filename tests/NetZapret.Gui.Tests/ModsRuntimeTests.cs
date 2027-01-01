@@ -47,7 +47,8 @@ public sealed class ModsRuntimeTests
 
         foreach (var config in new[] { preferred, "Release", "Debug" })
         {
-            var candidate = Path.Combine(binDir, config, "net8.0-windows");
+            var tfm = Path.GetFileName(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory));
+            var candidate = Path.Combine(binDir, config, tfm);
 
             if (File.Exists(Path.Combine(candidate, "SampleMod.dll"))
                 && File.Exists(Path.Combine(candidate, "mod.json")))

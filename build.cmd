@@ -17,8 +17,8 @@ set "ROOT=%~dp0"
 rem nz, not the old console: the console was removed on 23.09. nz is the
 rem troubleshooting tool that needs no administrator rights and holds no
 rem logic of its own - see tools\nz\Program.cs.
-set "NZ=%ROOT%tools\nz\bin\Debug\net8.0-windows"
-set "WINDOW=%ROOT%gui\NetZapret.Gui\bin\Debug\net8.0-windows"
+set "NZ=%ROOT%tools\nz\bin\Debug\net10.0-windows"
+set "WINDOW=%ROOT%gui\NetZapret.Gui\bin\Debug\net10.0-windows"
 set "TARGET=%ROOT%build"
 
 set "DOTNET=C:\Program Files\dotnet\dotnet.exe"
