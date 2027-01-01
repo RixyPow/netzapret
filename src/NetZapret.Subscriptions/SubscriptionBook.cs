@@ -1,11 +1,10 @@
-using System.IO;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using NetZapret.Core;
 
-namespace NetZapret.Gui;
+namespace NetZapret.Subscriptions;
 
 /// <summary>Одна подписка: имя, ссылка и то, раскрыта ли её папка.</summary>
 public sealed class SubscriptionEntry
@@ -91,7 +90,7 @@ public sealed class SubscriptionBook
             (settings with { KeysEnabled = enabled }).Save(AppSettings.DefaultPath);
     }
 
-    public static string DefaultPath => Path.Combine("config", "subscriptions.json");
+    public static string DefaultPath => AppPaths.ConfigPath("subscriptions.json");
 
     private static readonly JsonSerializerOptions Options = new()
     {
@@ -231,8 +230,8 @@ public sealed class SubscriptionBook
         if (Same(settings.SubscriptionUrl, oldUrl))
             (settings with { SubscriptionUrl = newUrl }).Save(AppSettings.DefaultPath);
 
-        NetZapret.Subscriptions.SubscriptionPool.MoveReserve(oldUrl, newUrl);
-        Journal.Write("подписка", $"«{moved[0].Name}»: поставщик перенёс подписку на новый адрес — ссылка заменена");
+        SubscriptionPool.MoveReserve(oldUrl, newUrl);
+        AppJournal.Write("подписка", $"«{moved[0].Name}»: поставщик перенёс подписку на новый адрес — ссылка заменена");
 
         return true;
     }
@@ -317,6 +316,6 @@ public sealed class SubscriptionBook
         }
     }
 
-    internal static bool Same(string? left, string? right) =>
+    public static bool Same(string? left, string? right) =>
         string.Equals(left?.Trim(), right?.Trim(), StringComparison.Ordinal);
 }

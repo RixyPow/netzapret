@@ -1,9 +1,6 @@
-using System.IO;
 using System.Reflection;
 using System.Runtime.Loader;
-using NetZapret.Core.Mods;
-
-namespace NetZapret.Gui.Mods;
+namespace NetZapret.Core.Mods;
 
 /// <summary>
 /// Изолированный контекст загрузки сборок одного мода.
@@ -12,7 +9,7 @@ namespace NetZapret.Gui.Mods;
 /// <para>
 /// Контракт <c>NetZapret.ModApi</c> и сборки WPF/системы берутся из общего
 /// контекста хоста (<see cref="AssemblyLoadContext.Default"/>): тогда интерфейс
-/// <see cref="NetZapret.ModApi.IMod"/> и элементы <c>FrameworkElement</c>
+/// <c>NetZapret.ModApi.IMod</c> и элементы <c>FrameworkElement</c>
 /// совпадают по типам и в обычной сборке, и при <c>PublishSingleFile=true</c>.
 /// </para>
 /// <para>
@@ -21,16 +18,18 @@ namespace NetZapret.Gui.Mods;
 /// модов и самой программы.
 /// </para>
 /// </remarks>
-internal sealed class ModLoadContext : AssemblyLoadContext
+public sealed class ModLoadContext : AssemblyLoadContext
 {
     private readonly AssemblyDependencyResolver _resolver;
     private readonly string _modDirectory;
+    private readonly Func<Assembly?>? _resolveModApi;
 
-    public ModLoadContext(string modId, string entryAssemblyPath)
+    public ModLoadContext(string modId, string entryAssemblyPath, Func<Assembly?>? resolveModApi = null)
         : base($"NetZapret.Mod.{modId}", isCollectible: false)
     {
         _resolver = new AssemblyDependencyResolver(entryAssemblyPath);
         _modDirectory = Path.GetDirectoryName(Path.GetFullPath(entryAssemblyPath)) ?? string.Empty;
+        _resolveModApi = resolveModApi;
     }
 
     protected override Assembly? Load(AssemblyName assemblyName)
@@ -44,7 +43,24 @@ internal sealed class ModLoadContext : AssemblyLoadContext
         // AssemblyVersion в AssemblyRef мода (моды эпохи 1.7.0–1.7.2 ссылаются на 1.7.x.0,
         // новые — на 1.0.0.0; реальная совместимость контролируется через ModApiVersion.Current).
         if (string.Equals(name, "NetZapret.ModApi", StringComparison.OrdinalIgnoreCase))
-            return typeof(NetZapret.ModApi.IMod).Assembly;
+        {
+            if (_resolveModApi?.Invoke() is { } explicitApi)
+                return explicitApi;
+
+            var loaded = AppDomain.CurrentDomain.GetAssemblies()
+                .FirstOrDefault(a => string.Equals(a.GetName().Name, "NetZapret.ModApi", StringComparison.OrdinalIgnoreCase));
+            if (loaded is not null)
+                return loaded;
+
+            try
+            {
+                return Default.LoadFromAssemblyName(new AssemblyName("NetZapret.ModApi"));
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or FileLoadException or BadImageFormatException)
+            {
+                return null;
+            }
+        }
 
         // Внутренние сборки самой программы и WPF моду не отдаём из его папки.
         if (IsStrictlyHostShared(name))
@@ -159,5 +175,6 @@ internal sealed class ModLoadContext : AssemblyLoadContext
         || string.Equals(name, "WindowsBase", StringComparison.OrdinalIgnoreCase)
         || name.StartsWith("UIAutomation", StringComparison.OrdinalIgnoreCase)
         || name.StartsWith("DirectWriteForwarder", StringComparison.OrdinalIgnoreCase)
-        || name.StartsWith("ReachFramework", StringComparison.OrdinalIgnoreCase);
+        || name.StartsWith("ReachFramework", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("Avalonia", StringComparison.OrdinalIgnoreCase);
 }
