@@ -55,6 +55,12 @@ public sealed record NoticeItem
 
     public string? Url { get; init; }
 
+    /// <summary>Подпись второй кнопки-ссылки (например, партнёрская ссылка рядом с обзором); старые окна её не знают и показывают одну кнопку.</summary>
+    public string? SecondaryLabel { get; init; }
+
+    /// <summary>Публичная <c>https://</c>-ссылка второй кнопки.</summary>
+    public string? SecondaryUrl { get; init; }
+
     /// <summary>Номер обращения (<c>NZ-XXXXXX</c>) для ответов по отчётам.</summary>
     public string? TicketId { get; init; }
 

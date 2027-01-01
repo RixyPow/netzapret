@@ -233,6 +233,22 @@ public static class NoticesFeed
                     actionLabel ??= NullIfEmpty(NoticeSafety.Clamp(GetString(actObj, "label"), NoticeSafety.MaxActionLabelChars));
                 }
 
+                string? secondaryUrl = null;
+                string? secondaryLabel = null;
+
+                if (elem.TryGetProperty("secondaryAction", out var secObj) && secObj.ValueKind == JsonValueKind.Object)
+                {
+                    secondaryUrl = NoticeSafety.NormalizeHttpsUrl(GetString(secObj, "url"));
+                    secondaryLabel = NullIfEmpty(NoticeSafety.Clamp(GetString(secObj, "label"), NoticeSafety.MaxActionLabelChars));
+
+                    // Без подписи или без безопасной ссылки второй кнопки нет вовсе.
+                    if (secondaryUrl is null || secondaryLabel is null)
+                    {
+                        secondaryUrl = null;
+                        secondaryLabel = null;
+                    }
+                }
+
                 list.Add(new NoticeItem
                 {
                     Id = id,
@@ -247,6 +263,8 @@ public static class NoticesFeed
                     ActionLabel = actionLabel,
                     ActionSection = section,
                     Url = url,
+                    SecondaryLabel = secondaryLabel,
+                    SecondaryUrl = secondaryUrl,
                 });
             }
 

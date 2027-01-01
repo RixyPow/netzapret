@@ -528,7 +528,8 @@ public partial class MainWindow
         actionsBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         actionsBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var leftActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        // WrapPanel, а не StackPanel: две подписанные кнопки-ссылки в узкой панели переносятся, а не обрезаются справа.
+        var leftActions = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var rightActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
         bool hasOpenTicket = !fromUser && isReply && item.TicketId is { } checkTid && activeTicketsById.ContainsKey(checkTid);
@@ -588,8 +589,8 @@ public partial class MainWindow
                 var linkBtn = new Button
                 {
                     Content = label,
-                    Padding = new Thickness(12, 6, 12, 6),
-                    Margin = new Thickness(0, 0, 8, 0),
+                    Padding = new Thickness(10, 6, 10, 6),
+                    Margin = new Thickness(0, 0, 6, 4),
                     ToolTip = linkUrl,
                 };
                 ButtonGlyph.SetLead(linkBtn, "\uE8A7");
@@ -627,6 +628,28 @@ public partial class MainWindow
                 };
                 rightActions.Children.Add(linkIconBtn);
             }
+        }
+
+        if (!string.IsNullOrWhiteSpace(item.SecondaryUrl) && !string.IsNullOrWhiteSpace(item.SecondaryLabel))
+        {
+            var secondaryUrl = item.SecondaryUrl!;
+            var secondaryBtn = new Button
+            {
+                Content = item.SecondaryLabel!,
+                Padding = new Thickness(10, 6, 10, 6),
+                Margin = new Thickness(0, 0, 6, 4),
+                ToolTip = secondaryUrl,
+            };
+            secondaryBtn.SetResourceReference(StyleProperty, "Ghost");
+            secondaryBtn.Click += (_, _) =>
+            {
+                _notifications.MarkRead(item.Id);
+                RefreshInboxView();
+                ShowUpdateBadge();
+                ShellOpen.Open(secondaryUrl, this,
+                    ex => InboxFooterStatus.Text = "Не удалось открыть ссылку: " + ex.GetBaseException().Message);
+            };
+            leftActions.Children.Add(secondaryBtn);
         }
 
         if (!read)

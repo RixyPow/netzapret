@@ -128,6 +128,52 @@ public sealed class NotificationsTests
     }
 
     [Fact]
+    public void TryParse_reads_secondary_action_and_drops_unsafe_or_unlabeled_one()
+    {
+        var now = new DateTimeOffset(2027, 1, 2, 12, 0, 0, TimeSpan.Zero);
+        const string json = """
+        {
+          "format": 1,
+          "notices": [
+            {
+              "id": "two-buttons",
+              "title": "Две кнопки",
+              "body": "Текст.",
+              "action": { "label": "Читать полный обзор в Telegram", "url": "https://t.me/netzapret23/273" },
+              "secondaryAction": { "label": "ClaudeHub", "url": "https://claude-hub.ru/?ref=8g7w6csz" }
+            },
+            {
+              "id": "unsafe-second",
+              "title": "Опасная вторая",
+              "body": "Текст.",
+              "url": "https://t.me/netzapret23",
+              "secondaryAction": { "label": "Плохая", "url": "file:///C:/Windows/win.ini" }
+            },
+            {
+              "id": "unlabeled-second",
+              "title": "Без подписи",
+              "body": "Текст.",
+              "secondaryAction": { "url": "https://claude-hub.ru/" }
+            }
+          ]
+        }
+        """;
+
+        Assert.True(NoticesFeed.TryParse(json, "1.15.1", now, out var items, out var error), error);
+        Assert.Equal(3, items.Count);
+
+        Assert.Equal("https://t.me/netzapret23/273", items[0].Url);
+        Assert.Equal("Читать полный обзор в Telegram", items[0].ActionLabel);
+        Assert.Equal("ClaudeHub", items[0].SecondaryLabel);
+        Assert.Equal("https://claude-hub.ru/?ref=8g7w6csz", items[0].SecondaryUrl);
+
+        Assert.Null(items[1].SecondaryUrl);
+        Assert.Null(items[1].SecondaryLabel);
+        Assert.Null(items[2].SecondaryUrl);
+        Assert.Null(items[2].SecondaryLabel);
+    }
+
+    [Fact]
     public void TryParse_rejects_payloads_over_max_bytes()
     {
         var big = "{\"format\":1,\"notices\":[{\"id\":\"big\",\"title\":\"t\",\"body\":\"" + new string('A', NoticesFeed.MaxBytes + 100) + "\"}]}";
