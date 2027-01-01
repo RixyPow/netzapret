@@ -101,11 +101,13 @@ internal static class BenchDashboard
         var heading = new DockPanel { Margin = new Thickness(0, 0, 14, 0) };
         heading.Children.Add(Ring(score.Total));
         var title = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        title.Children.Add(Text($"NZ SCORE   /   {(report.Full ? "ПОЛНЫЙ" : "БЫСТРЫЙ")}   ·   {report.Started.LocalDateTime:HH:mm}", 11, "Muted", true));
+        title.Children.Add(Text($"{(report.Paired ? "NZ SCORE" : "ОРИЕНТИР")}   /   {(report.Full ? "ПОЛНЫЙ" : "БЫСТРЫЙ")}   ·   {report.Started.LocalDateTime:HH:mm}", 11, "Muted", true));
         var verdict = Text(score.Title, 20, bold: true);
         verdict.Margin = new Thickness(0, 6, 0, 4);
         title.Children.Add(verdict);
         title.Children.Add(Text(score.Note, 13, "Muted"));
+        if (report.Series.Mismatch(report.Control) is { } reason)
+            title.Children.Add(Text(reason, 12, "Muted"));
         heading.Children.Add(title);
         main.Children.Add(heading);
         var bars = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
@@ -140,18 +142,18 @@ internal static class BenchDashboard
     internal static StackPanel Introduction()
     {
         var intro = new StackPanel { Margin = new Thickness(0, 22, 0, 0) };
-        intro.Children.Add(Text("Из чего складываются 100 баллов", 17, bold: true));
+        intro.Children.Add(Text("Как оценивается VPN по сравнению с вашей сетью", 17, bold: true));
         var tiles = Responsive(800, 4);
         tiles.Margin = new Thickness(-5, 7, -5, 10);
         string[] icons = ["\uE896", "\uE9D9", "\uE720", "\uE774"];
-        var parts = BenchScore.Breakdown();
+        var parts = BenchScore.Breakdown(true);
         for (int i = 0; i < parts.Length; i++)
         {
             var part = parts[i];
             tiles.Children.Add(Metric(icons[i], part.Name, part.Maximum, "баллов", part.Method));
         }
         intro.Children.Add(tiles);
-        intro.Children.Add(Text("Сервер выбирается на вкладке «VPN». В режиме «Авто» NZ Bench закрепит текущий выход на время проверки. Цена в оценку не входит.", 13, "Muted"));
+        intro.Children.Add(Text("Сервер выбирается на вкладке «VPN». Без пары замеров вы увидите ориентир по фиксированным порогам. Цена в оценку не входит.", 13, "Muted"));
         return intro;
     }
 
@@ -173,11 +175,75 @@ internal static class BenchDashboard
         return tiles;
     }
 
+    internal static Border Comparison(BenchReport report)
+    {
+        var list = new StackPanel();
+        list.Children.Add(Text($"Без движков в {report.Control!.Started.LocalDateTime:HH:mm}   →   VPN в {report.Started.LocalDateTime:HH:mm}", 15, bold: true));
+        var columns = Responsive(730, 2);
+        var rows = ComparisonRow.Create(report.Series, report.Control);
+        foreach (bool rate in new[] { true, false })
+        {
+            var group = new StackPanel { Margin = new Thickness(0, 6, 22, 0) };
+            foreach (var row in rows.Where(r => r.Rate == rate))
+            {
+                var line = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
+                var change = Text(row.Difference, 13, row.Change == 0 ? "Muted" : row.Worse ? "Warn" : "Accent", true);
+                change.Width = 78;
+                change.TextAlignment = TextAlignment.Right;
+                DockPanel.SetDock(change, Dock.Right);
+                line.Children.Add(change);
+                line.Children.Add(Text(row.Name, 13, "Muted"));
+                var values = Text($"{row.Control:0.#} → {row.Vpn:0.#} {row.Unit}");
+                values.TextAlignment = TextAlignment.Right;
+                line.Children.Add(values);
+                group.Children.Add(line);
+            }
+            columns.Children.Add(group);
+        }
+        list.Children.Add(columns);
+        var card = ModUi.Card(list, padding: new Thickness(16, 12, 10, 12));
+        card.Margin = new Thickness(0, 12, 0, 0);
+        return card;
+    }
+
+    internal static Border Details(BenchReport report)
+    {
+        var lines = new StackPanel();
+        var s = report.Series;
+        lines.Children.Add(Text($"Качество замера   ·   {s.Rounds.Count(r => r.Complete)} из {s.Expected} полных прогонов", 15, bold: true));
+        void Add(string detail)
+        {
+            var text = Text(detail, 13, "Muted");
+            text.Margin = new Thickness(0, 5, 0, 0);
+            lines.Children.Add(text);
+        }
+        if (s.Full)
+        {
+            Add($"Разброс в 4 потока   ↓ {s.Range(v => v.DownMbps) ?? "—"}   ↑ {s.Range(v => v.UpMbps) ?? "—"} Мбит/с. В карточках показаны медианы.");
+            if (report.Paired)
+                Add($"Без движков   ↓ {report.Control!.Range(v => v.DownMbps)}   ↑ {report.Control.Range(v => v.UpMbps)} Мбит/с");
+        }
+        Add($"Джиттер HTTP · {BenchReport.Value(s.Speed?.JitterMs)} мс"
+            + (s.P95 is { } p ? $"   /   95 % откликов без нагрузки до {p:0.#} мс" : "")
+            + (s.Attempts > 0 ? $"   /   Ошибок под нагрузкой · {s.Missed} из {s.Attempts}" : ""));
+        if (report.Udp is { Sent: > 0 } u)
+            Add($"Без ответа STUN · {u.Sent - u.Replies} из {u.Sent} ({100d * (u.Sent - u.Replies) / u.Sent:0.#} %)"
+                + (u.P95 is { } tail ? $"   /   95 % ответов UDP до {tail:0.#} мс" : ""));
+        if (report.Paired && s.Node != null && report.Control?.Node != null)
+            Add(s.Node == report.Control.Node
+                ? "Обе серии попали в один узел Cloudflare. Разница характеризует весь путь в момент замера."
+                : "Узлы Cloudflare различаются. На результат влияют и VPN, и расстояние до узла.");
+        else Add("Cloudflare может выбрать разные узлы. Результат характеризует весь путь в момент замера.");
+        var card = ModUi.Card(lines);
+        card.Margin = new Thickness(0, 6, 0, 0);
+        return card;
+    }
+
     internal static Border Sites(BenchReport report)
     {
         var list = new StackPanel();
         var heading = new DockPanel();
-        var help = ModUi.Info("Проверяется первый ответ HTTPS без входа и перехода по перенаправлениям. Доступность функций сайта отдельно не измеряется.");
+        var help = ModUi.Info("Время до заголовков первого ответа HTTPS с подключением. Вход и функции сайта не проверяются. Перенаправление и проверка на робота дают половину балла.");
         DockPanel.SetDock(help, Dock.Right);
         heading.Children.Add(help);
         heading.Children.Add(Text("Доступность сайтов", 15, bold: true));
@@ -189,10 +255,13 @@ internal static class BenchDashboard
             var group = new WrapPanel { Margin = new Thickness(0, 5, 12, 0) };
             var label = Text(item.Name, 13, bold: true);
             label.Margin = new Thickness(0, 3, 10, 3);
-            group.Children.Add(label);
+            var site = new StackPanel();
+            site.Children.Add(label);
+            if (item.HeaderMs is { } ms) site.Children.Add(Text($"{ms:0} мс", 11, "Muted"));
+            group.Children.Add(site);
             var (status, tone) = item.Status switch
             {
-                "Ответ получен" => ("Доступен", ModBadgeTone.Accent),
+                "Ответ получен" => ("Ответ 2xx", ModBadgeTone.Accent),
                 "Перенаправление" => ("Переход", ModBadgeTone.Warn),
                 "Проверка сайта" => ("Проверка", ModBadgeTone.Warn),
                 "Не проверено" => ("Нет данных", ModBadgeTone.Neutral),

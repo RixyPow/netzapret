@@ -9,7 +9,7 @@ using NetZapret.Proxy;
 
 namespace NetZapret.BenchMod;
 
-internal sealed record UdpSample(int Sent, int Replies, double? MedianMs, double? JitterMs);
+internal sealed record UdpSample(int Sent, int Replies, double? MedianMs, double? JitterMs, double? P95 = null);
 
 internal static class BenchUdp
 {
@@ -67,7 +67,7 @@ internal static class BenchUdp
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
             if (i + 1 < count) await Task.Delay(250, ct);
         }
-        return new(count, times.Count, SpeedTest.Median(times), SpeedTest.Jitter(times));
+        return new(count, times.Count, SpeedTest.Median(times), SpeedTest.Jitter(times), BenchSeries.Tail(times));
     }
 
     internal static int RelayPort(ReadOnlySpan<byte> reply)
