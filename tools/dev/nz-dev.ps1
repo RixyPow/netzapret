@@ -215,7 +215,7 @@ function Stop-NetZapretInstance {
     )
     $watchNames = Get-NetZapretProcessNames
 
-    $prodExe = Join-Path $ProdPath 'NetZapret.exe'
+    $prodExe = Resolve-ProdExePath -ProdPath $ProdPath
     $prodState = Join-Path (Join-Path $ProdPath 'runtime') 'supervisor.state.json'
     $forkExe = Join-Path (Join-Path $ForkPath 'build') 'NetZapret.exe'
     $forkState = Join-Path (Join-Path $ForkPath 'runtime') 'supervisor.state.json'
@@ -463,7 +463,7 @@ function Invoke-Rollback {
     }
 
     Stop-NetZapretInstance -ProdPath $ProdPath -ForkPath $ForkPath -ForceStop
-    $prodExe = Join-Path $ProdPath 'NetZapret.exe'
+    $prodExe = Resolve-ProdExePath -ProdPath $ProdPath
     $startedAt = Get-Date
     $prodProc = Start-NetZapretInstance -ExePath $prodExe -WorkingDir $ProdPath
     $prodHealth = Wait-InstanceReady -InstallRoot $ProdPath -ExePath $prodExe -ExpectedGuiPid $prodProc.Id -LaunchedAt $startedAt -TimeoutSeconds 35
@@ -650,7 +650,7 @@ function Invoke-WatchdogLoop {
 
         try {
             Stop-NetZapretInstance -ProdPath $ProdPath -ForkPath $ForkPath -ForceStop
-            $prodExe = Join-Path $ProdPath 'NetZapret.exe'
+            $prodExe = Resolve-ProdExePath -ProdPath $ProdPath
             $startedAt = Get-Date
             $prodProc = Start-NetZapretInstance -ExePath $prodExe -WorkingDir $ProdPath
             $prodHealth = Wait-InstanceReady -InstallRoot $ProdPath -ExePath $prodExe -ExpectedGuiPid $prodProc.Id -LaunchedAt $startedAt -TimeoutSeconds 35
@@ -707,7 +707,7 @@ function Get-SwitcherSnapshot {
     $forkHealth = Get-InstanceHealth -InstallRoot $ForkPath -ExePath $forkExe -IncludeMcp
     $prodHealth = $null
     if ($prodInfo) {
-        $prodExe = Join-Path $prodInfo.Path 'NetZapret.exe'
+        $prodExe = Resolve-ProdExePath -ProdPath $prodInfo.Path
         $prodHealth = Get-InstanceHealth -InstallRoot $prodInfo.Path -ExePath $prodExe -IncludeMcp
     }
 
@@ -1000,7 +1000,7 @@ function Invoke-SwitchToProd {
     Stop-NetZapretInstance -ProdPath $ProdPath -ForkPath $ForkPath -ForceStop:$ForceStop
 
     Write-Host '[2/3] Запуск Prod NetZapret (--tray, настройки Prod не трогаются)...'
-    $prodExe = Join-Path $ProdPath 'NetZapret.exe'
+    $prodExe = Resolve-ProdExePath -ProdPath $ProdPath
     $startedAt = Get-Date
     $prodProc = Start-NetZapretInstance -ExePath $prodExe -WorkingDir $ProdPath
 
@@ -1675,7 +1675,7 @@ if ($DryRun) {
         Sync-ProdToFork -ProdPath $prodResolved.Path -ForkPath $resolvedFork -NoSyncConfig:$NoSyncConfig -DryRun | Out-Null
     }
     else {
-        Write-Host '[ПРОБА] Будет остановлен форк и запущен Prod\NetZapret.exe --tray без изменения конфигов Prod.'
+        Write-Host ('[ПРОБА] Будет остановлен форк и запущен {0} --tray без изменения конфигов Prod.' -f (Resolve-ProdExePath -ProdPath $prodResolved.Path))
     }
     $gitNow = Get-GitSummary -RepoPath $resolvedFork
     Write-Host ("[ПРОБА] Изменений в git форка: {0}" -f $gitNow.Porcelain.Count)

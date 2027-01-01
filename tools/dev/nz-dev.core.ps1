@@ -244,23 +244,71 @@ function Resolve-StateFile {
     return (Join-Path $localApp 'nz-dev.lock.json')
 }
 
+function Resolve-ProdExePath {
+    param([Parameter(Mandatory = $true)][string]$ProdPath)
+    $direct = Join-Path $ProdPath 'NetZapret.exe'
+    if (Test-Path -LiteralPath $direct -PathType Leaf) {
+        return $direct
+    }
+    $inBuild = Join-Path (Join-Path $ProdPath 'build') 'NetZapret.exe'
+    if (Test-Path -LiteralPath $inBuild -PathType Leaf) {
+        return $inBuild
+    }
+    return $direct
+}
+
+function Resolve-ProdEnginesDir {
+    param([Parameter(Mandatory = $true)][string]$ProdPath)
+    $direct = Join-Path $ProdPath 'engines'
+    if (Test-Path -LiteralPath $direct -PathType Container) {
+        return $direct
+    }
+    $inBuild = Join-Path (Join-Path $ProdPath 'build') 'engines'
+    if (Test-Path -LiteralPath $inBuild -PathType Container) {
+        return $inBuild
+    }
+    return $direct
+}
+
+function Resolve-InstallRootCandidate {
+    param([string]$Dir)
+    if ([string]::IsNullOrWhiteSpace($Dir)) { return $null }
+    $trimmed = $Dir.Trim().Trim('"')
+    # Сетевые UNC-пути исключаем: драйверы WinDivert/Wintun и самообновление с ними не работают.
+    if ($trimmed.StartsWith('\\')) { return $null }
+    if (-not (Test-Path -LiteralPath $trimmed -PathType Container)) { return $null }
+
+    $directExe = Join-Path $trimmed 'NetZapret.exe'
+    $buildExe = Join-Path (Join-Path $trimmed 'build') 'NetZapret.exe'
+    $rules = Join-Path (Join-Path $trimmed 'config') 'rules.yaml'
+    if ((Test-Path -LiteralPath $rules -PathType Leaf) -and
+        ((Test-Path -LiteralPath $directExe -PathType Leaf) -or (Test-Path -LiteralPath $buildExe -PathType Leaf))) {
+        return $trimmed
+    }
+
+    # Если передали подпапку build\ от репозитория (где лежит NetZapret.exe, а config\ этажом выше), поднимаемся к корню.
+    if (Test-Path -LiteralPath $directExe -PathType Leaf) {
+        $parent = Split-Path -Path $trimmed -Parent
+        if (-not [string]::IsNullOrWhiteSpace($parent) -and (Test-Path -LiteralPath $parent -PathType Container)) {
+            $parentRules = Join-Path (Join-Path $parent 'config') 'rules.yaml'
+            $parentBuildExe = Join-Path (Join-Path $parent 'build') 'NetZapret.exe'
+            if ((Test-Path -LiteralPath $parentRules -PathType Leaf) -and (Test-Path -LiteralPath $parentBuildExe -PathType Leaf)) {
+                return $parent
+            }
+        }
+    }
+
+    return $null
+}
+
 function Test-InstallRoot {
     param(
         [string]$Dir,
         [Parameter(Mandatory = $true)][string]$ForkPath
     )
-    if ([string]::IsNullOrWhiteSpace($Dir)) { return $false }
-    $trimmed = $Dir.Trim().Trim('"')
-    # Сетевые UNC-пути исключаем: драйверы WinDivert/Wintun и самообновление с ними не работают.
-    if ($trimmed.StartsWith('\\')) { return $false }
-    if (-not (Test-Path -LiteralPath $trimmed -PathType Container)) { return $false }
-
-    $exe = Join-Path $trimmed 'NetZapret.exe'
-    $rules = Join-Path (Join-Path $trimmed 'config') 'rules.yaml'
-    if (-not ((Test-Path -LiteralPath $exe -PathType Leaf) -and (Test-Path -LiteralPath $rules -PathType Leaf))) {
-        return $false
-    }
-    if (Test-CanonicalSameOrNested -PathA $trimmed -PathB $ForkPath) {
+    $resolved = Resolve-InstallRootCandidate -Dir $Dir
+    if ([string]::IsNullOrWhiteSpace($resolved)) { return $false }
+    if (Test-CanonicalSameOrNested -PathA $resolved -PathB $ForkPath) {
         return $false
     }
     return $true
@@ -277,11 +325,15 @@ function Resolve-ProdRoot {
     $foundPath = $null
     $foundSource = $null
 
+    $script:lastResolvedCandidate = $null
     function Try-Candidate([string]$candDir, [string]$sourceLabel) {
+        $script:lastResolvedCandidate = $null
         if ([string]::IsNullOrWhiteSpace($candDir)) { return $false }
         $expanded = [Environment]::ExpandEnvironmentVariables($candDir.Trim().Trim('"'))
         $probed.Add("${sourceLabel}: $expanded")
-        if (Test-InstallRoot -Dir $expanded -ForkPath $ForkPath) {
+        $norm = Resolve-InstallRootCandidate -Dir $expanded
+        if (-not [string]::IsNullOrWhiteSpace($norm) -and (-not (Test-CanonicalSameOrNested -PathA $norm -PathB $ForkPath))) {
+            $script:lastResolvedCandidate = Get-CanonicalPath $norm
             return $true
         }
         return $false
@@ -294,18 +346,18 @@ function Resolve-ProdRoot {
             throw "Сработала защита от самокопирования: указанный -ProdDir ('$expExplicit') совпадает с корнем форка ('$ForkPath') или вложен в него."
         }
         if (Try-Candidate $ExplicitProdDir 'параметр -ProdDir') {
-            $foundPath = Get-CanonicalPath $expExplicit
+            $foundPath = $script:lastResolvedCandidate
             $foundSource = 'параметр -ProdDir'
         }
         else {
-            throw "Указанный -ProdDir '$expExplicit' не похож на установку NetZapret (нужны NetZapret.exe и config\rules.yaml)."
+            throw "Указанный -ProdDir '$expExplicit' не похож на установку NetZapret (нужны NetZapret.exe или build\NetZapret.exe и config\rules.yaml)."
         }
     }
 
     # 2. Переменная окружения NZ_PROD_DIR
     if (-not $foundPath -and -not [string]::IsNullOrWhiteSpace($env:NZ_PROD_DIR)) {
         if (Try-Candidate $env:NZ_PROD_DIR 'переменная NZ_PROD_DIR') {
-            $foundPath = Get-CanonicalPath ([Environment]::ExpandEnvironmentVariables($env:NZ_PROD_DIR.Trim().Trim('"')))
+            $foundPath = $script:lastResolvedCandidate
             $foundSource = 'переменная NZ_PROD_DIR'
         }
     }
@@ -316,7 +368,7 @@ function Resolve-ProdRoot {
         $saved = [string](Get-PropSafe $localCfg 'prodDir' '')
         if (-not [string]::IsNullOrWhiteSpace($saved)) {
             if (Try-Candidate $saved 'сохранённый путь') {
-                $foundPath = Get-CanonicalPath ([Environment]::ExpandEnvironmentVariables($saved.Trim().Trim('"')))
+                $foundPath = $script:lastResolvedCandidate
                 $foundSource = 'сохранённый путь'
             }
         }
@@ -338,7 +390,7 @@ function Resolve-ProdRoot {
                 $loc = [string](Get-PropSafe $item 'InstallLocation' '')
                 if (-not [string]::IsNullOrWhiteSpace($loc)) {
                     if (Try-Candidate $loc 'реестр Uninstall') {
-                        $foundPath = Get-CanonicalPath $loc
+                        $foundPath = $script:lastResolvedCandidate
                         $foundSource = 'реестр Uninstall'
                         break
                     }
@@ -348,7 +400,7 @@ function Resolve-ProdRoot {
                     $iconClean = $iconRaw.Split(',')[0].Trim().Trim('"')
                     $iconDir = Split-Path -Path $iconClean -Parent
                     if ($iconDir -and (Try-Candidate $iconDir 'реестр DisplayIcon')) {
-                        $foundPath = Get-CanonicalPath $iconDir
+                        $foundPath = $script:lastResolvedCandidate
                         $foundSource = 'реестр DisplayIcon'
                         break
                     }
@@ -371,7 +423,7 @@ function Resolve-ProdRoot {
                     if ([System.IO.Path]::GetFileName($execExp) -ieq 'NetZapret.exe') {
                         $taskDir = Split-Path -Path $execExp -Parent
                         if (Try-Candidate $taskDir ('Планировщик: ' + $t.TaskName)) {
-                            $foundPath = Get-CanonicalPath $taskDir
+                            $foundPath = $script:lastResolvedCandidate
                             $foundSource = 'Планировщик: ' + $t.TaskName
                             break
                         }
@@ -406,7 +458,7 @@ function Resolve-ProdRoot {
                             $sc = $wsh.CreateShortcut($lnk.FullName)
                             if (-not [string]::IsNullOrWhiteSpace($sc.WorkingDirectory)) {
                                 if (Try-Candidate $sc.WorkingDirectory ('ярлык ' + $lnk.Name)) {
-                                    $foundPath = Get-CanonicalPath ([Environment]::ExpandEnvironmentVariables($sc.WorkingDirectory))
+                                    $foundPath = $script:lastResolvedCandidate
                                     $foundSource = 'ярлык ' + $lnk.Name
                                     break
                                 }
@@ -414,7 +466,7 @@ function Resolve-ProdRoot {
                             if (-not [string]::IsNullOrWhiteSpace($sc.TargetPath)) {
                                 $tDir = Split-Path -Path ([Environment]::ExpandEnvironmentVariables($sc.TargetPath)) -Parent
                                 if ($tDir -and (Try-Candidate $tDir ('ярлык ' + $lnk.Name))) {
-                                    $foundPath = Get-CanonicalPath $tDir
+                                    $foundPath = $script:lastResolvedCandidate
                                     $foundSource = 'ярлык ' + $lnk.Name
                                     break
                                 }
@@ -444,7 +496,7 @@ function Resolve-ProdRoot {
             if (-not [string]::IsNullOrEmpty($p.Path)) {
                 $pDir = Split-Path -Path $p.Path -Parent
                 if (Try-Candidate $pDir 'запущенный процесс') {
-                    $foundPath = Get-CanonicalPath $pDir
+                    $foundPath = $script:lastResolvedCandidate
                     $foundSource = 'запущенный процесс'
                     break
                 }
@@ -461,10 +513,31 @@ function Resolve-ProdRoot {
         )
         foreach ($sp in $stdPaths) {
             if (Try-Candidate $sp 'стандартный путь') {
-                $foundPath = Get-CanonicalPath $sp
+                $foundPath = $script:lastResolvedCandidate
                 $foundSource = 'стандартный путь'
                 break
             }
+        }
+    }
+
+    # 9. Основной репозиторий git-worktree (когда форк открыт в боковом worktree, а боевой экземпляр работает из build\ основного репо)
+    if (-not $foundPath) {
+        try {
+            $gitCmd = Get-Command 'git' -ErrorAction SilentlyContinue
+            if ($gitCmd) {
+                $commonGit = ((& $gitCmd.Source -C $ForkPath rev-parse --git-common-dir 2>$null) | Out-String).Trim()
+                if (-not [string]::IsNullOrWhiteSpace($commonGit)) {
+                    $commonFull = if ([System.IO.Path]::IsPathRooted($commonGit)) { $commonGit } else { Join-Path $ForkPath $commonGit }
+                    $commonCanon = Get-CanonicalPath $commonFull
+                    $mainRepo = Split-Path -Path $commonCanon -Parent
+                    if (-not [string]::IsNullOrWhiteSpace($mainRepo) -and (Try-Candidate $mainRepo 'основной репозиторий git (build\)')) {
+                        $foundPath = $script:lastResolvedCandidate
+                        $foundSource = 'основной репозиторий git (build\)'
+                    }
+                }
+            }
+        }
+        catch {
         }
     }
 
@@ -890,7 +963,7 @@ function Get-SyncManifest {
         }
     }
 
-    $cfgDirNames = @('subscriptions', 'lists\own')
+    $cfgDirNames = @('subscriptions', 'profiles', 'lists\own')
     $cfgDirs = @()
     foreach ($rel in $cfgDirNames) {
         $src = Join-Path $prodCfg $rel
@@ -970,12 +1043,13 @@ function Get-SyncManifest {
 
     # Пользовательские пресеты из Prod (которых нет в репозитории) кладём в build\presets\, не загрязняя presets\ в git.
     $customPresets = @()
-    $prodPresets = Join-Path $ProdPath 'presets'
-    if (Test-Path -LiteralPath $prodPresets -PathType Container) {
+    $seenCustomPresets = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($prodPresets in @((Join-Path $ProdPath 'presets'), (Join-Path (Join-Path $ProdPath 'build') 'presets'))) {
+        if (-not (Test-Path -LiteralPath $prodPresets -PathType Container)) { continue }
         $prodPresetFiles = @(Get-ChildItem -LiteralPath $prodPresets -Filter '*.txt' -File -ErrorAction SilentlyContinue)
         foreach ($pf in $prodPresetFiles) {
             $inForkRepo = Join-Path $forkPresetsSrc $pf.Name
-            if (-not (Test-Path -LiteralPath $inForkRepo -PathType Leaf)) {
+            if ((-not (Test-Path -LiteralPath $inForkRepo -PathType Leaf)) -and $seenCustomPresets.Add($pf.Name)) {
                 $customPresets += [pscustomobject]@{
                     Name        = $pf.Name
                     Source      = $pf.FullName
@@ -988,7 +1062,7 @@ function Get-SyncManifest {
     $vendorZapret = Join-Path (Join-Path $ForkPath 'vendor') 'zapret-gui'
     $hasVendorZapret = Test-Path -LiteralPath (Join-Path $vendorZapret 'lists') -PathType Container
 
-    $prodEngines = Join-Path $ProdPath 'engines'
+    $prodEngines = Resolve-ProdEnginesDir -ProdPath $ProdPath
     $forkSingBox = Find-ToolExeInFork -ForkPath $ForkPath -ExeName 'sing-box.exe'
     $forkTgWs = Find-ToolExeInFork -ForkPath $ForkPath -ExeName 'tg-ws-proxy.exe'
     $forkDnsCrypt = Find-ToolExeInFork -ForkPath $ForkPath -ExeName 'dnscrypt-proxy.exe'
@@ -1262,6 +1336,7 @@ function Reset-ForkConfig {
 
     $dirTargets = @(
         (Join-Path $forkCfg 'subscriptions'),
+        (Join-Path $forkCfg 'profiles'),
         (Join-Path (Join-Path $forkCfg 'lists') 'own')
     )
     if ($IncludeMods -and (Test-Path -LiteralPath $forkMods -PathType Container)) {
@@ -1358,6 +1433,7 @@ function Test-GitSecretsHygiene {
         '^config/subscriptions\.json$',
         '^config/subscription\.cache\.json$',
         '^config/subscriptions(/|$)',
+        '^config/profiles(/|$)',
         '^config/warp\.json$',
         '^config/rules\.user\.yaml$',
         '^config/dns\.user\.json(\.broken)?$',
