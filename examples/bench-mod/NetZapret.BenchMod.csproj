@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="Version">
+  <PropertyGroup>
+    <Version>0.1.0</Version>
+    <UseWPF>true</UseWPF>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Берём обе сборки из хоста, чтобы разделять с ним состояние служебного входа. -->
+    <ProjectReference Include="..\..\src\NetZapret.ModApi\NetZapret.ModApi.csproj" Private="false" ExcludeAssets="runtime" />
+    <ProjectReference Include="..\..\src\NetZapret.Proxy\NetZapret.Proxy.csproj" Private="false" ExcludeAssets="runtime" />
+    <None Update="mod.json" CopyToOutputDirectory="PreserveNewest" />
+    <InternalsVisibleTo Include="NetZapret.Gui.Tests" />
+  </ItemGroup>
+</Project>

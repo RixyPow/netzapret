@@ -1,0 +1,17 @@
+name = "nz-bench"
+main = "worker.mjs"
+compatibility_date = "2026-03-17"
+preview_urls = false
+workers_dev = true
+keep_vars = true
+
+[observability]
+enabled = false
+
+[[ratelimits]]
+name = "BENCH_LIMITER"
+namespace_id = "1002"
+
+[ratelimits.simple]
+limit = 6
+period = 60

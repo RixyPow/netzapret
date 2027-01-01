@@ -1,0 +1,13 @@
+{
+  "id": "nz-bench",
+  "name": "NZ Bench",
+  "version": "0.1.0",
+  "author": "RixyPow",
+  "description": "Быстрая и полная проверка активного туннеля. По желанию — ссылка на проверяемый замер канала без публикации IP и названия VPN.",
+  "apiVersion": 2,
+  "minAppVersion": "1.15.1",
+  "entry": "NetZapret.BenchMod.dll",
+  "runInSupervisor": false,
+  "homepage": "https://github.com/RixyPow/netzapret/tree/master/examples/bench-mod",
+  "icon": "\uE9D9"
+}

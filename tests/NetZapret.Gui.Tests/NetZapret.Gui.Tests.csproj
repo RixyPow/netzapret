@@ -55,6 +55,7 @@
     <ProjectReference Include="..\..\examples\adblock-mod\NetZapret.AdBlockMod.csproj" />
     <!-- Мод «Коллектор бесплатных VPN» тестируется напрямую (конвейер, фильтры, IModProxyTools, WPF UI). -->
     <ProjectReference Include="..\..\examples\collector-mod\NetZapret.CollectorMod.csproj" />
+    <ProjectReference Include="..\..\examples\bench-mod\NetZapret.BenchMod.csproj" />
   </ItemGroup>
 
   <!--

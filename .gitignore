@@ -44,6 +44,11 @@ tools/nz/bin/
 !tools/telegram/
 !tools/mirror/
 !tools/report-worker/
+!tools/bench-worker/
+tools/bench-worker/.wrangler/
+tools/bench-worker/node_modules/
+tools/bench-worker/.dev.vars*
+tools/bench-worker/.env*
 tools/report-worker/.wrangler/
 tools/report-worker/node_modules/
 tools/nz/obj/
