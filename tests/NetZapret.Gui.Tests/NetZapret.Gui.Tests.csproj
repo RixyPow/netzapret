@@ -30,7 +30,7 @@
       Те же неявные using сняты, что и в окне: иначе UserControl и Brush
       двусмысленны между WinForms и WPF.
     -->
-    <NoWarn>$(NoWarn);WFAC010</NoWarn>
+    <NoWarn>$(NoWarn);WFAC010;WFO0003</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>

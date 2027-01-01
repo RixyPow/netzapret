@@ -107,7 +107,7 @@ function Resolve-DotNetExe {
     if (Test-Path -LiteralPath $fallback -PathType Leaf) {
         return $fallback
     }
-    throw 'Не найден .NET SDK (dotnet.exe). Установите .NET 8 SDK x64 и повторите попытку.'
+    throw 'Не найден .NET SDK (dotnet.exe). Установите .NET 10 SDK x64 и повторите попытку.'
 }
 
 function Get-RepoVersion {

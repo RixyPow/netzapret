@@ -10,7 +10,7 @@
     вместе с Zapret, и наша копия устарела бы за недели.
   -->
   <ItemGroup>
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.10" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
     <InternalsVisibleTo Include="NetZapret.Core.Tests" />
   </ItemGroup>
 
