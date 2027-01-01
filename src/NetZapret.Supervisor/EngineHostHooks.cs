@@ -15,6 +15,13 @@ public static class EngineHostHooks
     /// <summary>Возвращает <c>true</c>, когда хост уже завершается и фоновые службы поднимать не нужно.</summary>
     public static Func<bool> IsHostExiting { get; set; } = static () => false;
 
+    /// <summary>
+    /// Путь к исполняемому файлу, который умеет запускаться с ключом <see cref="SupervisorHost.Switch"/>.
+    /// По умолчанию — текущий процесс (подходит для окна); консольная утилита <c>nz</c> или другой
+    /// внешний клиент может подставить путь к <c>NetZapret.exe</c> / <c>netzapretd</c>.
+    /// </summary>
+    public static Func<string?> SupervisorExecutablePath { get; set; } = static () => Environment.ProcessPath;
+
     /// <summary>Подтверждение перезапуска движков у пользователя (например, предупреждение про Riot Vanguard).</summary>
     public static Func<bool> ConfirmRestart { get; set; } = static () => true;
 

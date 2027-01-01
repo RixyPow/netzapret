@@ -338,7 +338,7 @@ public static class EngineControl
                 note += lists.Message + " ";
         }
 
-        var exe = Environment.ProcessPath;
+        var exe = EngineHostHooks.SupervisorExecutablePath();
 
         if (exe is null)
             return new EngineOutcome(false, "Не удалось определить путь к программе.");
@@ -417,7 +417,7 @@ public static class EngineControl
     }
 
     /// <summary>Каталог для замороженных копий конфига на время перезапуска движков.</summary>
-    private const string RuntimeDir = "runtime";
+    private static string RuntimeDir => AppPaths.RuntimePath();
 
     /// <summary>
     /// Кладёт замороженный снимок настроек во временный файл <c>runtime/launch-settings-*.json</c>.

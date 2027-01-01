@@ -175,7 +175,7 @@ public static class SupervisorHost
             apps.Add(crypt);
 
         // Консольная утилита рядом с окном (nz dns, nz doctor).
-        if (Path.Combine(AppContext.BaseDirectory, "nz.exe") is var nz && File.Exists(nz))
+        if (Path.Combine(AppPaths.ProgramDirectory, "nz.exe") is var nz && File.Exists(nz))
             apps.Add(nz);
 
         if (extraAllowedApps is not null)

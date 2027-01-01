@@ -29,7 +29,6 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
-        Mods.GuiEngineModBridge.Install();
         var headless = ClassifyHeadless(args);
         if (headless != HeadlessKind.None)
             return RunHeadless(headless, args);
@@ -74,22 +73,25 @@ internal static class Program
             LogHeadlessException(e.ExceptionObject as Exception);
 
         InstallRoot.MoveTo();
+        SupervisorJournal.Attach();
 
         try
         {
             switch (kind)
             {
                 case HeadlessKind.Supervisor:
+                    // Подключаем только загрузчик служб модов супервизора без оконных WPF-хуков.
+                    Mods.GuiEngineModBridge.InstallHeadless();
                     // Окно просит остановиться событием (SupervisorStop), чтобы службы гасились штатно.
                     return SupervisorHost.RunAsync(args, SupervisorStop.Listen()).GetAwaiter().GetResult();
 
                 case HeadlessKind.Stop:
-                    Journal.Write("движки", "остановка — ключ --stop");
+                    SupervisorJournal.Write("движки", "остановка — ключ --stop");
                     SupervisorHost.StopAsync(CancellationToken.None).GetAwaiter().GetResult();
                     return 0;
 
                 case HeadlessKind.Quit:
-                    Journal.Write("движки", "остановка и выход окна — ключ --quit (build.cmd)");
+                    SupervisorJournal.Write("движки", "остановка и выход окна — ключ --quit (build.cmd)");
                     SupervisorHost.StopAsync(CancellationToken.None).GetAwaiter().GetResult();
                     return SingleInstance.RequestQuit(TimeSpan.FromSeconds(10)) ? 0 : 1;
 
@@ -112,8 +114,9 @@ internal static class Program
         try
         {
             var secrets = SupportReport.CollectKnownSecrets();
-            var log = Path.Combine("logs", "gui.log");
-            Directory.CreateDirectory("logs");
+            var log = AppPaths.LogPath("gui.log");
+            if (Path.GetDirectoryName(log) is { Length: > 0 } dir)
+                Directory.CreateDirectory(dir);
             File.AppendAllText(log, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  {SupportReport.Redact(error.ToString(), secrets)}\n\n");
         }
         catch (Exception)

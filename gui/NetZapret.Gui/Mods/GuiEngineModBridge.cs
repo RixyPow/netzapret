@@ -1,9 +1,40 @@
+using System.Runtime.CompilerServices;
 using NetZapret.Core;
 using NetZapret.Core.Rules;
 using NetZapret.ModApi;
 using NetZapret.Supervisor;
 
 namespace NetZapret.Gui.Mods;
+
+/// <summary>
+/// Минимальный мост супервизора (<c>--supervisor</c>) к <see cref="SupervisorModHost"/>
+/// без подключения оконных хуков WPF (<see cref="App"/>, <see cref="VanguardGuard"/>,
+/// <see cref="Views.StatusView"/>, <see cref="ProblemOffer"/>).
+/// </summary>
+internal sealed class HeadlessSupervisorModBridge : IEngineModBridge
+{
+    public static HeadlessSupervisorModBridge Instance { get; } = new();
+
+    public bool SafeMode => false;
+    public string? LastStagedServicesSha256 => null;
+    public IReadOnlyList<EngineModTunnelExit> GetTunnelExits() => [];
+    public bool IsProtocolIncludedInAutoPick(string scheme) => false;
+    public void PrepareActiveProtocolKeys(IReadOnlyDictionary<string, IReadOnlyList<EngineModActiveKey>> activeByScheme) { }
+    public void PrepareActiveDnsResolver(string? activeFullId) { }
+    public string ApplySingBoxHooks(string json, OperatingMode mode, bool dnsOnly) => json;
+    public ISupervisorModSession CreateSupervisorSession() =>
+        new SupervisorModSessionAdapter(new SupervisorModHost());
+}
+
+internal sealed class SupervisorModSessionAdapter(SupervisorModHost inner) : ISupervisorModSession
+{
+    public void Load(bool noMods) => inner.Load(noMods);
+    public IReadOnlyList<SupervisedService> CreateServices(bool noMods) => inner.CreateServices(noMods);
+    public void ConfigureWinws(IList<string> arguments, string presetName, string zapretRoot) =>
+        inner.ConfigureWinws(arguments, presetName, zapretRoot);
+    public void StartBackground(CancellationToken cancellationToken) => inner.StartBackground(cancellationToken);
+    public Task StopBackgroundAsync(TimeSpan timeout) => inner.StopBackgroundAsync(timeout);
+}
 
 /// <summary>
 /// Подключает подсистему модов (<see cref="ModRuntime"/> / <see cref="SupervisorModHost"/>)
@@ -16,6 +47,19 @@ internal sealed class GuiEngineModBridge : IEngineModBridge
 
     private static int _installed;
 
+    /// <summary>
+    /// Подключает только журнал и загрузчик служб модов супервизора — для безоконного
+    /// режима <c>--supervisor</c>, чтобы не тянуть WPF-обработчики окна в фоновый процесс.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static void InstallHeadless()
+    {
+        SupervisorJournal.Attach();
+        if (Volatile.Read(ref _installed) == 0)
+            EngineModBridge.Current = HeadlessSupervisorModBridge.Instance;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static void Install()
     {
         if (Interlocked.Exchange(ref _installed, 1) != 0)
@@ -94,14 +138,4 @@ internal sealed class GuiEngineModBridge : IEngineModBridge
         BypassProcessNames = exit.BypassProcessNames,
         BypassHosts = exit.BypassHosts,
     };
-
-    private sealed class SupervisorModSessionAdapter(SupervisorModHost inner) : ISupervisorModSession
-    {
-        public void Load(bool noMods) => inner.Load(noMods);
-        public IReadOnlyList<SupervisedService> CreateServices(bool noMods) => inner.CreateServices(noMods);
-        public void ConfigureWinws(IList<string> arguments, string presetName, string zapretRoot) =>
-            inner.ConfigureWinws(arguments, presetName, zapretRoot);
-        public void StartBackground(CancellationToken cancellationToken) => inner.StartBackground(cancellationToken);
-        public Task StopBackgroundAsync(TimeSpan timeout) => inner.StopBackgroundAsync(timeout);
-    }
 }

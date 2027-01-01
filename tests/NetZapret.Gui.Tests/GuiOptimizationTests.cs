@@ -681,6 +681,34 @@ public sealed class GuiOptimizationTests
     }
 
     [Fact]
+    public void Program_Main_does_not_install_wpf_bridge_before_headless_routing()
+    {
+        var repo = FindRepoRoot();
+        Assert.NotNull(repo);
+
+        var programCs = File.ReadAllText(Path.Combine(repo!, "gui", "NetZapret.Gui", "Program.cs"));
+        var mainStart = programCs.IndexOf("public static int Main(", StringComparison.Ordinal);
+        var mainEnd = programCs.IndexOf("internal static HeadlessKind ClassifyHeadless(", StringComparison.Ordinal);
+        Assert.True(mainStart >= 0 && mainEnd > mainStart);
+
+        var mainBody = programCs[mainStart..mainEnd];
+        // Безоконные --supervisor / --stop / --quit не должны вызывать полный GuiEngineModBridge.Install()
+        // до ClassifyHeadless — иначе фоновый супервизор подтянет WPF-хуки и ~30–50 МБ ОЗУ.
+        Assert.DoesNotContain("GuiEngineModBridge.Install(", mainBody, StringComparison.Ordinal);
+        Assert.Contains("InstallHeadless()", programCs, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void HeadlessSupervisorModBridge_provides_session_without_wpf_hooks()
+    {
+        var bridge = NetZapret.Gui.Mods.HeadlessSupervisorModBridge.Instance;
+        Assert.False(bridge.SafeMode);
+        Assert.Empty(bridge.GetTunnelExits());
+        Assert.Equal("{\"ok\":true}", bridge.ApplySingBoxHooks("{\"ok\":true}", NetZapret.Core.Rules.OperatingMode.Selective, dnsOnly: false));
+        Assert.NotNull(bridge.CreateSupervisorSession());
+    }
+
+    [Fact]
     public void Themes_SuspendBackdropForTray_releases_images_and_restores_asynchronously()
     {
         Sta.Run(() =>
