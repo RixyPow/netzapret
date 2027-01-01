@@ -2,6 +2,23 @@
   "format": 1,
   "notices": [
     {
+      "id": "2027-01-02-claudehub-review",
+      "date": "2027-01-01T22:15:00Z",
+      "expiresAt": "2027-01-09T21:00:00Z",
+      "level": "info",
+      "title": "Claude в РФ без банов и без VPN",
+      "body": "Затестил молодой сервис [ClaudeHub](https://claude-hub.ru/?ref=8g7w6csz): Claude Code, Codex и Antigravity из РФ без VPN, пользуюсь лично. Заявлено: гарантия от банов, Pro в ClaudeHub = Pro в самом Claude. Наш MCP к нему подключается. Обзор - в канале, промокод на бесплатный триал: `TRY-8G7W6C`. Ссылка партнёрская.",
+      "minVersion": "1.15.0",
+      "action": {
+        "label": "Читать полный обзор в Telegram",
+        "url": "https://t.me/netzapret23/273"
+      },
+      "secondaryAction": {
+        "label": "ClaudeHub",
+        "url": "https://claude-hub.ru/?ref=8g7w6csz"
+      }
+    },
+    {
       "id": "2026-12-30-newyear-giveaway",
       "date": "2026-12-29T21:30:00Z",
       "expiresAt": "2026-12-31T20:00:00Z",
