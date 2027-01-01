@@ -3,16 +3,14 @@ using System.Net;
 using System.Net.Sockets;
 using NetZapret.Core;
 using NetZapret.Core.Rules;
-using NetZapret.ModApi;
 using NetZapret.Proxy;
 using NetZapret.Subscriptions;
-using NetZapret.Supervisor;
 using NetZapret.Zapret;
 
-namespace NetZapret.Gui;
+namespace NetZapret.Supervisor;
 
 /// <summary>Чем закончилась сборка конфига.</summary>
-internal sealed record BuildOutcome(bool Ok, string Message, string? Warning = null);
+public sealed record BuildOutcome(bool Ok, string Message, string? Warning = null);
 
 /// <summary>
 /// Собирает конфиг туннеля из настроек, правил и подписки.
@@ -30,10 +28,10 @@ internal sealed record BuildOutcome(bool Ok, string Message, string? Warning = n
 /// консоль удалена 23.09, и эта сборка — единственная.
 /// </para>
 /// </remarks>
-internal static class TunnelConfig
+public static class TunnelConfig
 {
-    private static readonly IReadOnlyDictionary<string, IReadOnlyList<ModActiveKey>> EmptyActiveProtocolKeys =
-        new Dictionary<string, IReadOnlyList<ModActiveKey>>(StringComparer.OrdinalIgnoreCase);
+    private static readonly IReadOnlyDictionary<string, IReadOnlyList<EngineModActiveKey>> EmptyActiveProtocolKeys =
+        new Dictionary<string, IReadOnlyList<EngineModActiveKey>>(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Текст отказа, когда режим требует туннеля, а ни подписки, ни ключей, ни WARP,
@@ -50,7 +48,7 @@ internal static class TunnelConfig
     public static string? MissingTunnelExit(AppSettings settings) =>
         settings.NeedsProxy
         && !settings.HasTunnelExit
-        && Mods.ModRuntime.Current.GetTunnelExits().Count == 0
+        && EngineModBridge.Current.GetTunnelExits().Count == 0
             ? NoTunnelExitMessage
             : null;
 
@@ -60,15 +58,15 @@ internal static class TunnelConfig
         (RuleSet RuleSet, string? ZapretRoot)? preloaded = null,
         string? userRulesPath = null)
     {
-        var modExits = Mods.ModRuntime.Current.GetTunnelExits();
+        var modExits = EngineModBridge.Current.GetTunnelExits();
 
         // Выхода нет вовсе — ни подписки, ни WARP, ни активных транспортных модов.
         // Дальше идти незачем: конфиг вышел бы с пустой группой выходов, и движок
         // держал бы TUN, не умея никуда доставить.
         if (!settings.HasTunnelExit && modExits.Count == 0)
         {
-            Mods.ModRuntime.Current.PrepareActiveProtocolKeys(EmptyActiveProtocolKeys);
-            Mods.ModRuntime.Current.PrepareActiveDnsResolver(null);
+            EngineModBridge.Current.PrepareActiveProtocolKeys(EmptyActiveProtocolKeys);
+            EngineModBridge.Current.PrepareActiveDnsResolver(null);
             return new BuildOutcome(false, NoTunnelExitMessage);
         }
 
@@ -77,7 +75,7 @@ internal static class TunnelConfig
             var requestedDns = settings;
             var routerDns = RouterDnsConnection.Resolve(settings);
             settings = routerDns.Settings;
-            if (routerDns.Warning is not null) Journal.Write("DNS", routerDns.Warning);
+            if (routerDns.Warning is not null) SupervisorJournal.Write("DNS", routerDns.Warning);
             var (ruleSet, zapretRoot) = preloaded ?? LoadRules(settings, userRulesPath);
 
             // «VPN только через прокси» (06.11): маршруты «через VPN» в конфиг
@@ -128,12 +126,12 @@ internal static class TunnelConfig
 
                     if (modExits.Count == 0)
                     {
-                        Mods.ModRuntime.Current.PrepareActiveProtocolKeys(EmptyActiveProtocolKeys);
-                        Mods.ModRuntime.Current.PrepareActiveDnsResolver(null);
+                        EngineModBridge.Current.PrepareActiveProtocolKeys(EmptyActiveProtocolKeys);
+                        EngineModBridge.Current.PrepareActiveDnsResolver(null);
                         return new BuildOutcome(false, "Конфиг не собрался: ни подписки, ни ключи не дали серверов: " + subProblem + ".");
                     }
 
-                    Journal.Write("подписка", $"подписки не дали серверов ({subProblem}), собираю конфиг с выходами модов");
+                    SupervisorJournal.Write("подписка", $"подписки не дали серверов ({subProblem}), собираю конфиг с выходами модов");
                 }
 
                 // Что поставщик сказал заголовками (15.10): перенёс подписку —
@@ -141,14 +139,14 @@ internal static class TunnelConfig
                 foreach (var part in pool.Parts.Where(p => p.Info is not null))
                 {
                     SubscriptionBook.Follow(book, part.Source.Url, part.Info!.NewUrl);
-                    SubscriptionNotices.RemindExpiry(part.Source.Name, part.Source.Url, part.Info);
+                    EngineHostHooks.RemindSubscriptionExpiry?.Invoke(part.Source.Name, part.Source.Url, part.Info);
                 }
 
                 // Кто пришёл из запаса — в журнал: без этого «сервер из вчерашнего
                 // списка» было бы нечем объяснить.
                 foreach (var part in pool.Parts.Where(p => p.FromReserve || p.Error is not null))
                 {
-                    Journal.Write("подписка", part.FromReserve
+                    SupervisorJournal.Write("подписка", part.FromReserve
                         ? $"«{part.Source.Name}» не ответила{(PhysicalNetwork.Up() ? "" : $" ({PhysicalNetwork.Offline})")} — "
                             + $"серверы из запаса от {part.ReserveAt:dd.MM HH:mm}"
                         : $"«{part.Source.Name}» не прочиталась и запаса нет: {part.Error}");
@@ -156,7 +154,7 @@ internal static class TunnelConfig
 
                 foreach (var part in deferred)
                 {
-                    Journal.Write("подписка",
+                    SupervisorJournal.Write("подписка",
                         $"«{part.Source.Name}»: запуск из запаса от {part.ReserveAt:dd.MM HH:mm}, панель спрошу после запуска");
                 }
             }
@@ -169,7 +167,7 @@ internal static class TunnelConfig
                 preferredServerTag = modMapped.PreferredTag;
 
             var modDns = ResolveActiveModDns(settings);
-            Mods.ModRuntime.Current.PrepareActiveDnsResolver(modDns.Active?.Id);
+            EngineModBridge.Current.PrepareActiveDnsResolver(modDns.Active?.Id);
 
             int[] baseBusyPorts =
             [
@@ -191,10 +189,10 @@ internal static class TunnelConfig
                 settings.LocalProxyActive ? settings.LocalProxyServer : null,
                 settings.AutoPickExcluded,
                 modMapped.Servers.Count,
-                Mods.ModRuntime.Current.IsProtocolIncludedInAutoPick,
+                EngineModBridge.Current.IsProtocolIncludedInAutoPick,
                 baseBusyPorts);
 
-            Mods.ModRuntime.Current.PrepareActiveProtocolKeys(resolvedProtocols.ActiveByScheme);
+            EngineModBridge.Current.PrepareActiveProtocolKeys(resolvedProtocols.ActiveByScheme);
 
             var servers = (IReadOnlyList<ProxyServer>)[.. resolvedProtocols.Servers, .. modMapped.Servers];
             var modServerTags = modMapped.Servers.Select(s => s.Tag)
@@ -219,7 +217,7 @@ internal static class TunnelConfig
 
             if (modDns.Active is { } activeModDns)
             {
-                Journal.Write("моды",
+                SupervisorJournal.Write("моды",
                     $"DNS-резолвер мода «{activeModDns.ModId}»: {activeModDns.Name} "
                     + $"({activeModDns.ProtocolLabel} {activeModDns.EndpointDisplay}); "
                     + $"обход процессов: {(modDns.BypassProcessNames.Count > 0 ? string.Join(", ", modDns.BypassProcessNames) : "нет")}; "
@@ -239,7 +237,7 @@ internal static class TunnelConfig
                 var idleNote = resolvedProtocols.InactiveCount > 0
                     ? $"; в ожидании (не выбраны): {resolvedProtocols.InactiveCount}"
                     : string.Empty;
-                Journal.Write("моды",
+                SupervisorJournal.Write("моды",
                     $"выходы модов в sing-box: {exitDesc}{idleNote}; обход процессов: {procDesc}; обход IP: {bypassIps.Count}, доменов: {bypassDomains.Count}");
             }
 
@@ -393,7 +391,7 @@ internal static class TunnelConfig
 
             if (clashPort != TunnelStatus.DefaultClashPort || healthPort != SingBoxOptions.DefaultHealthPort)
             {
-                Journal.Write("Туннель",
+                SupervisorJournal.Write("Туннель",
                     $"служебные порты сдвинуты (резерв Windows/Hyper-V или заняты): Clash API {clashPort}, health-in {healthPort}");
             }
 
@@ -551,7 +549,7 @@ internal static class TunnelConfig
                 var summary = string.Join("; ", validated.Rejected.Take(5).Select(r =>
                     $"«{LogSecrets.Scrub(r.Server.Tag)}» ({LogSecrets.Scrub(r.Reason)})"));
                 var more = validated.Rejected.Count > 5 ? $" и ещё {validated.Rejected.Count - 5}" : string.Empty;
-                Journal.Write("Туннель",
+                SupervisorJournal.Write("Туннель",
                     $"sing-box check отсеял {validated.Rejected.Count} неисправн. выходов за {validated.CheckCalls} пров.: {summary}{more}");
             }
 
@@ -560,30 +558,30 @@ internal static class TunnelConfig
             // (отчёт NZ-7C5F6D, 14.12).
             if (result.UsedServers.Count == 0)
             {
-                Mods.ModRuntime.Current.PrepareActiveProtocolKeys(EmptyActiveProtocolKeys);
-                Mods.ModRuntime.Current.PrepareActiveDnsResolver(null);
+                EngineModBridge.Current.PrepareActiveProtocolKeys(EmptyActiveProtocolKeys);
+                EngineModBridge.Current.PrepareActiveDnsResolver(null);
                 return new BuildOutcome(false, SingBoxConfigCompiler.DescribeNoUsableServers(result.SkippedServers));
             }
 
-            var json = Mods.ModRuntime.Current.ApplySingBoxHooks(result.Json, settings.Engines.Mode, dnsOnly: false);
+            var json = EngineModBridge.Current.ApplySingBoxHooks(result.Json, settings.Engines.Mode, dnsOnly: false);
             SingBoxConfigCompiler.WriteToFile(settings.ProxyConfigPath, json);
             compileSw.Stop();
             RouterDnsBuildState.Save(settings.ProxyConfigPath, requestedDns, routerDns.Warning);
 
             if (result.PreferredServerMissing && !settings.WarpEnabled && !string.IsNullOrWhiteSpace(preferredServerTag))
             {
-                Journal.Write("Туннель",
+                SupervisorJournal.Write("Туннель",
                     $"закреплённый сервер «{preferredServerTag}» пропал из подписки — туннель переключился на автоподбор");
-                SubscriptionNotices.WarnMissingPinnedServer(preferredServerTag);
+                EngineHostHooks.WarnMissingPinnedServer?.Invoke(preferredServerTag);
             }
             else
             {
-                SubscriptionNotices.ClearMissingPinnedServer();
+                EngineHostHooks.ClearMissingPinnedServer?.Invoke();
             }
 
             foreach (var missing in result.MissingPoolPreferred)
             {
-                Journal.Write("Туннель",
+                SupervisorJournal.Write("Туннель",
                     $"пул «{missing.PoolName}»: закреплённый сервер «{missing.PreferredTag}» пропал из подписки — запущен автоподбор пула");
             }
 
@@ -591,7 +589,7 @@ internal static class TunnelConfig
             LogDroppedTunRoutes(result.DroppedTunRoutes);
             if (hybridProcessDomains.Count > 0 || hybridProcessAddresses.Count > 0)
             {
-                Journal.Write("маршруты",
+                SupervisorJournal.Write("маршруты",
                     $"программы через VPN в «Гибриде»: доменов {hybridProcessDomains.Distinct(StringComparer.OrdinalIgnoreCase).Count()}, "
                     + $"адресов {hybridProcessAddresses.Distinct(StringComparer.OrdinalIgnoreCase).Count()}");
             }
@@ -625,7 +623,7 @@ internal static class TunnelConfig
 
             // Не ждём: запуск идёт следом и не должен стоять за панелью.
             if (deferred.Count > 0)
-                _ = SubscriptionRecheck.RunAsync(deferred);
+                EngineHostHooks.ScheduleDeferredSubscriptionRecheck?.Invoke(deferred);
 
             return new BuildOutcome(true, note + ".", routerDns.Warning);
         }
@@ -653,30 +651,30 @@ internal static class TunnelConfig
     public static BuildOutcome BuildDnsOnly(AppSettings settings, string? userRulesPath = null)
     {
         // При работе «только DNS» клиентские процессы модов-протоколов не нужны.
-        Mods.ModRuntime.Current.PrepareActiveProtocolKeys(EmptyActiveProtocolKeys);
+        EngineModBridge.Current.PrepareActiveProtocolKeys(EmptyActiveProtocolKeys);
 
         try
         {
             var requestedDns = settings;
             var routerDns = RouterDnsConnection.Resolve(settings);
             settings = routerDns.Settings;
-            if (routerDns.Warning is not null) Journal.Write("DNS", routerDns.Warning);
+            if (routerDns.Warning is not null) SupervisorJournal.Write("DNS", routerDns.Warning);
             var resolvers = SystemResolvers.Discover();
 
             // Без адресов резолверов движку нечего ловить: TUN поднялся бы
             // впустую, а Windows спрашивала бы мимо него.
             if (resolvers.Count == 0)
             {
-                Mods.ModRuntime.Current.PrepareActiveDnsResolver(null);
+                EngineModBridge.Current.PrepareActiveDnsResolver(null);
                 return new BuildOutcome(false, "DNS через движок не поднят: резолверы Windows не нашлись.");
             }
 
             var modDns = ResolveActiveModDns(settings);
-            Mods.ModRuntime.Current.PrepareActiveDnsResolver(modDns.Active?.Id);
+            EngineModBridge.Current.PrepareActiveDnsResolver(modDns.Active?.Id);
 
             if (modDns.Active is { } activeModDns)
             {
-                Journal.Write("моды",
+                SupervisorJournal.Write("моды",
                     $"DNS-резолвер мода «{activeModDns.ModId}» (режим без туннеля): {activeModDns.Name} "
                     + $"({activeModDns.ProtocolLabel} {activeModDns.EndpointDisplay})");
             }
@@ -687,7 +685,7 @@ internal static class TunnelConfig
                 settings.LocalProxyPort,
                 settings.TelegramProxyPort,
                 TgWsProxy.SocksPort(settings.TelegramProxySocksPort, settings.TelegramProxyPort),
-                .. Mods.ModRuntime.Current.GetTunnelExits().Select(e => e.Port),
+                .. EngineModBridge.Current.GetTunnelExits().Select(e => e.Port),
                 .. (modDns.ReservedPort is { } modDnsPort ? new[] { modDnsPort } : []),
             ];
             int clashPort = EnginePorts.Pick(TunnelStatus.DefaultClashPort, settings.ProxyConfigPath,
@@ -712,7 +710,7 @@ internal static class TunnelConfig
                 modDns.BypassProcessNames, modDns.BypassIps, modDns.BypassDomains,
                 ruleSet: dnsRules);
 
-            var json = Mods.ModRuntime.Current.ApplySingBoxHooks(result.Json, settings.Engines.Mode, dnsOnly: true);
+            var json = EngineModBridge.Current.ApplySingBoxHooks(result.Json, settings.Engines.Mode, dnsOnly: true);
             SingBoxConfigCompiler.WriteToFile(settings.ProxyConfigPath, json);
             compileSw.Stop();
             RouterDnsBuildState.Save(settings.ProxyConfigPath, requestedDns, routerDns.Warning);
@@ -741,7 +739,7 @@ internal static class TunnelConfig
 
         var sample = string.Join(", ", dropped.Take(6));
         var more = dropped.Count > 6 ? $" и ещё {dropped.Count - 6}" : string.Empty;
-        Journal.Write("Туннель",
+        SupervisorJournal.Write("Туннель",
             $"пропущены непригодные для маршрутов TUN адреса ({dropped.Count}): {sample}{more}");
     }
 
@@ -1370,7 +1368,7 @@ internal static class TunnelConfig
                 extras.Add("TCP:53=да");
             extras.Add($"singbox.json {sizeKb:0.0} КБ за {elapsedMs} мс");
 
-            Journal.Write("DNS", $"{modeDesc}; {string.Join(", ", extras)}");
+            SupervisorJournal.Write("DNS", $"{modeDesc}; {string.Join(", ", extras)}");
         }
         catch (Exception)
         {
@@ -1387,7 +1385,7 @@ internal static class TunnelConfig
         {
             if (!enabled)
             {
-                Journal.Write("DNS", "авто-десинк прямого DoH: выключен в настройках");
+                SupervisorJournal.Write("DNS", "авто-десинк прямого DoH: выключен в настройках");
                 return;
             }
 
@@ -1395,15 +1393,15 @@ internal static class TunnelConfig
             if (profile is not null)
             {
                 var sample = string.Join(", ", domains.Take(6)) + (domains.Count > 6 ? "…" : string.Empty);
-                Journal.Write("DNS", $"авто-десинк прямого DoH: {domains.Count} SNI ({sample}), порты {ports}");
+                SupervisorJournal.Write("DNS", $"авто-десинк прямого DoH: {domains.Count} SNI ({sample}), порты {ports}");
             }
             else if (domains.Count == 0)
             {
-                Journal.Write("DNS", "авто-десинк прямого DoH: зарубежных DoH-целей нет (российский, локальный или туннельный резолвер)");
+                SupervisorJournal.Write("DNS", "авто-десинк прямого DoH: зарубежных DoH-целей нет (российский, локальный или туннельный резолвер)");
             }
             else
             {
-                Journal.Write("DNS", $"авто-десинк прямого DoH: не удалось подобрать рабочий рецепт в пресете «{presetName}» — профиль не создан");
+                SupervisorJournal.Write("DNS", $"авто-десинк прямого DoH: не удалось подобрать рабочий рецепт в пресете «{presetName}» — профиль не создан");
             }
         }
         catch (Exception)
@@ -1411,7 +1409,7 @@ internal static class TunnelConfig
         }
     }
 
-    internal sealed record MappedModExits(
+    public sealed record MappedModExits(
         IReadOnlyList<ProxyServer> Servers,
         string? PreferredTag,
         IReadOnlyList<string> BypassProcessNames,
@@ -1422,8 +1420,8 @@ internal static class TunnelConfig
     /// Переводит выходы транспортных модов в <see cref="ProxyServer"/> (SOCKS5)
     /// и разделяет их списки обхода на имена процессов, IP/подсети и домены.
     /// </summary>
-    internal static MappedModExits MapModExits(
-        IReadOnlyList<ModTunnelExit> exits,
+    public static MappedModExits MapModExits(
+        IReadOnlyList<EngineModTunnelExit> exits,
         IEnumerable<string>? takenTags = null)
     {
         if (exits.Count == 0)
@@ -1487,7 +1485,7 @@ internal static class TunnelConfig
     internal sealed record ResolvedModProtocols(
         IReadOnlyList<ProxyServer> Servers,
         IReadOnlySet<string> ActiveTags,
-        IReadOnlyDictionary<string, IReadOnlyList<ModActiveKey>> ActiveByScheme,
+        IReadOnlyDictionary<string, IReadOnlyList<EngineModActiveKey>> ActiveByScheme,
         IReadOnlyList<string> BypassProcessNames,
         IReadOnlyList<string> BypassIps,
         IReadOnlyList<string> BypassDomains,
@@ -1576,7 +1574,7 @@ internal static class TunnelConfig
         var usedPorts = new HashSet<int>(reservedPorts ?? []);
         var keptServers = new List<ProxyServer>(baseServers.Count);
         var activeTags = new HashSet<string>(StringComparer.Ordinal);
-        var activeByScheme = new Dictionary<string, List<ModActiveKey>>(StringComparer.OrdinalIgnoreCase);
+        var activeByScheme = new Dictionary<string, List<EngineModActiveKey>>(StringComparer.OrdinalIgnoreCase);
         var processes = new List<string>();
         var ips = new List<string>();
         var domains = new List<string>();
@@ -1634,7 +1632,7 @@ internal static class TunnelConfig
                     activeByScheme[scheme] = list;
                 }
 
-                list.Add(new ModActiveKey(
+                list.Add(new EngineModActiveKey(
                     effective.Tag,
                     effective.CustomRawKey,
                     assignedPort,
@@ -1645,7 +1643,7 @@ internal static class TunnelConfig
 
         var readonlyByScheme = activeByScheme.ToDictionary(
             kv => kv.Key,
-            kv => (IReadOnlyList<ModActiveKey>)kv.Value,
+            kv => (IReadOnlyList<EngineModActiveKey>)kv.Value,
             StringComparer.OrdinalIgnoreCase);
 
         return new ResolvedModProtocols(
@@ -1703,5 +1701,5 @@ internal static class TunnelConfig
             reservedPort);
     }
 
-    private static void Note(string message) => Journal.Write("конфиг", message);
+    private static void Note(string message) => SupervisorJournal.Write("конфиг", message);
 }

@@ -1,15 +1,14 @@
 using System.Diagnostics;
 using System.IO;
 using NetZapret.Core;
-using NetZapret.Supervisor;
 
-namespace NetZapret.Gui;
+namespace NetZapret.Supervisor;
 
 /// <summary>Чем закончилось управление движками.</summary>
-internal sealed record EngineOutcome(bool Ok, string Message);
+public sealed record EngineOutcome(bool Ok, string Message);
 
 /// <summary>Текущая стадия операции запуска, остановки или перезапуска движков.</summary>
-internal enum EnginePhase
+public enum EnginePhase
 {
     Idle,
     Stopping,
@@ -27,7 +26,7 @@ internal enum EnginePhase
 /// то есть однажды забыть в одном и получить движки со старым конфигом
 /// ровно там, где настройку только что и меняли.
 /// </remarks>
-internal static class EngineControl
+public static class EngineControl
 {
     /// <summary>
     /// По одной операции за раз (отчёт reaass, 01.10) — см. <see cref="EngineGate"/>.
@@ -120,7 +119,7 @@ internal static class EngineControl
     {
         // Выход гасит движки той же остановкой — поднимать прокси посреди
         // выхода незачем: объект задания всё равно унесёт его с окном.
-        if (App.Exiting)
+        if (EngineHostHooks.IsHostExiting())
             return;
 
         try
@@ -135,7 +134,7 @@ internal static class EngineControl
         }
         catch (Exception ex)
         {
-            Journal.Write("TG Proxy", "без движков не поднялся: " + ex.GetBaseException().Message);
+            SupervisorJournal.Write("TG Proxy", "без движков не поднялся: " + ex.GetBaseException().Message);
         }
     });
 
@@ -150,7 +149,7 @@ internal static class EngineControl
     public static async Task<EngineOutcome> StartAsync(string who, CancellationToken cancellationToken)
     {
         MarkIfManual(who);
-        Journal.Write("движки", $"запуск — {who}");
+        SupervisorJournal.Write("движки", $"запуск — {who}");
         Interlocked.Increment(ref _starting);
 
         try
@@ -162,7 +161,7 @@ internal static class EngineControl
             // просто нажал кнопку, пока первый ждал подписку.
             if (turn.Superseded && SupervisorHost.IsRunning(Spawned))
             {
-                Journal.Write("движки", $"запуск — {who}: движки уже поднимает запуск перед ним, второй не нужен");
+                SupervisorJournal.Write("движки", $"запуск — {who}: движки уже поднимает запуск перед ним, второй не нужен");
                 return new EngineOutcome(true, "Движки уже поднимаются.");
             }
 
@@ -172,9 +171,9 @@ internal static class EngineControl
             // уведомление не показываем — StartOnLogonAsync сообщит, если сорвутся все попытки.
             if (!outcome.Ok && !IsAutostartCaller(who))
             {
-                ProblemOffer.Notify(
+                EngineHostHooks.NotifyProblem?.Invoke(
                     ProblemDetector.FromEngineStartFailure("Не удалось запустить движки", outcome.Message),
-                    immediateUserAction: true);
+                    true);
             }
 
             return outcome;
@@ -203,7 +202,7 @@ internal static class EngineControl
         }
         catch (OperationCanceledException) when (!caller.IsCancellationRequested)
         {
-            Journal.Write("движки", $"запуск — {who}: отменён остановкой");
+            SupervisorJournal.Write("движки", $"запуск — {who}: отменён остановкой");
             return new EngineOutcome(false, "Запуск отменён: движки остановили.");
         }
     }
@@ -260,11 +259,11 @@ internal static class EngineControl
             {
                 var dnsResult = await NetZapret.Proxy.AdapterDns.ApplyAsync(settings, cancellationToken);
                 if (dnsResult.Changed.Count > 0 || dnsResult.Failed.Count > 0)
-                    Journal.Write("DNS", "адаптеры перед запуском: " + dnsResult.Describe(settings.AdapterDns));
+                    SupervisorJournal.Write("DNS", "адаптеры перед запуском: " + dnsResult.Describe(settings.AdapterDns));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                Journal.Write("DNS", "адаптеры перед запуском не записались: " + ex.GetBaseException().Message);
+                SupervisorJournal.Write("DNS", "адаптеры перед запуском не записались: " + ex.GetBaseException().Message);
             }
         }
 
@@ -304,8 +303,8 @@ internal static class EngineControl
         else
         {
             // В режиме без туннеля («Десинк») клиентские процессы модов-протоколов не нужны.
-            Mods.ModRuntime.Current.PrepareActiveProtocolKeys(
-                new Dictionary<string, IReadOnlyList<ModApi.ModActiveKey>>(StringComparer.OrdinalIgnoreCase));
+            EngineModBridge.Current.PrepareActiveProtocolKeys(
+                new Dictionary<string, IReadOnlyList<EngineModActiveKey>>(StringComparer.OrdinalIgnoreCase));
         }
 
         // При одном десинке и DNS «через туннель» — движок только ради DNS
@@ -325,7 +324,7 @@ internal static class EngineControl
         else if (!settings.NeedsProxy)
         {
             // Ни туннель, ни DNS-движок не поднимаются — DNS-моды не должны держать фоновый процесс.
-            Mods.ModRuntime.Current.PrepareActiveDnsResolver(null);
+            EngineModBridge.Current.PrepareActiveDnsResolver(null);
         }
 
         // Списки десинка — при каждом его запуске, с туннелем или без.
@@ -368,8 +367,8 @@ internal static class EngineControl
 
             // Передаём супервизору SHA-256 актуального mods-services.json через окружение,
             // чтобы сторонний процесс не мог подложить свою службу в файл на диске.
-            psi.Environment[Mods.SupervisorModHost.StagedServicesHashEnv] =
-                Mods.ModRuntime.Current.LastStagedServicesSha256 ?? string.Empty;
+            psi.Environment[EngineModBridge.StagedServicesHashEnv] =
+                EngineModBridge.Current.LastStagedServicesSha256 ?? string.Empty;
 
             using var started = Process.Start(psi);
 
@@ -504,7 +503,7 @@ internal static class EngineControl
         string who, CancellationToken cancellationToken, bool unloadDriver = true)
     {
         MarkIfManual(who);
-        Journal.Write("движки", $"остановка — {who}");
+        SupervisorJournal.Write("движки", $"остановка — {who}");
         Interlocked.Increment(ref _stopping);
 
         try
@@ -532,7 +531,7 @@ internal static class EngineControl
     public static async Task<EngineOutcome> RestartAsync(string who, CancellationToken cancellationToken, NetZapret.Core.PendingChanges.ConfigSnapshot? frozenLaunch = null)
     {
         MarkIfManual(who);
-        Journal.Write("движки", $"перезапуск — {who}");
+        SupervisorJournal.Write("движки", $"перезапуск — {who}");
         Interlocked.Increment(ref _starting);
 
         try
@@ -541,9 +540,9 @@ internal static class EngineControl
 
             if (!outcome.Ok && !IsAutostartCaller(who))
             {
-                ProblemOffer.Notify(
+                EngineHostHooks.NotifyProblem?.Invoke(
                     ProblemDetector.FromEngineStartFailure("Перезапустить движки не вышло", outcome.Message),
-                    immediateUserAction: true);
+                    true);
             }
 
             return outcome;
@@ -571,7 +570,7 @@ internal static class EngineControl
         // останавливало рабочий десинк и оставляло пользователя без обхода).
         if (TunnelConfig.MissingTunnelExit(launch?.Settings ?? AppSettings.Load(AppSettings.DefaultPath)) is { } missingExit)
         {
-            Journal.Write("движки", $"перезапуск — {who}: отменён до остановки — нет выхода VPN");
+            SupervisorJournal.Write("движки", $"перезапуск — {who}: отменён до остановки — нет выхода VPN");
             return new EngineOutcome(false, missingExit);
         }
 
@@ -598,11 +597,11 @@ internal static class EngineControl
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                Journal.Write("движки", $"перезапуск — {who}: отменён остановкой");
+                SupervisorJournal.Write("движки", $"перезапуск — {who}: отменён остановкой");
                 return new EngineOutcome(false, "Перезапуск отменён: движки остановили.");
             }
 
-            Journal.Write("движки", $"запуск — {who}");
+            SupervisorJournal.Write("движки", $"запуск — {who}");
             var outcome = await StartTurnAsync(who, turn.Token, cancellationToken, launch);
             restartedOk = outcome.Ok;
             return outcome;

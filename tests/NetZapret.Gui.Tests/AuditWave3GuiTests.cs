@@ -17,6 +17,7 @@ using NetZapret.Core.Updates;
 using NetZapret.Gui.Views;
 using NetZapret.Zapret;
 using Xunit;
+using NetZapret.Supervisor;
 using Path = System.IO.Path;
 
 namespace NetZapret.Gui.Tests;

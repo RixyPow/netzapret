@@ -1,4 +1,5 @@
 using System.Threading;
+using NetZapret.Supervisor;
 
 namespace NetZapret.Gui;
 

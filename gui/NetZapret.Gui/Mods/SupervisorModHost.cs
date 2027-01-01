@@ -30,7 +30,7 @@ internal sealed class SupervisorModHost
     /// с SHA-256 актуального <c>mods-services.json</c>. Не даёт стороннему процессу
     /// подменить файл и выполнить произвольную команду с правами администратора.
     /// </summary>
-    public const string StagedServicesHashEnv = "NETZAPRET_MOD_SERVICES_SHA256";
+    public const string StagedServicesHashEnv = EngineModBridge.StagedServicesHashEnv;
 
     private readonly string _modsDirectory;
     private readonly string _statePath;

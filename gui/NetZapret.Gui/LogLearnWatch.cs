@@ -2,6 +2,7 @@ using System.IO;
 using NetZapret.Core;
 using NetZapret.Core.Rules;
 using NetZapret.Core.Services;
+using NetZapret.Supervisor;
 
 namespace NetZapret.Gui;
 

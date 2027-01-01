@@ -4,19 +4,18 @@ using NetZapret.Core.PendingChanges;
 using NetZapret.Core.Profiles;
 using NetZapret.Core.Rules;
 using NetZapret.Proxy;
-using NetZapret.Supervisor;
 
-namespace NetZapret.Gui;
+namespace NetZapret.Supervisor;
 
 /// <summary>
 /// Состояние виджета неприменённых изменений на уровне всего приложения.
 /// </summary>
 /// <remarks>
-/// Живёт вне <see cref="MainWindow"/>: окно закрывается и выгружается через минуту в трее
-/// (<see cref="MainWindow"/> / Release), а снимок <c>runningConfig</c> и текущий diff обязаны
+/// Живёт вне главного окна: окно закрывается и выгружается через минуту в трее,
+/// а снимок <c>runningConfig</c> и текущий diff обязаны
 /// переживать пересоздание окна и перезапуск GUI без остановки движков.
 /// </remarks>
-internal sealed class PendingChangesService
+public sealed class PendingChangesService
 {
     public static PendingChangesService Current { get; } = new();
 
@@ -50,7 +49,7 @@ internal sealed class PendingChangesService
     private int _refreshForce;
     private int _restartClaimed;
 
-    internal readonly record struct ViewSnapshot(
+    public readonly record struct ViewSnapshot(
         PendingWidgetPhase Phase,
         IReadOnlyList<PendingChangeGroup> Groups,
         int Count,
@@ -63,7 +62,7 @@ internal sealed class PendingChangesService
             ConfigSnapshot.DefaultPath,
             DefaultLiveSupervisorPid,
             (snapshot, ct) => EngineControl.RestartAsync("виджет «Неприменённые изменения»", ct, snapshot),
-            VanguardGuard.ConfirmRestart,
+            static () => EngineHostHooks.ConfirmRestart(),
             EngineControl.SyncTelegramProxy,
             TimeSpan.FromMilliseconds(1500),
             subscribeEnginePhases: true,
@@ -160,7 +159,7 @@ internal sealed class PendingChangesService
     }
 
     /// <summary>Атомарно возвращает согласованный снимок состояния для UI под одним замком.</summary>
-    internal ViewSnapshot GetViewSnapshot()
+    public ViewSnapshot GetViewSnapshot()
     {
         lock (_gate)
             return new ViewSnapshot(_phase, _groups, _changes.Count, _restartStageText);
@@ -644,8 +643,7 @@ internal sealed class PendingChangesService
 
         if (profileReverted)
         {
-            Views.StatusView.ClearReadCaches();
-            NetworkProfilesRuntime.NotifyChanged();
+            EngineHostHooks.NotifyProfileReverted();
         }
 
         Refresh(force: true);
@@ -695,8 +693,7 @@ internal sealed class PendingChangesService
 
         if (profileReverted)
         {
-            Views.StatusView.ClearReadCaches();
-            NetworkProfilesRuntime.NotifyChanged();
+            EngineHostHooks.NotifyProfileReverted();
         }
 
         Refresh(force: true);
@@ -1030,7 +1027,7 @@ internal sealed class PendingChangesService
                     var applied = RoutePins.Apply(nextEntry!, hasIpV6);
                     if (applied?.Reverted is { } reverted)
                     {
-                        Journal.Write("маршруты", $"откат пина в hosts сорвался — {reverted}");
+                        SupervisorJournal.Write("маршруты", $"откат пина в hosts сорвался — {reverted}");
                         if (HasHostsPin(oldEntry))
                         {
                             try { RoutePins.Apply(oldEntry!, hasIpV6); }
@@ -1051,7 +1048,7 @@ internal sealed class PendingChangesService
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
         {
-            Journal.Write("маршруты", "откат пина в hosts не удался: " + ex.GetBaseException().Message);
+            SupervisorJournal.Write("маршруты", "откат пина в hosts не удался: " + ex.GetBaseException().Message);
             return false;
         }
     }
@@ -1063,13 +1060,13 @@ internal sealed class PendingChangesService
             var result = ShieldSync.RebuildForSnapshot(baseline.Settings, baseline.UserRules);
             if (result.Updated)
             {
-                Journal.Write("маршруты",
+                SupervisorJournal.Write("маршруты",
                     $"живой щит синхронизирован после отката (убрано {result.RemovedNames.Count}, добавлено {result.AddedNames.Count})");
             }
         }
         catch (Exception ex)
         {
-            Journal.Write("маршруты", "живой щит после отката не обновился: " + ex.GetBaseException().Message);
+            SupervisorJournal.Write("маршруты", "живой щит после отката не обновился: " + ex.GetBaseException().Message);
         }
     }
 

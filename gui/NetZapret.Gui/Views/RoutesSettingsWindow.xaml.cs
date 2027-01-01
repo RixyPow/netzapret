@@ -6,6 +6,7 @@ using NetZapret.Core;
 using NetZapret.Core.Rules;
 using NetZapret.Zapret;
 using NetZapret.Proxy;
+using NetZapret.Supervisor;
 
 namespace NetZapret.Gui.Views;
 

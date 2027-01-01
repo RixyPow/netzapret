@@ -845,7 +845,7 @@ public sealed class ModsRuntimeTests
             },
         };
 
-        var mapped = TunnelConfig.MapModExits(exits);
+        var mapped = TunnelConfig.MapModExits(GuiEngineModBridge.ToEngineExits(exits));
 
         var srv = Assert.Single(mapped.Servers);
         Assert.Equal(ProxyProtocol.Socks, srv.Protocol);

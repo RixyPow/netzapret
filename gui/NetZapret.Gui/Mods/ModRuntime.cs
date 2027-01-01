@@ -107,7 +107,7 @@ internal sealed record ModToggleResult(bool Ok, bool NeedsConfirmation, string M
 internal sealed class ModRuntime
 {
     /// <summary>Ключ запуска без загрузки модов (безопасный режим).</summary>
-    public const string NoModsSwitch = "--no-mods";
+    public const string NoModsSwitch = EngineModBridge.NoModsSwitch;
 
     /// <summary>Значок вкладки мода по умолчанию (знак пазла из Segoe Fluent/MDL2).</summary>
     public const string DefaultModGlyph = "\uEA86";
@@ -165,12 +165,14 @@ internal sealed class ModRuntime
     /// <summary>Заменяет общий экземпляр при запуске приложения (с привязкой к окну).</summary>
     internal static void AttachApplicationHost(Action<string> openSection, Action<string> offerRestart)
     {
+        GuiEngineModBridge.Install();
         Current = new ModRuntime(openSection: openSection, offerRestart: offerRestart);
     }
 
     /// <summary>Временно подменяет <see cref="Current"/> в тестах и возвращает прежний экземпляр.</summary>
     internal static ModRuntime ReplaceCurrent(ModRuntime next)
     {
+        GuiEngineModBridge.Install();
         var previous = Current;
         Current = next;
         return previous;

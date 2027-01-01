@@ -5,10 +5,9 @@ using System.Text.Json;
 using NetZapret.Core;
 using NetZapret.Proxy;
 using NetZapret.Subscriptions;
-using NetZapret.Supervisor;
 using NetZapret.Zapret;
 
-namespace NetZapret.Gui;
+namespace NetZapret.Supervisor;
 
 /// <summary>
 /// Супервизор внутри самого окна.
@@ -27,7 +26,7 @@ namespace NetZapret.Gui;
 /// единственная.
 /// </para>
 /// </remarks>
-internal static class SupervisorHost
+public static class SupervisorHost
 {
     /// <summary>Ключ, по которому окно узнаёт себя в роли супервизора.</summary>
     public const string Switch = "--supervisor";
@@ -148,8 +147,8 @@ internal static class SupervisorHost
         if (settings.TelegramProxyWithEngines)
             arguments += " " + TelegramProxySwitch;
 
-        if (Mods.ModRuntime.Current.SafeMode)
-            arguments += " " + Mods.ModRuntime.NoModsSwitch;
+        if (EngineModBridge.Current.SafeMode)
+            arguments += " " + EngineModBridge.NoModsSwitch;
 
         return arguments;
     }
@@ -528,7 +527,7 @@ internal static class SupervisorHost
                 SupervisorState.Clear(statePath);
 
             NetZapret.Core.Mods.ModContent.Disabled = options.NoMods;
-            var modHost = new Mods.SupervisorModHost();
+            var modHost = EngineModBridge.Current.CreateSupervisorSession();
             modHost.Load(options.NoMods);
 
             // Читаем настройки один раз из замороженного снимка (или штатного файла),
@@ -553,9 +552,8 @@ internal static class SupervisorHost
             // (подтверждено вживую 03.12 и повторно 20.12 на build\NetZapret.exe).
             var modServices = modHost.CreateServices(options.NoMods);
             var modWfpApps = modServices
-                .OfType<Mods.ModProcessService>()
-                .Where(s => s.AllowThroughKillSwitch && s.ValidatePrerequisites() is null)
-                .Select(s => s.ExecutableFullPath)
+                .Where(s => s is IEngineBackgroundService { AllowThroughKillSwitch: true } && s.ValidatePrerequisites() is null)
+                .Select(s => ((IEngineBackgroundService)s).ExecutableFullPath)
                 .ToList();
             var modDirectApps = modWfpApps
                 .Select(Path.GetFileName)
@@ -577,7 +575,7 @@ internal static class SupervisorHost
             if (modServices.Count > 0)
             {
                 var summary = string.Join(", ", modServices.Select(s =>
-                    s is Mods.ModProcessService modSvc && ShouldStartBeforeSingBox(modSvc, singBoxDnsLoopbackPorts)
+                    s is IEngineBackgroundService modSvc && ShouldStartBeforeSingBox(modSvc, singBoxDnsLoopbackPorts)
                         ? $"{s.Name} (до sing-box)"
                         : s.Name));
                 Console.WriteLine($"Службы модов: {summary}.");
@@ -590,7 +588,7 @@ internal static class SupervisorHost
 
             foreach (var svc in modServices)
             {
-                if (svc is Mods.ModProcessService modSvc && ShouldStartBeforeSingBox(modSvc, singBoxDnsLoopbackPorts))
+                if (svc is IEngineBackgroundService modSvc && ShouldStartBeforeSingBox(modSvc, singBoxDnsLoopbackPorts))
                     services.Add(svc);
             }
 
@@ -605,7 +603,7 @@ internal static class SupervisorHost
 
             foreach (var svc in modServices)
             {
-                if (svc is not Mods.ModProcessService modSvc || !ShouldStartBeforeSingBox(modSvc, singBoxDnsLoopbackPorts))
+                if (svc is not IEngineBackgroundService modSvc || !ShouldStartBeforeSingBox(modSvc, singBoxDnsLoopbackPorts))
                     services.Add(svc);
             }
 
@@ -791,14 +789,14 @@ internal static class SupervisorHost
 
     /// <summary>
     /// Нужно ли запускать службу мода до <c>sing-box</c> (и останавливать после него):
-    /// либо мод сам запросил <see cref="Mods.ModProcessService.StartBeforeEngines"/>,
-    /// либо <c>singbox.json</c> ходит на её локальный <see cref="Mods.ModProcessService.ReadyTcpPort"/>
+    /// либо мод сам запросил <see cref="IEngineBackgroundService.StartBeforeEngines"/>,
+    /// либо <c>singbox.json</c> ходит на её локальный <see cref="IEngineBackgroundService.ReadyTcpPort"/>
     /// в <c>dns.servers</c> (локальный DNS-апстрим).
     /// Транспортные <c>outbounds</c> с <c>StartBeforeEngines = false</c> сюда не попадают:
     /// под <c>DnsGuard</c>/<c>KillSwitch</c> системный <c>Dnscache</c> закрыт до подъёма
     /// <c>netzapret0</c>, и старт клиента до <c>sing-box</c> вешает его на 20 с (<c>NZ-START-TIMEOUT</c>).
     /// </summary>
-    internal static bool ShouldStartBeforeSingBox(Mods.ModProcessService svc, IReadOnlySet<int> singBoxDnsLoopbackPorts) =>
+    internal static bool ShouldStartBeforeSingBox(IEngineBackgroundService svc, IReadOnlySet<int> singBoxDnsLoopbackPorts) =>
         svc.StartBeforeEngines
         || (svc.ReadyTcpPort is { } port and > 0 and <= 65535 && singBoxDnsLoopbackPorts.Contains(port));
 
@@ -956,7 +954,7 @@ internal static class SupervisorHost
         // опущены, служба Monkey — RUNNING. Без этого папку программы нельзя
         // было удалить до перезагрузки (жалоба 23.09).
         var driver = await WinDivertDriver.TryUnloadAsync(cancellationToken);
-        Journal.Write("драйвер", driver);
+        SupervisorJournal.Write("драйвер", driver);
 
         return head + " " + driver;
     }
@@ -1154,7 +1152,7 @@ internal static class SupervisorHost
     private static void AddWinws(
         Options options,
         List<SupervisedService> services,
-        Mods.SupervisorModHost modHost,
+        ISupervisorModSession modHost,
         AppSettings settings,
         IReadOnlyList<string> modDirectApps)
     {
@@ -1643,7 +1641,7 @@ internal static class SupervisorHost
                     options = options with { TelegramProxy = true };
                     break;
 
-                case Mods.ModRuntime.NoModsSwitch:
+                case EngineModBridge.NoModsSwitch:
                     options = options with { NoMods = true };
                     break;
 

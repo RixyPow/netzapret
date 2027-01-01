@@ -29,7 +29,7 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
-        SupervisorJournal.Attach();
+        Mods.GuiEngineModBridge.Install();
         var headless = ClassifyHeadless(args);
         if (headless != HeadlessKind.None)
             return RunHeadless(headless, args);
