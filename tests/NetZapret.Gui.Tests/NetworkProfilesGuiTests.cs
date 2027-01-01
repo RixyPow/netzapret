@@ -8,6 +8,7 @@ using NetZapret.Core;
 using NetZapret.Core.Profiles;
 using NetZapret.Gui.Views;
 using Xunit;
+using NetZapret.Supervisor;
 
 namespace NetZapret.Gui.Tests;
 

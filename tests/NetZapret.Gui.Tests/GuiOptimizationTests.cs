@@ -7,6 +7,7 @@ using NetZapret.Gui.Mods;
 using NetZapret.Gui.Views;
 using NetZapret.Proxy;
 using Xunit;
+using NetZapret.Supervisor;
 
 namespace NetZapret.Gui.Tests;
 
@@ -427,7 +428,7 @@ public sealed class GuiOptimizationTests
             BypassHosts = ["https://relay.example.com/path", "203.0.113.10"],
         };
 
-        var mapped = TunnelConfig.MapModExits([exit], takenTags: ["molt"]);
+        var mapped = TunnelConfig.MapModExits([NetZapret.Gui.Mods.GuiEngineModBridge.ToEngineExit(exit)], takenTags: ["molt"]);
 
         Assert.Single(mapped.Servers);
         Assert.Equal("molt #2", mapped.Servers[0].Tag);

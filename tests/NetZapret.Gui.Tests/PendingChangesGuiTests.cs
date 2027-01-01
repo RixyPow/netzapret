@@ -5,6 +5,7 @@ using NetZapret.Core.PendingChanges;
 using NetZapret.Core.Rules;
 using NetZapret.Gui.Views;
 using Xunit;
+using NetZapret.Supervisor;
 
 namespace NetZapret.Gui.Tests;
 

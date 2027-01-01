@@ -1,3 +1,4 @@
+using NetZapret.Core;
 using NetZapret.Core.Mods;
 
 namespace NetZapret.Zapret;
@@ -28,7 +29,7 @@ public sealed record ZapretPaths
     /// корень установки.
     /// </para>
     /// </remarks>
-    public static string PresetDirectory { get; } = FindPresetDirectory();
+    public static string PresetDirectory => FindPresetDirectory(AppPaths.ProgramDirectory);
 
     /// <summary>
     /// Ищет папку пресетов рядом с программой, а при отладке — в исходниках.
@@ -38,14 +39,14 @@ public sealed record ZapretPaths
     /// из <c>bin/Release/net8.0-windows</c>, а пресеты лежат в корне проекта.
     /// В поставке первая же проверка попадает в цель.
     /// </remarks>
-    private static string FindPresetDirectory()
+    private static string FindPresetDirectory(string programDirectory)
     {
-        var beside = Path.Combine(AppContext.BaseDirectory, "presets");
+        var beside = Path.Combine(programDirectory, "presets");
 
         if (Directory.Exists(beside))
             return beside;
 
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        var directory = new DirectoryInfo(programDirectory);
 
         while (directory is not null)
         {
@@ -230,6 +231,6 @@ public sealed record ZapretPaths
     /// </remarks>
     private static IEnumerable<string> BundledRoots()
     {
-        yield return Path.Combine(AppContext.BaseDirectory, BundleDirectory, "zapret");
+        yield return Path.Combine(AppPaths.ProgramDirectory, BundleDirectory, "zapret");
     }
 }

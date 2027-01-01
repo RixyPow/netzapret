@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using NetZapret.Core;
 using NetZapret.Core.Updates;
+using NetZapret.Supervisor;
 
 namespace NetZapret.Gui;
 

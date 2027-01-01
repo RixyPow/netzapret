@@ -617,7 +617,7 @@ public partial class VpnView : UserControl, IConfigRefreshable
                     && Warp.RegistrationFailing(EngineLog.DefaultPath);
 
                 var recent = ExitHistory.Recent(10);
-                var modExits = TunnelConfig.MapModExits(Mods.ModRuntime.Current.GetTunnelExits()).Servers;
+                var modExits = TunnelConfig.MapModExits(Mods.GuiEngineModBridge.ToEngineExits(Mods.ModRuntime.Current.GetTunnelExits())).Servers;
                 return (running, server, automatic, desyncOnly, remark, warpFailing, recent, settings, modExits);
             });
         }

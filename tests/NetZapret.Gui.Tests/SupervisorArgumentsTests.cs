@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using NetZapret.Core;
 using NetZapret.Core.Rules;
 using Xunit;
+using NetZapret.Supervisor;
 
 namespace NetZapret.Gui.Tests;
 

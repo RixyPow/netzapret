@@ -5,6 +5,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using NetZapret.Core.PendingChanges;
+using NetZapret.Supervisor;
 
 namespace NetZapret.Gui.Views;
 

@@ -1,6 +1,7 @@
 using NetZapret.Core;
 using NetZapret.Core.Profiles;
 using NetZapret.Proxy;
+using NetZapret.Supervisor;
 
 namespace NetZapret.Gui;
 

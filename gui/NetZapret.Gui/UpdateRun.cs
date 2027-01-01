@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using NetZapret.Core;
 using NetZapret.Core.Updates;
+using NetZapret.Supervisor;
 
 namespace NetZapret.Gui;
 

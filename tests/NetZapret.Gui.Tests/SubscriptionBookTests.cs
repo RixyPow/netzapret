@@ -1,3 +1,4 @@
+using NetZapret.Subscriptions;
 using System.IO;
 using NetZapret.Core;
 using Xunit;

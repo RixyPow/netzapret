@@ -11,6 +11,7 @@ using NetZapret.Core.Rules;
 using NetZapret.Core.Services;
 using NetZapret.Proxy;
 using NetZapret.Zapret;
+using NetZapret.Supervisor;
 
 namespace NetZapret.Gui.Views;
 

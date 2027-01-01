@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using NetZapret.Core;
 using Xunit;
+using NetZapret.Supervisor;
 
 namespace NetZapret.Gui.Tests;
 

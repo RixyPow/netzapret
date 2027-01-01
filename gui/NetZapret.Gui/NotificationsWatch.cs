@@ -1,5 +1,6 @@
 using NetZapret.Core;
 using NetZapret.Core.Notifications;
+using NetZapret.Supervisor;
 
 namespace NetZapret.Gui;
 

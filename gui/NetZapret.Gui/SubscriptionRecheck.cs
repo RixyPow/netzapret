@@ -1,5 +1,6 @@
 using NetZapret.Core;
 using NetZapret.Subscriptions;
+using NetZapret.Supervisor;
 
 namespace NetZapret.Gui;
 

@@ -16,7 +16,7 @@ namespace NetZapret.Gui.Mods;
 /// <c>runtime\mod-&lt;имя&gt;.log</c>, автоматически перезапускается при падении
 /// и завершается вместе с остановкой движков.
 /// </remarks>
-internal sealed class ModProcessService : SupervisedService
+internal sealed class ModProcessService : SupervisedService, IEngineBackgroundService
 {
     private readonly string _modId;
     private readonly string _modDirectory;

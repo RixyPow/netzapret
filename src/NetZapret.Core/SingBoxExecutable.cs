@@ -20,7 +20,7 @@ public static class SingBoxExecutable
 
     /// <summary>Штатный путь поставки <c>engines\sing-box\sing-box.exe</c> рядом с программой.</summary>
     public static string Shipped(string? baseDirectory = null) =>
-        Path.Combine(baseDirectory ?? AppContext.BaseDirectory, "engines", "sing-box", FileName);
+        Path.Combine(baseDirectory ?? AppPaths.ProgramDirectory, "engines", "sing-box", FileName);
 
     /// <summary>
     /// Находит <c>sing-box.exe</c>: сначала штатный <c>engines\sing-box\</c>, затем любой
@@ -28,7 +28,7 @@ public static class SingBoxExecutable
     /// </summary>
     public static string? Find(string? baseDirectory = null)
     {
-        var root = baseDirectory ?? AppContext.BaseDirectory;
+        var root = baseDirectory ?? AppPaths.ProgramDirectory;
         var shipped = Shipped(root);
 
         if (File.Exists(shipped))

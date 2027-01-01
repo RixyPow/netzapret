@@ -4,6 +4,7 @@ using System.Windows.Media;
 using System.Windows.Shapes;
 using NetZapret.Gui.Views;
 using Xunit;
+using NetZapret.Supervisor;
 
 namespace NetZapret.Gui.Tests;
 
