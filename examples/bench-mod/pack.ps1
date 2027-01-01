@@ -11,8 +11,9 @@ $dll = Join-Path $dir $manifest.entry
 if ([Reflection.AssemblyName]::GetAssemblyName($dll).Version.ToString(3) -ne $manifest.version) {
     throw 'Version mismatch'
 }
-$file = Join-Path $out "$($manifest.id)-$($manifest.version).nzmod"
-$temp = "$file.$([guid]::NewGuid().ToString('N')).tmp"
+$mods = [IO.Directory]::CreateDirectory((Join-Path $root 'mods'))
+$file = Join-Path $mods.FullName "$($manifest.id)-$($manifest.version).nzmod"
+$temp = Join-Path $out "$([guid]::NewGuid().ToString('N')).tmp"
 $zip = [IO.Compression.ZipFile]::Open($temp, 'Create')
 try {
     foreach ($name in @('mod.json', $manifest.entry)) {

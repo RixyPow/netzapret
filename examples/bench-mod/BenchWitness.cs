@@ -28,7 +28,7 @@ internal static class BenchWitness
 
     internal static async Task<Receipt> MeasureAsync(Uri origin, IWebProxy? proxy, bool full, CancellationToken ct)
     {
-        if (origin != Origin && (!origin.IsLoopback || proxy != null)) throw new InvalidDataException();
+        if (origin == Origin ? proxy == null : !origin.IsLoopback || proxy != null) throw new InvalidDataException();
         var endpoint = new UriBuilder(new Uri(origin, full ? "full" : "quick"))
         {
             Scheme = origin.Scheme == "https" ? "wss" : "ws"

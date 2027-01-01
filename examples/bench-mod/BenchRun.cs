@@ -32,9 +32,9 @@ internal sealed record BenchReport(bool Full, DateTimeOffset Started, Receipt? R
     // В буфер попадает только сводка из фиксированных полей. Даже текст
     // исключения или имя сервера иногда содержит ссылку на подписку.
     internal string Summary() => $"NZ Bench v1 · {(Full ? "Полный" : "Быстрый")} · {Started.UtcDateTime:dd.MM.yyyy HH:mm} UTC\n"
-        + "Локальные данные, без подтверждения сервера\n"
+        + $"NZ Score · {new BenchScore(this).Total?.ToString() ?? "—"}/100 · локально, без подтверждения сервера\n"
         + string.Join("\n", Rows().Select(row => $"{row.Label} — {row.Text}"))
-        + "\nПроверены веб-страницы без входа. Прочерк — нет данных.";
+        + "\nПроверены ответы HTTPS без входа и перехода по ссылкам. Прочерк — нет данных.";
 }
 
 internal sealed class BenchRun(IModAutomation api, IProgress<string> progress)
@@ -42,10 +42,23 @@ internal sealed class BenchRun(IModAutomation api, IProgress<string> progress)
     internal static readonly string[] Targets = ["youtube.com", "chatgpt.com", "discord.com",
         "claude.ai", "gemini.google.com", "web.telegram.org", "twitch.tv", "github.com"];
 
-    internal static string Classify(ModProbeResult item) =>
-        !item.Tunnelled || item.TunnelMissed ? "Путь не подтверждён"
-        : item.BehindBotWall ? "Проверка сайта"
-        : item.Opens ? "Открывается" : "Не открылось";
+    // ProbeSiteAsync("tunnel") заново взял бы общую учётку health-in.
+    // Редиректы не считаем успешной загрузкой и не ходим по чужим Location.
+    internal static async Task<string> ProbeSiteAsync(HttpClient client, string host, CancellationToken ct)
+    {
+        // Корневой youtube.com обычно ведёт на www. Начинаем сразу с адреса страницы.
+        var destination = host == "youtube.com" ? "www.youtube.com" : host;
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"https://{destination}/");
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        if (response.Headers.TryGetValues("cf-mitigated", out var values)
+            && values.Contains("challenge", StringComparer.OrdinalIgnoreCase)) return "Проверка сайта";
+        return (int)response.StatusCode switch
+        {
+            >= 200 and < 300 => "Ответ получен",
+            >= 300 and < 400 => "Перенаправление",
+            var status => $"HTTP {status}"
+        };
+    }
 
     internal static async Task<T?> Stage<T>(Func<CancellationToken, Task<T>> run, int seconds, CancellationToken ct)
         where T : class
@@ -60,12 +73,8 @@ internal sealed class BenchRun(IModAutomation api, IProgress<string> progress)
     internal async Task<BenchReport> RunAsync(bool full, bool witness, CancellationToken cancel)
     {
         var started = DateTimeOffset.UtcNow;
-        var state = api.GetStatus();
-        if (!state.SupervisorAlive || !state.TunnelEnabled || string.IsNullOrWhiteSpace(state.ActiveExit)
-            || state.ActiveExit == "direct" || EngineKeys.Current() is not { User.Length: > 0, Password.Length: > 0 } keys)
-            throw new NoTunnelException();
-        int port = EnginePorts.CurrentHealthPort();
-        var proxy = keys.Proxy(port);
+        var route = await BenchRoute.CaptureAsync(api.GetStatus(), cancel);
+        var proxy = route.Keys.Proxy(route.Port);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         budget.CancelAfter(TimeSpan.FromSeconds(full ? 300 : 60));
         var ct = budget.Token;
@@ -89,13 +98,14 @@ internal sealed class BenchRun(IModAutomation api, IProgress<string> progress)
             speed = await Stage(t => loaded.RunAsync(full, t), full ? 50 : 18, ct);
 
             progress.Report("Проверяем UDP через туннель");
-            udp = await Stage(t => BenchUdp.MeasureAsync(port, keys, full, t), full ? 50 : 10, ct);
+            udp = await Stage(t => BenchUdp.MeasureAsync(route.Port, route.Keys, full, t), full ? 50 : 10, ct);
 
+            using var client = Client(proxy);
             foreach (string host in Targets.Take(full ? Targets.Length : 3))
             {
                 progress.Report($"Проверяем {host}");
-                var result = await Stage(t => api.ProbeSiteAsync(host, "tunnel", cancellationToken: t), full ? 12 : 4, ct);
-                sites.Add(new(host, result == null ? "Нет данных" : Classify(result)));
+                var result = await Stage(t => ProbeSiteAsync(client, host, t), full ? 12 : 4, ct);
+                sites.Add(new(host, result ?? "Нет ответа"));
             }
         }
         catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { }
