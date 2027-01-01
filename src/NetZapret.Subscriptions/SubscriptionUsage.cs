@@ -44,7 +44,7 @@ public sealed record UsageForecast
 /// </remarks>
 public static class SubscriptionUsage
 {
-    public static string DefaultPath => Path.Combine("runtime", "subscription-usage.json");
+    public static string DefaultPath => Core.AppPaths.RuntimePath("subscription-usage.json");
 
     /// <summary>Сколько хранить: месяц хватает и на месячный сброс квоты.</summary>
     public static readonly TimeSpan Keep = TimeSpan.FromDays(30);

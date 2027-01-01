@@ -14,7 +14,7 @@ namespace NetZapret.Core.Mods;
 /// </remarks>
 public static class ModCrashGuard
 {
-    public static string DefaultLockPath => Path.Combine("runtime", "mods-loading.lock");
+    public static string DefaultLockPath => AppPaths.RuntimePath("mods-loading.lock");
 
     /// <summary>
     /// Проверяет, не оборвался ли прошлый запуск на загрузке мода.

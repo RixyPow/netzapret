@@ -45,7 +45,7 @@ public static class ModInstaller
     /// <summary>Предел числа записей в архиве мода (защита от файловой бомбы).</summary>
     public const int MaxArchiveEntries = 2048;
 
-    public static string StagingRoot => Path.Combine("runtime", "mods-staging");
+    public static string StagingRoot => AppPaths.RuntimePath("mods-staging");
 
     /// <summary>Читает текстовый файл из ZIP с жёстким ограничением размера в байтах.</summary>
     public static string? ReadEntryTextBounded(ZipArchiveEntry entry, int maxBytes, out bool tooLarge)

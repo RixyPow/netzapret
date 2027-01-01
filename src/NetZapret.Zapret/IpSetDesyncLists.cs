@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using NetZapret.Core;
 
 namespace NetZapret.Zapret;
 
@@ -86,7 +87,7 @@ public sealed record IpSetDesyncConfig
 /// </remarks>
 public static class IpSetDesyncLists
 {
-    public static string DefaultPath => Path.Combine("runtime", "desync-ipsets.json");
+    public static string DefaultPath => AppPaths.RuntimePath("desync-ipsets.json");
 
     private static readonly JsonSerializerOptions Options = new()
     {

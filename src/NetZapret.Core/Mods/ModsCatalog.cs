@@ -81,9 +81,9 @@ public static class ModsCatalog
     public const string CatalogUrl =
         $"https://raw.githubusercontent.com/{UpdateCheck.Repository}/master/mods/catalog.json";
 
-    public static string LocalPath => Path.Combine("mods", "catalog.json");
+    public static string LocalPath => AppPaths.ModsPath("catalog.json");
 
-    public static string CachePath => Path.Combine("runtime", "mods-catalog.json");
+    public static string CachePath => AppPaths.RuntimePath("mods-catalog.json");
 
     private static readonly HttpClient SharedHttp = CreateHttpClient(proxy: null);
 

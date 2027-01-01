@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using NetZapret.Core;
 
 namespace NetZapret.Supervisor;
 
@@ -67,9 +68,9 @@ public sealed record EngineAsked(bool Taken, EngineReply? Reply);
 /// </remarks>
 public static class EngineRequests
 {
-    public static string RequestPath => Path.Combine("runtime", "engines.request.json");
+    public static string RequestPath => AppPaths.RuntimePath("engines.request.json");
 
-    public static string ReplyPath => Path.Combine("runtime", "engines.reply.json");
+    public static string ReplyPath => AppPaths.RuntimePath("engines.reply.json");
 
     /// <summary>
     /// Просьба старше этого не исполняется.

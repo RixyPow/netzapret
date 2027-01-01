@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using NetZapret.Core;
 using NetZapret.Core.Diagnostics;
 
 namespace NetZapret.Zapret;
@@ -55,7 +56,7 @@ public sealed class RecipeTrial : IAsyncDisposable
     public static readonly SemaphoreSlim TrialGate = new(1, 1);
 
     /// <summary>Файл имён пробного профиля.</summary>
-    public static string ListPath => Path.GetFullPath(Path.Combine("runtime", "probe", "recipe.txt"));
+    public static string ListPath => Path.GetFullPath(AppPaths.RuntimePath("probe", "recipe.txt"));
 
     /// <summary>
     /// Поднимает пробный winws2 с рецептом <paramref name="recipe"/>, а без него — с пресетом целиком.

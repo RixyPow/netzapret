@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Text;
+using NetZapret.Core;
 
 namespace NetZapret.Zapret;
 
@@ -1234,19 +1235,19 @@ public static class WinwsCommandLine
     private const string OutRange = "--out-range=-d8";
 
     /// <summary>Где лежит список имён, которые десинку трогать нельзя.</summary>
-    public static string DefaultExcludeListPath => Path.Combine("runtime", "desync-exclude.txt");
+    public static string DefaultExcludeListPath => AppPaths.RuntimePath("desync-exclude.txt");
 
     /// <summary>Где лежат дыры в щите: имена внутри его зон, которым оставлен десинк.</summary>
-    public static string DefaultKeepListPath => Path.Combine("runtime", "desync-keep.txt");
+    public static string DefaultKeepListPath => AppPaths.RuntimePath("desync-keep.txt");
 
     /// <summary>Каталог для списков своих доменных профилей.</summary>
-    public static string OwnListsDirectory => Path.Combine("runtime", "desync");
+    public static string OwnListsDirectory => AppPaths.RuntimePath("desync");
 
     /// <summary>Каталог для файлов <c>--applist=@file</c> (отдельно от <see cref="OwnListsDirectory"/>, чтобы чистки не затирали друг друга).</summary>
-    public static string ProcessListsDirectory => Path.Combine("runtime", "desync-apps");
+    public static string ProcessListsDirectory => AppPaths.RuntimePath("desync-apps");
 
     /// <summary>Каталог для файлов <c>--ipset=</c> пользовательских рецептов по спискам адресов.</summary>
-    public static string IpSetListsDirectory => Path.Combine("runtime", "desync-ipsets");
+    public static string IpSetListsDirectory => AppPaths.RuntimePath("desync-ipsets");
 
     /// <summary>
     /// Пишет на диск файлы <c>--ipset=</c> для списков адресов (<see cref="Core.Rules.MatchKind.IpSet"/>)
@@ -1970,7 +1971,7 @@ public static class WinwsCommandLine
     }
 
     /// <summary>Куда пишется снимок собранных аргументов winws2 для отчёта.</summary>
-    public static string DefaultArgsSnapshotPath => Path.Combine("runtime", "winws2-args.txt");
+    public static string DefaultArgsSnapshotPath => AppPaths.RuntimePath("winws2-args.txt");
 
     /// <summary>
     /// Форматирует собранную строку запуска winws2 для отчёта, вырезая адреса серверов подписки

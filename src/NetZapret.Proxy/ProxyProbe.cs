@@ -72,7 +72,7 @@ public sealed record ProbeOptions
     public int Parallelism { get; init; } = 8;
 
     /// <summary>Каталог для конфигов и логов пробника.</summary>
-    public string WorkDirectory { get; init; } = "runtime/probe";
+    public string WorkDirectory { get; init; } = AppPaths.RuntimePath("probe");
 
     /// <summary>
     /// Оставлять временные файлы после проверки.

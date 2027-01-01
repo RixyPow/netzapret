@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using NetZapret.Core;
 
 namespace NetZapret.Zapret;
 
@@ -87,10 +88,10 @@ public sealed record ProcessDesyncConfig
 /// </remarks>
 public static class ProcessDesyncLists
 {
-    public static string DefaultPath => Path.Combine("runtime", "desync-apps.json");
+    public static string DefaultPath => AppPaths.RuntimePath("desync-apps.json");
 
     /// <summary>Итоговый список программ «напрямую» с учётом служебных исключений (например транспортных модов).</summary>
-    public static string DefaultEffectiveDirectPath => Path.Combine("runtime", "desync-apps", "direct-effective.txt");
+    public static string DefaultEffectiveDirectPath => AppPaths.RuntimePath("desync-apps", "direct-effective.txt");
 
     /// <summary>
     /// Возвращает конфиг, дополненный обязательными исключениями <paramref name="extraApps"/> в <c>nz_app_direct</c>

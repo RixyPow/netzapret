@@ -26,7 +26,7 @@ public static class LocalSubscriptions
     public const long MaxFileBytes = 5_000_000;
 
     /// <summary>Где лежат копии локальных подписок рядом с <c>subscriptions.json</c>.</summary>
-    public static string DefaultDirectory => Path.Combine("config", "subscriptions");
+    public static string DefaultDirectory => Core.AppPaths.ConfigPath("subscriptions");
 
     /// <summary>Указывает ли адрес на локальную подписку.</summary>
     public static bool IsLocal(string? url) => TryId(url) is not null;

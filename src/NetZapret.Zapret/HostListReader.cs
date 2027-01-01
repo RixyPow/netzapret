@@ -1,3 +1,5 @@
+using NetZapret.Core;
+
 namespace NetZapret.Zapret;
 
 /// <summary>
@@ -204,6 +206,28 @@ public static class HostListReader
                 return candidate;
         }
 
+        if (ResolveAppPath(path) is { } mapped && File.Exists(mapped))
+            return mapped;
+
         return File.Exists(path) ? path : null;
+    }
+
+    internal static string? ResolveAppPath(string path)
+    {
+        if (Path.IsPathRooted(path))
+            return null;
+
+        var normalized = path.Replace('\\', '/');
+
+        if (normalized.StartsWith("config/", StringComparison.OrdinalIgnoreCase))
+            return AppPaths.ConfigPath(normalized["config/".Length..].Split('/', StringSplitOptions.RemoveEmptyEntries));
+
+        if (normalized.StartsWith("runtime/", StringComparison.OrdinalIgnoreCase))
+            return AppPaths.RuntimePath(normalized["runtime/".Length..].Split('/', StringSplitOptions.RemoveEmptyEntries));
+
+        if (normalized.StartsWith("mods/", StringComparison.OrdinalIgnoreCase))
+            return AppPaths.ModsPath(normalized["mods/".Length..].Split('/', StringSplitOptions.RemoveEmptyEntries));
+
+        return null;
     }
 }

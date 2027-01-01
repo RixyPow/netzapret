@@ -206,6 +206,9 @@ public static class SynSections
                     return Path.GetFullPath(underRoot);
             }
 
+            if (HostListReader.ResolveAppPath(trimmed) is { } underApp && File.Exists(underApp))
+                return Path.GetFullPath(underApp);
+
             var underCwd = Path.Combine(Directory.GetCurrentDirectory(), relative);
             return File.Exists(underCwd) ? Path.GetFullPath(underCwd) : null;
         }

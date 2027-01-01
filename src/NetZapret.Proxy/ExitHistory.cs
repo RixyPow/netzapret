@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using NetZapret.Core;
 
 namespace NetZapret.Proxy;
 
@@ -24,7 +25,7 @@ public sealed record ExitSeen(string Tag, DateTimeOffset At);
 /// </remarks>
 public static class ExitHistory
 {
-    public static string DefaultPath => Path.Combine("runtime", "exit-history.json");
+    public static string DefaultPath => AppPaths.RuntimePath("exit-history.json");
 
     /// <summary>Сколько смен хранить.</summary>
     public const int Keep = 40;

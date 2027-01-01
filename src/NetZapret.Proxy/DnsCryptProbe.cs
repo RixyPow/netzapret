@@ -41,7 +41,7 @@ public static class DnsCryptProbe
     private static readonly string[] Names = ["www.google.com", "www.wikipedia.org", "github.com"];
 
     /// <summary>Папка временных замеров — рядом с рабочей, чтобы не трогать конфиг работающего.</summary>
-    public static string ProbeDirectory => Path.Combine("runtime", "dnscrypt-probe");
+    public static string ProbeDirectory => AppPaths.RuntimePath("dnscrypt-probe");
 
     public static async Task<DnsCryptLatency> MeasureAsync(DnsCryptMode mode, bool running, CancellationToken cancellationToken)
     {

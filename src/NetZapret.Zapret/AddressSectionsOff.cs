@@ -1,4 +1,5 @@
 using System.Text;
+using NetZapret.Core;
 using NetZapret.Core.Rules;
 using NetZapret.Core.Services;
 
@@ -43,7 +44,7 @@ namespace NetZapret.Zapret;
 /// </remarks>
 public static class AddressSectionsOff
 {
-    public static string DefaultPath => Path.Combine("runtime", "desync-ipset-off.txt");
+    public static string DefaultPath => AppPaths.RuntimePath("desync-ipset-off.txt");
 
     /// <summary>Имена файлов списков частей по адресам, выключенных сейчас.</summary>
     public static IReadOnlyList<string> Choose(UserRulesFile userRules)

@@ -20,7 +20,7 @@ namespace NetZapret.Subscriptions;
 /// </remarks>
 public static class SubscriptionReminders
 {
-    public static string DefaultPath => Path.Combine("runtime", "subscription-reminders.json");
+    public static string DefaultPath => Core.AppPaths.RuntimePath("subscription-reminders.json");
 
     /// <summary>Не чаще — с запасом на то, что программу открывают в разное время дня.</summary>
     public static readonly TimeSpan Interval = TimeSpan.FromHours(20);

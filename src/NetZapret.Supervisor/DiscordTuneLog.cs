@@ -10,7 +10,7 @@ namespace NetZapret.Supervisor;
 public static class DiscordTuneLog
 {
     /// <summary>Файл журнала относительно корня установки.</summary>
-    public static string DefaultPath => Path.Combine("runtime", "discord-tune.log");
+    public static string DefaultPath => AppPaths.RuntimePath("discord-tune.log");
 
     private static readonly object Gate = new();
 

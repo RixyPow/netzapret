@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using NetZapret.Core;
 
 namespace NetZapret.Proxy;
 
@@ -42,7 +43,7 @@ public sealed record EngineComplaint
 public static class EngineLog
 {
     /// <summary>Где движок обычно ведёт журнал.</summary>
-    public static string DefaultPath => Path.Combine("runtime", "sing-box.log");
+    public static string DefaultPath => AppPaths.RuntimePath("sing-box.log");
 
     /// <summary>Сколько последних строк смотреть.</summary>
     private const int Tail = 4000;

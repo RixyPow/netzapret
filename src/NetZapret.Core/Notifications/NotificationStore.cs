@@ -36,8 +36,8 @@ public sealed record TicketsState
 /// </remarks>
 public sealed class NotificationStore
 {
-    public static string DefaultNotificationsPath => Path.Combine("runtime", "notifications.json");
-    public static string DefaultTicketsPath => Path.Combine("runtime", "report-tickets.json");
+    public static string DefaultNotificationsPath => AppPaths.RuntimePath("notifications.json");
+    public static string DefaultTicketsPath => AppPaths.RuntimePath("report-tickets.json");
 
     /// <summary>Сколько дней после отправки опрашиваются ответы по обращению.</summary>
     public static readonly TimeSpan TicketLifetime = TimeSpan.FromDays(30);

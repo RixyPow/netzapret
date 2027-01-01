@@ -39,7 +39,7 @@ public sealed record PendingModInstall
 /// </remarks>
 public sealed record ModsState
 {
-    public static string DefaultPath => Path.Combine("config", "mods.json");
+    public static string DefaultPath => AppPaths.ConfigPath("mods.json");
 
     /// <summary>Идентификаторы включённых модов.</summary>
     [JsonPropertyName("enabled")]

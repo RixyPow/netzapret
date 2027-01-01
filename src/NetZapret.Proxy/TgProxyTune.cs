@@ -78,7 +78,7 @@ public static class TgProxyTune
     };
 
     /// <summary>Где лежит итог.</summary>
-    public static string StatePath => Path.Combine("runtime", "tg-proxy-tune.json");
+    public static string StatePath => AppPaths.RuntimePath("tg-proxy-tune.json");
 
     /// <summary>Прямой адрес DC2 и DC4 — тот же, что <see cref="TgWsProxy.DirectMain"/>.</summary>
     private const string DirectAddress = "149.154.167.220";

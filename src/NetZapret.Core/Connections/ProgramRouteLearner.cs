@@ -254,7 +254,7 @@ public sealed class ProgramRouteLearner
         var settings = AppSettings.Load(_settingsPath);
         var customDnsPath = Path.GetDirectoryName(_settingsPath) is { Length: > 0 } settingsDir
             ? Path.Combine(settingsDir, "dns.user.json")
-            : Path.Combine("config", "dns.user.json");
+            : AppPaths.ConfigPath("dns.user.json");
         var (dnsNetworks, dnsDomains) = KnownDnsResolvers.Collect(settings, customDnsPath);
 
         // 1. Новые единые правила «программа → VPN» в «Гибриде»: списки доменов/адресов

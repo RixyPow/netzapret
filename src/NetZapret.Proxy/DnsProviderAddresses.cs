@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using NetZapret.Core;
 
 namespace NetZapret.Proxy;
 
@@ -28,7 +29,7 @@ namespace NetZapret.Proxy;
 public static class DnsProviderAddresses
 {
     /// <summary>Файл выученных адресов в рабочей папке.</summary>
-    public static string DefaultPath => Path.Combine("runtime", "dns-provider-addresses.json");
+    public static string DefaultPath => AppPaths.RuntimePath("dns-provider-addresses.json");
 
     /// <summary>Как часто переспрашивать адрес имени, даже когда текущий отвечает.</summary>
     public static readonly TimeSpan RefreshEvery = TimeSpan.FromHours(24);

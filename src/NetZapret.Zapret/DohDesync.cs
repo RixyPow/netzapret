@@ -19,7 +19,7 @@ namespace NetZapret.Zapret;
 public static class DohDesync
 {
     /// <summary>Путь к авто-списку SNI прямого DoH/DoT.</summary>
-    public static string DefaultListPath => Path.Combine("runtime", "desync-doh.txt");
+    public static string DefaultListPath => AppPaths.RuntimePath("desync-doh.txt");
 
     /// <summary>Имя профиля в командной строке <c>winws2</c> (<c>--name=NetZapret: прямой DoH</c>).</summary>
     public const string ProfileName = "прямой DoH";

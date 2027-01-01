@@ -1,3 +1,5 @@
+using NetZapret.Core;
+
 namespace NetZapret.Proxy;
 
 /// <summary>
@@ -32,6 +34,7 @@ public static class CountryClosed
     ];
 
     private static readonly object Gate = new();
+    private static string? _configDir;
     private static HashSet<string>? _zones;
     private static DateTime _read;
 
@@ -62,14 +65,23 @@ public static class CountryClosed
     {
         lock (Gate)
         {
-            if (_zones is not null && DateTime.UtcNow - _read < TimeSpan.FromMinutes(1))
+            var configDir = AppPaths.ConfigDirectory;
+            if (_zones is not null
+                && string.Equals(_configDir, configDir, StringComparison.OrdinalIgnoreCase)
+                && DateTime.UtcNow - _read < TimeSpan.FromMinutes(1))
                 return _zones;
 
-            _zones = Read(Lists);
+            _zones = Read(Lists.Select(ResolveListPath));
+            _configDir = configDir;
             _read = DateTime.UtcNow;
             return _zones;
         }
     }
+
+    private static string ResolveListPath(string list) =>
+        list.StartsWith("config/", StringComparison.OrdinalIgnoreCase)
+            ? AppPaths.ConfigPath(list["config/".Length..].Split('/'))
+            : list;
 
     internal static HashSet<string> Read(IEnumerable<string> paths)
     {

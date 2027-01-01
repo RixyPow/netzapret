@@ -27,7 +27,7 @@ namespace NetZapret.Core.Rules;
 /// </remarks>
 public sealed class AddressOverrides
 {
-    public static string DefaultPath => System.IO.Path.Combine("config", "addresses.yaml");
+    public static string DefaultPath => AppPaths.ConfigPath("addresses.yaml");
 
     /// <summary>Имя — адрес. Пусто, если файла нет.</summary>
     public IReadOnlyDictionary<string, string> Entries { get; }

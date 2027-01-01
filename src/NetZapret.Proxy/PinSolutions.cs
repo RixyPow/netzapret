@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using NetZapret.Core;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
 
@@ -66,7 +67,7 @@ public sealed record PinSolutionState(int Pinned, int Total, int Elsewhere)
 /// </remarks>
 public static class PinSolutions
 {
-    public static string DefaultPath => Path.Combine("config", "pin-solutions.yaml");
+    public static string DefaultPath => AppPaths.ConfigPath("pin-solutions.yaml");
 
     /// <summary>Читает решения; пусто, если файла нет или он не разобрался.</summary>
     public static IReadOnlyList<PinSolution> Load(string? path = null)

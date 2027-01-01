@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using NetZapret.Core;
 
 namespace NetZapret.Proxy;
 
@@ -28,7 +29,7 @@ namespace NetZapret.Proxy;
 /// </remarks>
 public static class CustomDns
 {
-    public static string DefaultPath => Path.Combine("config", "dns.user.json");
+    public static string DefaultPath => AppPaths.ConfigPath("dns.user.json");
 
     private sealed record CachedCustomDns(DateTime WriteUtc, long Length, IReadOnlyList<DnsProvider> Providers);
 

@@ -1149,7 +1149,7 @@ public static class RouteBundles
             return null;
 
         var target = Path.Combine(
-            folder ?? Path.Combine(root ?? Directory.GetCurrentDirectory(), "runtime"),
+            folder ?? (root is not null ? Path.Combine(root, "runtime") : Path.GetFullPath(AppPaths.RuntimePath())),
             $"route-import-{DateTime.Now:yyyyMMdd-HHmmss}");
 
         Directory.CreateDirectory(target);

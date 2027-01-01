@@ -52,7 +52,7 @@ public sealed class SupervisorOptions
     public string StatePath { get; init; } = SupervisorState.DefaultPath;
 
     /// <summary>Путь к файлу журнала событий; <c>null</c> — запись в файл отключена (пишет внешний писатель, напр. <see cref="SharedLogWriter"/>).</summary>
-    public string? LogPath { get; init; } = Path.Combine("runtime", "supervisor.log");
+    public string? LogPath { get; init; } = AppPaths.RuntimePath("supervisor.log");
 
     /// <summary>Пауза после пробуждения системы, чтобы Wi-Fi и сетевые интерфейсы успели подняться.</summary>
     public TimeSpan ResumeSettleDelay { get; init; } = TimeSpan.FromSeconds(2);

@@ -149,7 +149,7 @@ public static class PinRefresh
     public static readonly TimeSpan Every = TimeSpan.FromHours(6);
 
     /// <summary>Когда проверка прошла в последний раз — кнопкой или сама.</summary>
-    public static string StampPath => Path.Combine("runtime", "pin-refresh.txt");
+    public static string StampPath => AppPaths.RuntimePath("pin-refresh.txt");
 
     /// <summary>Пора ли проверять самой: с прошлой проверки прошёл срок <see cref="Every"/> или её не было.</summary>
     public static bool IsDue(DateTimeOffset now, string? stampPath = null)
@@ -271,10 +271,10 @@ public static class PinRefresh
     private static readonly SemaphoreSlim Gate = new(1, 1);
 
     /// <summary>Адреса, не ответившие в прошлой проверке: второй промах подряд — уже смерть.</summary>
-    public static string SuspectsPath => Path.Combine("runtime", "pin-suspects.json");
+    public static string SuspectsPath => AppPaths.RuntimePath("pin-suspects.json");
 
     /// <summary>Журнал проверок и автозамен пинов — попадает в отчёт для разбора.</summary>
-    public static string LogPath => Path.Combine("runtime", "pin-refresh.log");
+    public static string LogPath => AppPaths.RuntimePath("pin-refresh.log");
 
     private static readonly object LogGate = new();
 

@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using NetZapret.Core;
 using NetZapret.Subscriptions;
 
 namespace NetZapret.Proxy;
@@ -67,7 +68,7 @@ public static class SpeedHistory
     /// <summary>Сколько замеров помнить.</summary>
     public const int Keep = 30;
 
-    public static string DefaultPath => Path.Combine("runtime", "speed-history.json");
+    public static string DefaultPath => AppPaths.RuntimePath("speed-history.json");
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 

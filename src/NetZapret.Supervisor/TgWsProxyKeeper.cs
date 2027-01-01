@@ -26,7 +26,7 @@ public static class TgWsProxyKeeper
     private static CancellationTokenSource? _stop;
     private static Task? _running;
 
-    public static string StatePath => Path.Combine("runtime", "tg-ws-proxy-state.json");
+    public static string StatePath => AppPaths.RuntimePath("tg-ws-proxy-state.json");
 
     /// <summary>Держит ли окно прокси прямо сейчас.</summary>
     public static bool Running
@@ -67,7 +67,7 @@ public static class TgWsProxyKeeper
                 Path.GetFullPath("."),
                 TgWsProxyRoutes.From(settings))
             {
-                OutputLogPath = Path.Combine("runtime", "tg-ws-proxy.log"),
+                OutputLogPath = AppPaths.RuntimePath("tg-ws-proxy.log"),
                 // Пути — замером перед каждым запуском (автонастройка, 03.11): настройки
                 // читаются заново, живые домены меняются за минуты (TgProxyTune).
                 Routes = ct => NetZapret.Proxy.TgProxyTune.RoutesAsync(AppSettings.Load(AppSettings.DefaultPath), ct),

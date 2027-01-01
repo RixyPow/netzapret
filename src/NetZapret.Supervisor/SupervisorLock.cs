@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using NetZapret.Core;
 
 namespace NetZapret.Supervisor;
 
@@ -28,7 +29,7 @@ public sealed class SupervisorLock : IDisposable
 
     private SupervisorLock(FileStream file) => _file = file;
 
-    public static string DefaultPath => Path.Combine("runtime", "supervisor.lock");
+    public static string DefaultPath => AppPaths.RuntimePath("supervisor.lock");
 
     /// <summary>Берёт замок; занят — <c>null</c>.</summary>
     public static SupervisorLock? TryAcquire(string? path = null)

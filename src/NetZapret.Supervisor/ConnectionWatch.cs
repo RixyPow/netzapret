@@ -30,7 +30,7 @@ namespace NetZapret.Supervisor;
 public sealed class ConnectionWatch : IAsyncDisposable
 {
     /// <summary>Журнал наблюдения относительно корня установки.</summary>
-    public static readonly string DefaultJournal = Path.Combine("runtime", "watch.log");
+    public static string DefaultJournal => AppPaths.RuntimePath("watch.log");
 
     /// <summary>
     /// Предел журнала: 4 МБ и одно прошлое поколение.

@@ -31,7 +31,7 @@ public static class NetworkProfileStore
     public const int MaxProfiles = 30;
     private const long MaxImportBytes = 10 * 1024 * 1024;
 
-    public static string DefaultDirectory => Path.Combine("config", "profiles");
+    public static string DefaultDirectory => AppPaths.ConfigPath("profiles");
 
     public static string IndexPath(string? profilesDir = null) =>
         Path.Combine(profilesDir ?? DefaultDirectory, "index.json");

@@ -350,7 +350,7 @@ public sealed record InstalledMod
 public static partial class ModDiscovery
 {
     /// <summary>Папка модов по умолчанию относительно корня установки.</summary>
-    public static string DefaultDirectory => "mods";
+    public static string DefaultDirectory => AppPaths.ModsPath();
 
     /// <summary>Предел числа файлов в папке одного мода при проверке целостности.</summary>
     public const int MaxModFiles = 4096;

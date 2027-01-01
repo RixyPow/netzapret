@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Text;
+using NetZapret.Core;
 
 namespace NetZapret.Zapret;
 
@@ -174,7 +175,7 @@ public static class WinwsOptimizer
     private const long MaxCandidateFileBytes = 64 * 1024;
 
     /// <summary>Путь файла диагностического отчёта оптимизатора (попадает в архив отчёта).</summary>
-    public static string DefaultReportPath => Path.Combine("runtime", "winws2-optimizer.txt");
+    public static string DefaultReportPath => AppPaths.RuntimePath("winws2-optimizer.txt");
 
     /// <summary>Запас под путь к исполняемому файлу <c>winws2.exe</c> в оценке длины строки.</summary>
     private const int ExecutablePathReserve = 512;

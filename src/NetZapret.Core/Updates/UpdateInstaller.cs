@@ -98,7 +98,7 @@ public static class UpdateInstaller
     internal const string Canonical = "NetZapret.exe";
 
     /// <summary>Куда складываем распакованное до перезапуска.</summary>
-    public static string StagingDirectory => Path.Combine("runtime", "update");
+    public static string StagingDirectory => AppPaths.RuntimePath("update");
 
     /// <summary>
     /// Убирает остатки прошлого обновления.
@@ -718,6 +718,8 @@ public static class UpdateInstaller
         // как «обновление сломало всё».
         var executable = Launch(relaunch);
 
+        var logPath = Path.IsPathRooted(LogFile) ? LogFile : $"%TARGET%\\{LogFile}";
+
         var lines = new List<string>
         {
             "@echo off",
@@ -730,7 +732,7 @@ public static class UpdateInstaller
             "set \"SOURCE=%~2\"",
             "set \"TARGET=%~3\"",
             "set \"LAUNCH=%~4\"",
-            $"set \"LOG=%TARGET%\\{LogFile}\"",
+            $"set \"LOG={logPath}\"",
             "",
             "rem Wait for the program to release its own executable. By process id",
             "rem rather than a fixed pause: a pause can expire while the file is",
@@ -882,10 +884,10 @@ public static class UpdateInstaller
             ?? Canonical;
 
     /// <summary>Журнал подмены в корне установки — для разбора, едет в отчёт.</summary>
-    public static string LogFile => Path.Combine("runtime", "update.log");
+    public static string LogFile => AppPaths.RuntimePath("update.log");
 
     /// <summary>Журнал неудачной подмены, отложенный окном после записи в свой журнал.</summary>
-    public static string FailedLogFile => Path.Combine("runtime", "update-failed.log");
+    public static string FailedLogFile => AppPaths.RuntimePath("update-failed.log");
 
     /// <summary>Службы драйвера WinDivert, выгружаемые перед подменой (как в WinDivertDriver).</summary>
     internal static IReadOnlyList<string> DriverServices { get; } = ["Monkey", "WinDivert"];

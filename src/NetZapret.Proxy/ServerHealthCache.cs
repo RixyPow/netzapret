@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using NetZapret.Core;
 
 namespace NetZapret.Proxy;
 
@@ -203,7 +204,7 @@ public sealed class ServerHealthCache
         }
     }
 
-    public static string DefaultPath => Path.Combine("runtime", "server-health.json");
+    public static string DefaultPath => AppPaths.RuntimePath("server-health.json");
 
     public IReadOnlyDictionary<string, ServerHealth> Entries
     {

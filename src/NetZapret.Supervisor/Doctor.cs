@@ -2088,8 +2088,8 @@ public static class Doctor
                 configArg,
                 installRoot,
                 ".json",
-                Path.Combine(installRoot, "runtime", "probe"),
-                Path.Combine(installRoot, "runtime", "reach"));
+                Path.Combine(installRoot, AppPaths.RuntimePath("probe")),
+                Path.Combine(installRoot, AppPaths.RuntimePath("reach")));
         }
 
         if (processName.Equals("winws2", StringComparison.OrdinalIgnoreCase))
@@ -2102,7 +2102,7 @@ public static class Doctor
                 configArg,
                 installRoot,
                 ".toml",
-                Path.Combine(installRoot, "runtime", "dnscrypt-probe"));
+                Path.Combine(installRoot, AppPaths.RuntimePath("dnscrypt-probe")));
         }
 
         return false;

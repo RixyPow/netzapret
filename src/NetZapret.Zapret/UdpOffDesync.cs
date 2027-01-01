@@ -1,4 +1,5 @@
 using System.Text;
+using NetZapret.Core;
 using NetZapret.Core.Rules;
 
 namespace NetZapret.Zapret;
@@ -35,7 +36,7 @@ namespace NetZapret.Zapret;
 /// </remarks>
 public static class UdpOffDesync
 {
-    public static string DefaultPath => Path.Combine("runtime", "desync-udp-off.txt");
+    public static string DefaultPath => AppPaths.RuntimePath("desync-udp-off.txt");
 
     /// <summary>Сети, UDP к которым десинку не отдаётся, по нынешним правилам.</summary>
     public static IReadOnlyList<string> Choose(RuleEngine engine, string? zapretRoot)

@@ -105,7 +105,7 @@ public static class SiteFixer
     private static readonly TimeSpan ShieldReload = TimeSpan.FromSeconds(2);
 
     /// <summary>Журнал автоподбора маршрутов («Сайт не открывается» / «Автоподбор») для отчёта.</summary>
-    public static string LogPath => Path.Combine("runtime", "site-fix.log");
+    public static string LogPath => AppPaths.RuntimePath("site-fix.log");
 
     private static readonly object LogGate = new();
 

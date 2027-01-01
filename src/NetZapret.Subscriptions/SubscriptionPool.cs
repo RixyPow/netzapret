@@ -54,7 +54,7 @@ public sealed record PoolResult(IReadOnlyList<ProxyServer> Servers, IReadOnlyLis
 public static class SubscriptionPool
 {
     /// <summary>Запас ответов панелей. В runtime\: туда не смотрит git и не берёт архив.</summary>
-    public static string DefaultReserveDirectory => Path.Combine("runtime", "subscriptions");
+    public static string DefaultReserveDirectory => Core.AppPaths.RuntimePath("subscriptions");
 
     /// <summary>
     /// Читает все подписки разом и склеивает пул.

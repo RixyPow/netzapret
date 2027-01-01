@@ -65,7 +65,7 @@ public static class DnsCrypt
         Path.Combine(baseDirectory ?? AppPaths.ProgramDirectory, "engines", "dnscrypt");
 
     /// <summary>Рабочая папка: конфиг и списки, которые dnscrypt-proxy обновляет сам.</summary>
-    public static string RuntimeDirectory => Path.Combine("runtime", "dnscrypt");
+    public static string RuntimeDirectory => AppPaths.RuntimePath("dnscrypt");
 
     /// <summary>Ключ режима в настройках (<see cref="AppSettings.DnsCrypt"/>).</summary>
     public static string Key(DnsCryptMode mode) => mode switch

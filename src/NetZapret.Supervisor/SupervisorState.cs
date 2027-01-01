@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using NetZapret.Core;
 
 namespace NetZapret.Supervisor;
 
@@ -31,7 +32,7 @@ public sealed record SupervisorState
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
-    public static string DefaultPath => Path.Combine("runtime", "supervisor.state.json");
+    public static string DefaultPath => AppPaths.RuntimePath("supervisor.state.json");
 
     public void Save(string path)
     {

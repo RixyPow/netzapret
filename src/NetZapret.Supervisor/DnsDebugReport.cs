@@ -24,7 +24,7 @@ public static class DnsDebugReport
     {
         var sb = new StringBuilder();
         var configPath = At(root, EngineKeys.DefaultConfigPath);
-        var userRulesPath = At(root, Path.Combine("config", "rules.user.yaml"));
+        var userRulesPath = At(root, AppPaths.ConfigPath("rules.user.yaml"));
         var dohListPath = At(root, DohDesync.DefaultListPath);
         var winwsArgsPath = At(root, WinwsCommandLine.DefaultArgsSnapshotPath);
 

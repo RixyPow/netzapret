@@ -32,7 +32,7 @@ public sealed class UserRulesFile
 
     public IReadOnlyList<UserRuleEntry> Entries => _entries;
 
-    public static string DefaultPath => System.IO.Path.Combine("config", "rules.user.yaml");
+    public static string DefaultPath => AppPaths.ConfigPath("rules.user.yaml");
 
     /// <summary>
     /// Записывает свой домен — зоной «*.имя», «напрямую».

@@ -194,7 +194,7 @@ public static class RulesShare
         if (!File.Exists(source))
             return null;
 
-        var target = Path.Combine(folder ?? "runtime", $"rules.user.yaml.bak-{DateTime.Now:yyyyMMdd-HHmmss}");
+        var target = Path.Combine(folder ?? AppPaths.RuntimePath(), $"rules.user.yaml.bak-{DateTime.Now:yyyyMMdd-HHmmss}");
 
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(target))!);
         File.Copy(source, target, overwrite: true);

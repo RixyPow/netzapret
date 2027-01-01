@@ -29,7 +29,7 @@ public sealed record AppSettings
     /// Ссылка на пример однажды уже стоила поломки: конфиг пересобрался
     /// из примера, и Telegram потерял маршрут через VPN.
     /// </remarks>
-    public string RulesPath { get; init; } = Path.Combine("config", "rules.yaml");
+    public string RulesPath { get; init; } = AppPaths.ConfigPath("rules.yaml");
 
     /// <summary>
     /// Режим работы. Перекрывает значение из файла правил.
@@ -208,7 +208,7 @@ public sealed record AppSettings
     /// <summary>Тег сервера либо <c>null</c> для автоподбора по задержке.</summary>
     public string? PreferredServer { get; init; }
 
-    public string ProxyConfigPath { get; init; } = Path.Combine("runtime", "singbox.json");
+    public string ProxyConfigPath { get; init; } = AppPaths.RuntimePath("singbox.json");
 
     /// <summary>Заводить в туннель только трафик прокси.</summary>
     public bool ProxyOnly { get; init; } = true;
@@ -1446,7 +1446,7 @@ public sealed record AppSettings
     /// <summary>Тема по умолчанию — та же, что <c>Themes.DefaultId</c> окна.</summary>
     private const string DefaultThemeId = "dark";
 
-    public static string DefaultPath => Path.Combine("config", "netzapret.json");
+    public static string DefaultPath => AppPaths.ConfigPath("netzapret.json");
 
     private static readonly JsonSerializerOptions Options = new()
     {

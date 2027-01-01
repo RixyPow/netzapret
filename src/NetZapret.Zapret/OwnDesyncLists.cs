@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using NetZapret.Core;
 
 namespace NetZapret.Zapret;
 
@@ -23,7 +24,7 @@ namespace NetZapret.Zapret;
 /// </remarks>
 public static class OwnDesyncLists
 {
-    public static string DefaultPath => Path.Combine("runtime", "desync-own.json");
+    public static string DefaultPath => AppPaths.RuntimePath("desync-own.json");
 
     private static readonly JsonSerializerOptions Options = new()
     {

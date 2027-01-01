@@ -28,7 +28,7 @@ public sealed record ConfigSnapshot
     internal const string RedactedSecretPrefix = "__sha256__:";
 
     /// <summary>Где хранится снимок последнего запущенного конфига, чтобы пережить пересоздание или перезапуск окна.</summary>
-    public static string DefaultPath => Path.Combine("runtime", "running-snapshot.json");
+    public static string DefaultPath => AppPaths.RuntimePath("running-snapshot.json");
 
     /// <summary>Проверяет, заменено ли значение секрета его отпечатком при сохранении снимка на диск.</summary>
     public static bool IsRedactedSecret(string? value) =>

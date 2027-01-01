@@ -60,7 +60,7 @@ public sealed record OwnCatalogEntry
 /// </remarks>
 public sealed class OwnCatalog
 {
-    public static string DefaultPath => System.IO.Path.Combine("config", "catalog.yaml");
+    public static string DefaultPath => AppPaths.ConfigPath("catalog.yaml");
 
     /// <summary>
     /// Снимок рабочих записей каталога Zapret — рядом с основным файлом.
@@ -81,7 +81,7 @@ public sealed class OwnCatalog
     /// </remarks>
     public const string SnapshotFile = "catalog.zapret.yaml";
 
-    public static string SnapshotPath => System.IO.Path.Combine("config", SnapshotFile);
+    public static string SnapshotPath => AppPaths.ConfigPath(SnapshotFile);
 
     public IReadOnlyList<OwnCatalogEntry> Services { get; }
 

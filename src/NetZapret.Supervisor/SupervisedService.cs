@@ -4307,7 +4307,7 @@ public sealed class WinwsService : SupervisedService
                 return Path.Combine(dir, "winws2-launch.args");
         }
 
-        return Path.GetFullPath(Path.Combine("runtime", "winws2-launch.args"));
+        return Path.GetFullPath(AppPaths.RuntimePath("winws2-launch.args"));
     }
 
     protected override ProcessStartInfo BuildStartInfo()

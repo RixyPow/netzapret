@@ -1217,7 +1217,9 @@ public static class DiscordNodes
         }
 
         var listPath = string.IsNullOrEmpty(root)
-            ? DiscordVoiceLearn.ListPath
+            ? (DiscordVoiceLearn.ListPath.StartsWith("config/", StringComparison.OrdinalIgnoreCase)
+                ? AppPaths.ConfigPath(DiscordVoiceLearn.ListPath["config/".Length..].Split('/'))
+                : DiscordVoiceLearn.ListPath)
             : Path.Combine(root, DiscordVoiceLearn.ListPath);
 
         string[] listLines = [];

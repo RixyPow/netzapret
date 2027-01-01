@@ -103,7 +103,7 @@ public sealed class SingBoxOptions
     /// туннель: не запасной выход отваливался, а основной.
     /// </para>
     /// </remarks>
-    public string CachePath { get; init; } = Path.Combine("runtime", "engine-cache.db");
+    public string CachePath { get; init; } = AppPaths.RuntimePath("engine-cache.db");
 
     /// <summary>
     /// Хранить таблицу подставных адресов (fakeip → имя) в файле кэша,

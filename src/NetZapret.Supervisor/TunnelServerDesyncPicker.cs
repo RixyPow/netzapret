@@ -190,7 +190,7 @@ public static class TunnelServerDesyncPicker
         var requestTimeout = TimeSpan.FromSeconds(Math.Clamp(settings.PingTimeoutSeconds, 4, 12));
         var probeOpts = new ProbeOptions
         {
-            WorkDirectory = Path.GetFullPath(Path.Combine("runtime", "probe", "tunnel-server-desync")),
+            WorkDirectory = Path.GetFullPath(AppPaths.RuntimePath("probe", "tunnel-server-desync")),
             ListenPort = 21160,
             RequestTimeout = requestTimeout,
             // Иначе при PingTimeoutSeconds > 6 с базовый TotalTimeout (8 с) обрывал пробу раньше RequestTimeout.

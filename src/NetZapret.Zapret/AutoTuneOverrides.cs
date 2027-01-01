@@ -65,37 +65,37 @@ public static class AutoTuneOverrides
         if (youtube is { Active: true })
         {
             if (!string.IsNullOrWhiteSpace(youtube.VideoRecipeId))
-                AddList(covered, "lists/nz-googlevideo.txt", "config/lists/googlevideo.txt", zapretRoot, ["googlevideo.com"]);
+                AddList(covered, "lists/nz-googlevideo.txt", "googlevideo.txt", zapretRoot, ["googlevideo.com"]);
 
             if (!string.IsNullOrWhiteSpace(youtube.ThumbnailsRecipeId))
-                AddList(covered, "lists/nz-i-ytimg.txt", "config/lists/i-ytimg.txt", zapretRoot, ["i.ytimg.com", "i1.ytimg.com", "i2.ytimg.com", "i3.ytimg.com", "i4.ytimg.com", "i9.ytimg.com"]);
+                AddList(covered, "lists/nz-i-ytimg.txt", "i-ytimg.txt", zapretRoot, ["i.ytimg.com", "i1.ytimg.com", "i2.ytimg.com", "i3.ytimg.com", "i4.ytimg.com", "i9.ytimg.com"]);
 
             if (!string.IsNullOrWhiteSpace(youtube.SiteRecipeId))
-                AddList(covered, "lists/nz-youtube.txt", "config/lists/youtube.txt", zapretRoot, ["youtube.com", "youtu.be", "ytimg.com", "ggpht.com"]);
+                AddList(covered, "lists/nz-youtube.txt", "youtube.txt", zapretRoot, ["youtube.com", "youtu.be", "ytimg.com", "ggpht.com"]);
         }
 
         if (discord is { Active: true })
         {
             if (!string.IsNullOrWhiteSpace(discord.UpdatesRecipeId))
             {
-                AddList(covered, "lists/nz-discord-updates.txt", "config/lists/discord-updates.txt", zapretRoot, ["updates.discord.com"]);
+                AddList(covered, "lists/nz-discord-updates.txt", "discord-updates.txt", zapretRoot, ["updates.discord.com"]);
                 if (discord.UpdatesIncludeDownload)
                     covered.Add("stable.dl2.discordapp.net");
             }
 
             if (!string.IsNullOrWhiteSpace(discord.VoiceControlRecipeId))
-                AddList(covered, "lists/nz-discord-media.txt", "config/lists/discord-media.txt", zapretRoot, ["discord.media"]);
+                AddList(covered, "lists/nz-discord-media.txt", "discord-media.txt", zapretRoot, ["discord.media"]);
 
             if (!string.IsNullOrWhiteSpace(discord.ImagesRecipeId))
             {
-                AddList(covered, "lists/nz-discord-images.txt", "config/lists/discord-images.txt", zapretRoot,
+                AddList(covered, "lists/nz-discord-images.txt", "discord-images.txt", zapretRoot,
                     ["media.discordapp.net", "images-ext-1.discordapp.net", "images-ext-2.discordapp.net", "cdn.discordapp.com"]);
                 if (discord.ImagesIncludeCdn)
                     covered.Add("cdn.discordapp.com");
             }
 
             if (!string.IsNullOrWhiteSpace(discord.MainRecipeId))
-                AddList(covered, "lists/nz-discord.txt", "config/lists/discord.txt", zapretRoot,
+                AddList(covered, "lists/nz-discord.txt", "discord.txt", zapretRoot,
                     ["discord.com", "discordapp.com", "discordapp.net", "discord.gg"]);
         }
 
@@ -154,7 +154,7 @@ public static class AutoTuneOverrides
     private static void AddList(
         HashSet<string> target,
         string zapretRelative,
-        string configRelative,
+        string configListName,
         string? zapretRoot,
         string[] fallback)
     {
@@ -164,7 +164,7 @@ public static class AutoTuneOverrides
             loaded = TryLoadLines(Path.Combine(zapretRoot, zapretRelative.Replace('/', Path.DirectorySeparatorChar)), target);
 
         if (!loaded)
-            loaded = TryLoadLines(configRelative.Replace('/', Path.DirectorySeparatorChar), target);
+            loaded = TryLoadLines(AppPaths.ConfigPath("lists", configListName), target);
 
         if (!loaded)
         {

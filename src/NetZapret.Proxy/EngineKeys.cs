@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using NetZapret.Core;
 
 namespace NetZapret.Proxy;
 
@@ -35,7 +36,7 @@ namespace NetZapret.Proxy;
 public sealed record EngineKeys(string ClashSecret, string User, string Password)
 {
     /// <summary>Путь к конфигу работающего движка, от корня установки.</summary>
-    public static string DefaultConfigPath => Path.Combine("runtime", "singbox.json");
+    public static string DefaultConfigPath => AppPaths.RuntimePath("singbox.json");
 
     /// <summary>Новые случайные пароли — для очередной сборки конфига.</summary>
     public static EngineKeys Generate() => new(Random(32), "nz-" + Random(8), Random(24));

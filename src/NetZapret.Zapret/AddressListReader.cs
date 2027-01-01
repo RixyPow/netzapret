@@ -158,6 +158,9 @@ public static class AddressListReader
             if (!string.IsNullOrEmpty(zapretRoot))
                 candidates.Add(Path.Combine(zapretRoot, relative));
 
+            if (HostListReader.ResolveAppPath(entry) is { } mapped)
+                candidates.Add(mapped);
+
             candidates.Add(Path.Combine(Directory.GetCurrentDirectory(), relative));
         }
 

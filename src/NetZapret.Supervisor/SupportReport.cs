@@ -73,7 +73,7 @@ public static class SupportReport
         var tgState = SupervisorState.Load(At(root, TgWsProxyKeeper.StatePath));
         var singBoxConfigPath = At(root, EngineKeys.DefaultConfigPath);
 
-        var (book, bookKeys) = BookSecrets(At(root, Path.Combine("config", "subscriptions.json")));
+        var (book, bookKeys) = BookSecrets(At(root, AppPaths.ConfigPath("subscriptions.json")));
 
         // Последняя проверка блокировок: для разбора «не открывается» — первое,
         // что хочется увидеть (владелец 26.09 спросил, входит ли она). Одна,
@@ -166,7 +166,7 @@ public static class SupportReport
             // Особые маршруты (пин сервиса, пин посредника, TG Proxy) — запись
             // сверена с hosts: какой пин записан и стоит ли он на самом деле.
             parts.Add(("special-routes.txt", Section(() => RoutePins.Report(
-                Core.Rules.UserRulesFile.Load(At(root, Path.Combine("config", "rules.user.yaml"))).Entries))));
+                Core.Rules.UserRulesFile.Load(At(root, AppPaths.ConfigPath("rules.user.yaml"))).Entries))));
         }
         else
         {
@@ -192,32 +192,32 @@ public static class SupportReport
         // ошибкой к сбору отчёта нередко уже в прошлом поколении.
         foreach (var log in new[] { "supervisor.log", "sing-box.log", "winws2.log", "tg-ws-proxy.log", "dnscrypt-proxy.log" })
         {
-            AddLog(parts, log, At(root, Path.Combine("runtime", log)));
-            AddLog(parts, Path.GetFileNameWithoutExtension(log) + ".1.log", At(root, Path.Combine("runtime", log + ".1")));
+            AddLog(parts, log, At(root, AppPaths.RuntimePath(log)));
+            AddLog(parts, Path.GetFileNameWithoutExtension(log) + ".1.log", At(root, AppPaths.RuntimePath(log + ".1")));
         }
 
         // Журналы фоновых служб модов (runtime\mod-*.log и .1, например mod-molt-client.log):
         // без них сбои клиентских процессов транспортных модов в отчёте не видны.
         // Все строки проходят Redact / LogSecrets.Scrub при упаковке.
-        foreach (var modLog in PatternLogs(At(root, "runtime"), "mod-*.log"))
+        foreach (var modLog in PatternLogs(At(root, AppPaths.RuntimePath()), "mod-*.log"))
         {
             AddLog(parts, "mods/" + modLog.Name, modLog.FullName);
             AddLog(parts, "mods/" + Path.GetFileNameWithoutExtension(modLog.Name) + ".1.log", modLog.FullName + ".1");
         }
 
         // Падения и необработанные исключения окна пишутся в logs/gui.log (App.xaml.cs).
-        AddLog(parts, "gui.log", At(root, Path.Combine("logs", "gui.log")));
+        AddLog(parts, "gui.log", At(root, AppPaths.LogPath("gui.log")));
 
         // Журналы неудачных проверок серверов: «не отвечает» на вкладке VPN
         // мерит отдельный sing-box, и его журнал в sing-box.log не попадает
         // (№40, 28.10: почему AmneziaWG молчит, по отчёту было не понять).
         // Удачные проверки свои журналы стирают; конфиги проб с ключами
         // (probe-*.json) не берутся.
-        foreach (var probe in ProbeLogs(At(root, Path.Combine("runtime", "probe"))))
+        foreach (var probe in ProbeLogs(At(root, AppPaths.RuntimePath("probe"))))
             AddLog(parts, "probe/" + probe.Name, probe.FullName);
 
         // Журналы проверки доступности туннеля (TunnelReach); конфиги reach-*.json с ключами не берутся.
-        foreach (var reach in PatternLogs(At(root, Path.Combine("runtime", "reach")), "reach-*.log"))
+        foreach (var reach in PatternLogs(At(root, AppPaths.RuntimePath("reach")), "reach-*.log"))
             AddLog(parts, "reach/" + reach.Name, reach.FullName);
         // Наблюдение (владелец 10.10: «и отдельно по программам, и отдельно
         // полностью журнал»). Сводка — всегда, и без журнала: «не включали»
@@ -250,11 +250,11 @@ public static class SupportReport
         AddFile(parts, "pin-refresh.1.log", At(root, PinRefresh.LogPath + ".1"));
         AddFile(parts, "pin-refresh.log", At(root, PinRefresh.LogPath));
 
-        AddFile(parts, "rules.user.yaml", At(root, Path.Combine("config", "rules.user.yaml")));
-        AddFile(parts, "desync-exclude.txt", At(root, Path.Combine("runtime", "desync-exclude.txt")));
-        AddFile(parts, "desync-keep.txt", At(root, Path.Combine("runtime", "desync-keep.txt")));
-        AddFile(parts, "desync-doh.txt", At(root, Path.Combine("runtime", "desync-doh.txt")));
-        AddFile(parts, "desync-own.json", At(root, Path.Combine("runtime", "desync-own.json")));
+        AddFile(parts, "rules.user.yaml", At(root, AppPaths.ConfigPath("rules.user.yaml")));
+        AddFile(parts, "desync-exclude.txt", At(root, AppPaths.RuntimePath("desync-exclude.txt")));
+        AddFile(parts, "desync-keep.txt", At(root, AppPaths.RuntimePath("desync-keep.txt")));
+        AddFile(parts, "desync-doh.txt", At(root, AppPaths.RuntimePath("desync-doh.txt")));
+        AddFile(parts, "desync-own.json", At(root, AppPaths.RuntimePath("desync-own.json")));
         AddFile(parts, "desync-apps.json", At(root, NetZapret.Zapret.ProcessDesyncLists.DefaultPath));
 
         var desyncAppsDir = At(root, NetZapret.Zapret.WinwsCommandLine.ProcessListsDirectory);
@@ -297,8 +297,8 @@ public static class SupportReport
             }
         }
 
-        AddFile(parts, "desync-ipset-off.txt", At(root, Path.Combine("runtime", "desync-ipset-off.txt")));
-        AddFile(parts, "desync-udp-off.txt", At(root, Path.Combine("runtime", "desync-udp-off.txt")));
+        AddFile(parts, "desync-ipset-off.txt", At(root, AppPaths.RuntimePath("desync-ipset-off.txt")));
+        AddFile(parts, "desync-udp-off.txt", At(root, AppPaths.RuntimePath("desync-udp-off.txt")));
         AddFile(parts, "winws2-args.txt", At(root, NetZapret.Zapret.WinwsCommandLine.DefaultArgsSnapshotPath));
         AddFile(parts, "winws2-optimizer.txt", At(root, NetZapret.Zapret.WinwsOptimizer.DefaultReportPath));
 
@@ -314,10 +314,10 @@ public static class SupportReport
             tgLogText,
             At(root, TgProxyTune.StatePath),
             machine))));
-        AddFile(parts, "resolver-verdicts.json", At(root, Path.Combine("runtime", "resolver-verdicts.json")));
-        AddFile(parts, "dns-provider-addresses.json", At(root, Path.Combine("runtime", "dns-provider-addresses.json")));
-        AddFile(parts, "pin-suspects.json", At(root, Path.Combine("runtime", "pin-suspects.json")));
-        AddFile(parts, "router-dns-state.json", At(root, Path.Combine("runtime", "singbox.json.router-dns-state.json")));
+        AddFile(parts, "resolver-verdicts.json", At(root, AppPaths.RuntimePath("resolver-verdicts.json")));
+        AddFile(parts, "dns-provider-addresses.json", At(root, AppPaths.RuntimePath("dns-provider-addresses.json")));
+        AddFile(parts, "pin-suspects.json", At(root, AppPaths.RuntimePath("pin-suspects.json")));
+        AddFile(parts, "router-dns-state.json", At(root, AppPaths.RuntimePath("singbox.json.router-dns-state.json")));
 
         if (CustomDnsSummary(At(root, CustomDns.DefaultPath)) is { } customDns)
             parts.Add(("dns-user.txt", customDns));
@@ -1571,7 +1571,7 @@ public static class SupportReport
                     ? settings
                     : settings with { RulesPath = baseRules };
                 var mode = settings.Engines.Mode;
-                var userPath = At(root, Path.Combine("config", "rules.user.yaml"));
+                var userPath = At(root, AppPaths.ConfigPath("rules.user.yaml"));
                 var loaded = Core.Rules.RuleSetLoader.LoadFor(effectiveSettings, mode, userPath: userPath);
                 var ruleSet = loaded.RuleSet with { Operating = mode };
                 var zapretRoot = NetZapret.Zapret.ZapretPaths.Discover()?.Root;
@@ -1842,7 +1842,7 @@ public static class SupportReport
     public static IReadOnlyList<string> CollectKnownSecrets(string? root = null, IEnumerable<string?>? extra = null)
     {
         var settings = AppSettings.Load(At(root, AppSettings.DefaultPath));
-        var (book, bookKeys) = BookSecrets(At(root, Path.Combine("config", "subscriptions.json")));
+        var (book, bookKeys) = BookSecrets(At(root, AppPaths.ConfigPath("subscriptions.json")));
         var singBoxJson = Read(At(root, EngineKeys.DefaultConfigPath));
         var customDns = CustomDns.Load(At(root, CustomDns.DefaultPath));
         var ticketTokens = Core.Notifications.NotificationStore.CollectSecretTokens(

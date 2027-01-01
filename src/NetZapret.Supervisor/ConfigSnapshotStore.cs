@@ -54,7 +54,7 @@ public sealed class ConfigSnapshotStore : IDisposable
     {
         _settingsPath = Path.GetFullPath(settingsPath ?? AppSettings.DefaultPath);
         _userRulesPath = Path.GetFullPath(userRulesPath ?? UserRulesFile.DefaultPath);
-        _ownListsRoot = Path.GetFullPath(ownListsRoot ?? Path.Combine("config", "lists", "own"));
+        _ownListsRoot = Path.GetFullPath(ownListsRoot ?? AppPaths.ConfigPath("lists", "own"));
         _log = log;
     }
 

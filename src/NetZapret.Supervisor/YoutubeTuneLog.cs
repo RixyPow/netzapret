@@ -10,7 +10,7 @@ namespace NetZapret.Supervisor;
 public static class YoutubeTuneLog
 {
     /// <summary>Файл журнала относительно корня установки.</summary>
-    public static string DefaultPath => Path.Combine("runtime", "youtube-tune.log");
+    public static string DefaultPath => AppPaths.RuntimePath("youtube-tune.log");
 
     private static readonly object Gate = new();
 

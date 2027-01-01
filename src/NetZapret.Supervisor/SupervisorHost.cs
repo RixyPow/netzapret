@@ -59,7 +59,7 @@ public static class SupervisorHost
         /// <summary>Движок без выхода, только ради DNS — см. <see cref="DnsOnlySwitch"/>.</summary>
         public bool DnsOnly { get; init; }
 
-        public string ProxyConfig { get; init; } = Path.Combine("runtime", "singbox.json");
+        public string ProxyConfig { get; init; } = AppPaths.RuntimePath("singbox.json");
 
         public string? Preset { get; init; }
 
@@ -118,7 +118,7 @@ public static class SupervisorHost
             arguments += $" {SettingsSwitch} \"{Path.GetFullPath(settingsPath)}\"";
 
         if (settings.LogsEnabled)
-            arguments += $" --log \"{Path.GetFullPath(Path.Combine("runtime", "supervisor.log"))}\"";
+            arguments += $" --log \"{Path.GetFullPath(AppPaths.RuntimePath("supervisor.log"))}\"";
 
         if (settings.NeedsProxy)
             arguments += $" --proxy-config \"{Path.GetFullPath(settings.ProxyConfigPath)}\"";
@@ -1038,7 +1038,7 @@ public static class SupervisorHost
                 exitCheckSeconds: 0,
                 dnsOnly: true)
             {
-                OutputLogPath = Path.Combine("runtime", "sing-box.log"),
+                OutputLogPath = AppPaths.RuntimePath("sing-box.log"),
             });
 
             return true;
@@ -1068,10 +1068,10 @@ public static class SupervisorHost
             deadPoolToDefault: settings.DeadPoolToDefault,
             stableFirst: settings.StableFirst)
         {
-            OutputLogPath = Path.Combine("runtime", "sing-box.log"),
+            OutputLogPath = AppPaths.RuntimePath("sing-box.log"),
         };
         var refresher = new NetZapret.Subscriptions.NoLiveSubscriptionRefresh(
-            Path.Combine("runtime", "no-live-subscription-refresh.state.json"));
+            AppPaths.RuntimePath("no-live-subscription-refresh.state.json"));
         service.NoLiveExitsAsync = async ct =>
         {
             // Уважаем замороженные настройки запуска, чтобы неприменённые правки на диске
@@ -1479,7 +1479,7 @@ public static class SupervisorHost
 
         services.Add(new WinwsService(paths.ExecutablePath, arguments, paths.Root)
         {
-            OutputLogPath = Path.Combine("runtime", "winws2.log"),
+            OutputLogPath = AppPaths.RuntimePath("winws2.log"),
         });
     }
 
@@ -1543,7 +1543,7 @@ public static class SupervisorHost
 
         services.Add(new WinwsService(paths.ExecutablePath, line, paths.Root)
         {
-            OutputLogPath = Path.Combine("runtime", "winws2.log"),
+            OutputLogPath = AppPaths.RuntimePath("winws2.log"),
         });
     }
 
@@ -1556,7 +1556,7 @@ public static class SupervisorHost
 
         services.Add(new DnsCryptService(executable, mode, DnsCrypt.ShippedDirectory(), DnsCrypt.RuntimeDirectory)
         {
-            OutputLogPath = Path.Combine("runtime", "dnscrypt-proxy.log"),
+            OutputLogPath = AppPaths.RuntimePath("dnscrypt-proxy.log"),
         });
     }
 
@@ -1573,7 +1573,7 @@ public static class SupervisorHost
             Path.GetFullPath("."),
             TgWsProxyRoutes.From(settings))
         {
-            OutputLogPath = Path.Combine("runtime", "tg-ws-proxy.log"),
+            OutputLogPath = AppPaths.RuntimePath("tg-ws-proxy.log"),
             // Пути — замером перед каждым запуском (автонастройка, 03.11), но параметры
             // берутся из замороженного снимка запуска (settings), чтобы не подмешать черновик с диска.
             Routes = ct => NetZapret.Proxy.TgProxyTune.RoutesAsync(settings, ct),
@@ -1592,7 +1592,7 @@ public static class SupervisorHost
         try
         {
             var full = Path.GetFullPath(settingsPath);
-            var runtimeFull = Path.GetFullPath("runtime").TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            var runtimeFull = Path.GetFullPath(AppPaths.RuntimePath()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                 + Path.DirectorySeparatorChar;
             var fileName = Path.GetFileName(full);
 

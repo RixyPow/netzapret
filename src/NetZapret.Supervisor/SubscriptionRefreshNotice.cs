@@ -1,11 +1,12 @@
 using System.Text;
 using System.Text.Json;
+using NetZapret.Core;
 namespace NetZapret.Supervisor;
 
 /// <summary>Надзор не перезапускает себя: окно/трей предлагают обычный перезапуск через EngineControl.</summary>
 public sealed record SubscriptionRefreshNotice(string Id, int SupervisorProcessId)
 {
-    public static string DefaultPath => Path.Combine("runtime", "subscription-refresh.notice.json");
+    public static string DefaultPath => AppPaths.RuntimePath("subscription-refresh.notice.json");
     public static void Write(int processId) =>
         Core.AtomicFile.WriteAllText(
             DefaultPath,

@@ -22,7 +22,7 @@ namespace NetZapret.Subscriptions;
 /// </remarks>
 public static class AgentMemory
 {
-    public static string DefaultPath => Path.Combine("runtime", "subscription-agents.json");
+    public static string DefaultPath => Core.AppPaths.RuntimePath("subscription-agents.json");
 
     /// <summary>Отпечаток ссылки: по нему её не восстановить.</summary>
     internal static string Key(Uri url) =>

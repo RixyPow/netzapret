@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using NetZapret.Core;
 
 namespace NetZapret.Proxy;
 
@@ -47,7 +48,7 @@ public sealed record ResolverVerdict(ResolverVerdictKind Kind, string Detail, Da
 /// </remarks>
 public static class ResolverVerdicts
 {
-    public static string DefaultPath => Path.Combine("runtime", "resolver-verdicts.json");
+    public static string DefaultPath => AppPaths.RuntimePath("resolver-verdicts.json");
 
     /// <summary>Ключ резолвера — тот же, каким вкладка DNS ищет его строку.</summary>
     public static string Key(DnsProvider provider) =>

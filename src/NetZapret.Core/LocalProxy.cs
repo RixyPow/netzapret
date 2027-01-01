@@ -77,7 +77,7 @@ public static class LocalProxy
     {
         try
         {
-            var path = configPath ?? Path.Combine("runtime", "singbox.json");
+            var path = configPath ?? AppPaths.RuntimePath("singbox.json");
             if (!File.Exists(path))
                 return false;
 

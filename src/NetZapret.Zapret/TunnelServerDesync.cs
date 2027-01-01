@@ -55,9 +55,9 @@ public static class TunnelServerDesync
     /// <summary>Имя списка процессов <c>sing-box.exe</c> для <c>--applist</c>.</summary>
     public const string AppListName = "nz_app_tunnel";
 
-    public static string DefaultIpSetPath => Path.GetFullPath(Path.Combine("runtime", "desync-tunnel-servers.txt"));
+    public static string DefaultIpSetPath => Path.GetFullPath(AppPaths.RuntimePath("desync-tunnel-servers.txt"));
 
-    public static string DefaultAppListPath => Path.GetFullPath(Path.Combine("runtime", "desync-apps", "tunnel-singbox.txt"));
+    public static string DefaultAppListPath => Path.GetFullPath(AppPaths.RuntimePath("desync-apps", "tunnel-singbox.txt"));
 
     /// <summary>Рецепты каталога, доступные для десинка серверов VPN (все TCP-рецепты, кроме <c>pass</c>).</summary>
     public static IReadOnlyList<CatalogRecipe> Choices { get; } =
