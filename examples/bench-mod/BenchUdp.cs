@@ -9,10 +9,21 @@ using NetZapret.Proxy;
 
 namespace NetZapret.BenchMod;
 
-internal sealed record UdpSample(int Sent, int Replies, double? MedianMs, double? JitterMs, double? P95 = null);
+internal sealed record UdpSample(int Sent, int Replies, double? MedianMs, double? JitterMs,
+    double? P95 = null, double? P99 = null, int LongestGap = 0);
 
 internal static class BenchUdp
 {
+    internal static int Count(bool full) => full ? 100 : 20;
+
+    internal static UdpSample Summarize(double?[] replies)
+    {
+        var times = replies.OfType<double>().ToArray();
+        return new(replies.Length, times.Length, SpeedTest.Median(times), SpeedTest.Jitter(times),
+            BenchSeries.Tail(times), BenchSeries.Tail(times, 99),
+            BenchHistory.LongestGap(replies.Select(t => t.HasValue)));
+    }
+
     // Напрямую STUN покажет другой маршрут и раскроет домашний IP.
     // Единственный адрес для сокетов мода — служебный SOCKS5 на петле.
     internal static async Task<UdpSample> MeasureAsync(int port, EngineKeys keys, bool full, CancellationToken ct)
@@ -45,29 +56,56 @@ internal static class BenchUdp
         byte[] host = "stun.cloudflare.com"u8.ToArray();
         byte[] packet = [0, 0, 0, 3, (byte)host.Length, .. host, 0x0d, 0x96,
             0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42, .. new byte[12]];
-        var times = new List<double>();
-        int count = full ? 30 : 6;
-        for (int i = 0; i < count; i++)
+        // Потеря не должна останавливать отправку на 1,2 с и скрывать серию
+        // пропусков. Отправляем по одному пакету раз в 200 мс, ответы сопоставляем
+        // по случайным идентификаторам, в том числе при изменении порядка.
+        int count = Count(full);
+        var times = new double?[count];
+        var ids = Enumerable.Range(0, count).Select(_ => RandomNumberGenerator.GetBytes(12)).ToArray();
+        var sent = new long[count];
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        async Task Receive()
         {
-            RandomNumberGenerator.Fill(packet.AsSpan(packet.Length - 12));
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(1200);
-            var timer = Stopwatch.StartNew();
-            await udp.SendAsync(packet, ct);
             try
             {
-                while (true)
+                int received = 0;
+                while (received < count)
                 {
-                    var r = await udp.ReceiveAsync(timeout.Token);
-                    if (!Matches(r.Buffer, packet.AsSpan(packet.Length - 12))) continue;
-                    times.Add(timer.Elapsed.TotalMilliseconds);
-                    break;
+                    var r = await udp.ReceiveAsync(stop.Token);
+                    long now = Stopwatch.GetTimestamp();
+                    for (int i = 0; i < count; i++)
+                    {
+                        long start = Volatile.Read(ref sent[i]);
+                        if (start == 0) break;
+                        if (times[i] != null || !Matches(r.Buffer, ids[i])) continue;
+                        double ms = Stopwatch.GetElapsedTime(start, now).TotalMilliseconds;
+                        if (ms is >= 0 and <= 1200) { times[i] = ms; received++; }
+                        break;
+                    }
                 }
             }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
-            if (i + 1 < count) await Task.Delay(250, ct);
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         }
-        return new(count, times.Count, SpeedTest.Median(times), SpeedTest.Jitter(times), BenchSeries.Tail(times));
+        var receive = Receive();
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if (i > 0) await Task.Delay(200, ct);
+                if (receive.IsFaulted) await receive;
+                ids[i].CopyTo(packet, packet.Length - 12);
+                Volatile.Write(ref sent[i], Stopwatch.GetTimestamp());
+                await udp.SendAsync(packet, ct);
+            }
+            await Task.WhenAny(receive, Task.Delay(1200, ct));
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await receive;
+        }
+        ct.ThrowIfCancellationRequested();
+        return Summarize(times);
     }
 
     internal static int RelayPort(ReadOnlySpan<byte> reply)

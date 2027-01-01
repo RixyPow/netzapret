@@ -4,7 +4,8 @@ $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $manifest = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'mod.json')) | ConvertFrom-Json
 $out = Join-Path $root 'artifacts\nz-bench'
 # Отдельный каталог нужен, чтобы ссылка на минимальную версию не меняла сборки хоста.
-dotnet build (Join-Path $PSScriptRoot 'NetZapret.BenchMod.csproj') --configuration Release -warnaserror -m:1 --disable-build-servers --artifacts-path $out "-p:Version=$($manifest.minAppVersion)"
+$props = Join-Path $PSScriptRoot 'Pack.props'
+dotnet build (Join-Path $PSScriptRoot 'NetZapret.BenchMod.csproj') --configuration Release -warnaserror -m:1 --disable-build-servers --artifacts-path $out "-p:Version=$($manifest.minAppVersion)" "-p:DirectoryBuildPropsPath=$props"
 if ($LASTEXITCODE) { throw 'Build failed' }
 $dir = Join-Path $out 'bin\NetZapret.BenchMod\release'
 $dll = Join-Path $dir $manifest.entry

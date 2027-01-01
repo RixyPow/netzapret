@@ -1,0 +1,9 @@
+<Project>
+  <Import Project="../../Directory.Build.props" />
+  <!-- Установленные окна 1.15.1 и ранние 1.15.2 ещё на .NET 8. Собираем архив для
+       младшего хоста, в решении и тестах по-прежнему используем текущий .NET. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <LangVersion>12</LangVersion>
+  </PropertyGroup>
+</Project>

@@ -121,7 +121,7 @@ public sealed class BenchRouteTests
             await Expect(a, "A", route.Keys);
             var udpServer = ServeUdp(a, ct);
             var sample = await BenchUdp.MeasureAsync(port, route.Keys, false, ct);
-            Assert.Equal(6, sample.Replies);
+            Assert.Equal(20, sample.Replies);
             await udpServer;
             a.Stop();
             await Assert.ThrowsAnyAsync<HttpRequestException>(() => Request(route.Keys));
@@ -169,7 +169,7 @@ public sealed class BenchRouteTests
         using var client = await listener.AcceptTcpClientAsync(ct);
         using var udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         await Handshake(client.GetStream(), 3, ((IPEndPoint)udp.Client.LocalEndPoint!).Port, ct);
-        for (int i = 0; i < 6; i++)
+        for (int i = 0; i < BenchUdp.Count(false); i++)
         {
             var packet = await udp.ReceiveAsync(ct);
             // SOCKS5 + STUN Binding Success с тем же номером запроса.

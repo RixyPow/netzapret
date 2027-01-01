@@ -64,7 +64,7 @@ public sealed class BenchModEntry : IMod
                 cts.Token.ThrowIfCancellationRequested();
                 _control = result;
                 if (_last != null) _last = _last with { Control = result };
-                _status = !result.Complete ? "Не все пробы без движков завершились. Сравнение недоступно."
+                _status = !result.Comparable ? "Недостаточно данных без движков. Сравнение недоступно."
                     : _last?.Paired == true ? "Оценка пересчитана. Можно снова включить движки."
                     : "Включите VPN и запустите проверку в том же режиме.";
                 return;
@@ -73,7 +73,7 @@ public sealed class BenchModEntry : IMod
             cts.Token.ThrowIfCancellationRequested();
             SetReport(vpn with { Control = _control });
             _status = vpn.Speed?.DownMbps == null && vpn.Transfer?.Mbps == null
-                ? "Сбой передачи через выбранный сервер. Переход на другой выход запрещён."
+                ? "Нет данных о приёме от Cloudflare. Подробности — в разделе «Качество замера»."
                 : _witness && vpn.Receipt == null
                 ? "Сервер не подтвердил обмен. Доступны только местные результаты."
                 : !vpn.Series.Complete || vpn.Sites.Any(s => s.Status == "Не проверено")
@@ -117,7 +117,9 @@ public sealed class BenchModEntry : IMod
         {
             if (!ModUi.Confirm("Замер без движков",
                 "Сначала остановите движки на «Главной» и отключите другие VPN. NZ Bench сам ничего не отключает.\n\n"
-                + "Будут прямые запросы к speed.cloudflare.com. Cloudflare увидит ваш IP. Сайты, UDP и сервер ссылок в этом замере не участвуют. "
+                + (_full ? "Прямые запросы к speed.cloudflare.com и fsn1-speed.hetzner.com. Оба узла увидят ваш IP. "
+                    : "Прямые запросы к speed.cloudflare.com. Cloudflare увидит ваш IP. ")
+                + "Сайты, UDP и сервер ссылок в этом замере не участвуют. "
                 + (_full ? "Три повтора могут израсходовать несколько гигабайт." : "Возможен расход сотен мегабайт.")
                 + "\n\nДля сравнения проверьте VPN до или после этого замера в том же режиме в течение 15 минут.",
                 "Замерить напрямую", "Отмена", owner: root)) return;
@@ -164,12 +166,13 @@ public sealed class BenchModEntry : IMod
             mode.IsEnabled = toggle.IsEnabled = !busy;
             start.Visibility = control.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
             cancel.Visibility = bar.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
-            detail.Text = _full ? "До 5 мин · 3 повтора · 8 сайтов · 30 проб UDP · возможен расход нескольких гигабайт."
-                : "До 1 мин · 1 прогон · 3 сайта · 6 проб UDP · возможен расход сотен мегабайт.";
+            detail.Text = _full ? "До 5 мин · 3 повтора · 2 площадки · 8 сайтов · 100 проб UDP · возможен расход нескольких гигабайт."
+                : "До 1 мин · 1 прогон · 3 сайта · 20 проб UDP · возможен расход сотен мегабайт.";
             basis.Text = _control is { } c
                 ? $"Без движков · {(c.Full ? "полный" : "быстрый")} · {c.Started.LocalDateTime:HH:mm}   ↓ {BenchReport.Value(c.Speed?.DownMbps)}   ↑ {BenchReport.Value(c.Speed?.UpMbps)} Мбит/с   ·   {BenchReport.Value(c.Speed?.PingMs)} мс"
-                    + (!c.Complete ? "   ·   неполный" : c.Full != _full ? "   ·   другой режим"
+                    + (c.Full != _full ? "   ·   другой режим"
                         : (DateTimeOffset.UtcNow - c.Started).TotalMinutes > BenchSeries.Minutes ? "   ·   обновите перед следующей проверкой" : "")
+                    + (c.Missing is { } gaps ? "\n" + gaps : "")
                 : "Для сравнения отдельно измерьте скорость без движков. Между стартами — до 15 минут, режим один и тот же.";
             message.Text = _status;
             message.Visibility = _status.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -239,12 +242,13 @@ public sealed class BenchModEntry : IMod
         var method = ModUi.GhostButton("Как считается оценка", () =>
         {
             ModUi.Confirm("NZ Score · шкала 2 · " + report.Scale, string.Join("\n\n", BenchScore.Breakdown(report.Paired).Select(p => $"{p.Name} · {p.Maximum}\n{p.Method}"))
-                + "\n\nОкругляем каждый раздел. Цена и серверный замер не влияют на сумму. Сравнивайте только одинаковые режимы и шкалы.",
+                + "\n\nВ полном режиме нужны хотя бы 2 из 3 значений каждого показателя. Пропуски дают диапазон от нуля до максимума за недостающие данные. Цена, история VPN и дополнительные проверки на баллы не влияют.",
                 "Понятно", "Закрыть", owner: root);
         });
         method.Margin = new Thickness(0, 0, 0, 6);
         footer.Children.Add(method);
         root.Children.Add(footer);
+        root.Children.Add(BenchDashboard.Stability(report));
         root.Children.Add(BenchDashboard.Details(report));
     }
 }

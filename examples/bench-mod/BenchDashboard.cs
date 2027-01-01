@@ -22,8 +22,9 @@ internal static class BenchDashboard
         return label;
     }
 
-    private static Grid Ring(int? score)
+    private static Grid Ring(BenchScore result)
     {
+        int? score = result.Total ?? result.Lower;
         var box = new Grid { Width = 116, Height = 116, Margin = new Thickness(0, 0, 20, 0) };
         var track = new Ellipse { StrokeThickness = 9 };
         track.SetResourceReference(Shape.StrokeProperty, "Border");
@@ -39,11 +40,11 @@ internal static class BenchDashboard
                 Data = new PathGeometry([arc]), StrokeThickness = 9,
                 StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round
             };
-            stroke.SetResourceReference(Shape.StrokeProperty, BenchScore.Color(score / 100d));
+            stroke.SetResourceReference(Shape.StrokeProperty, result.Total == null ? "Muted" : BenchScore.Color(score / 100d));
             box.Children.Add(stroke);
         }
         var center = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
-        var value = Text(score?.ToString() ?? "—", 34, bold: true);
+        var value = Text(result.Display, result.Display.Length > 3 ? 21 : 34, bold: true);
         value.HorizontalAlignment = HorizontalAlignment.Center;
         center.Children.Add(value);
         var max = Text("из 100", 12, "Muted");
@@ -58,7 +59,7 @@ internal static class BenchDashboard
         var row = new Grid { Margin = new Thickness(0, 6, 0, 6), ToolTip = part.Method };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(104) });
         row.ColumnDefinitions.Add(new ColumnDefinition());
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(68) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(80) });
         row.Children.Add(Text(part.Name));
         var track = new Border { Height = 7, CornerRadius = new CornerRadius(4) };
         track.SetResourceReference(Border.BackgroundProperty, "Border");
@@ -76,7 +77,7 @@ internal static class BenchDashboard
             Grid.SetColumn(scale, 1);
             row.Children.Add(scale);
         }
-        var points = Text($"{part.Points?.ToString() ?? "—"} / {part.Maximum}", bold: true);
+        var points = Text($"{part.Display} / {part.Maximum}", bold: true);
         points.HorizontalAlignment = HorizontalAlignment.Right;
         Grid.SetColumn(points, 2);
         row.Children.Add(points);
@@ -99,7 +100,7 @@ internal static class BenchDashboard
         var score = new BenchScore(report);
         var main = Responsive(700, 2);
         var heading = new DockPanel { Margin = new Thickness(0, 0, 14, 0) };
-        heading.Children.Add(Ring(score.Total));
+        heading.Children.Add(Ring(score));
         var title = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         title.Children.Add(Text($"{(report.Paired ? "NZ SCORE" : "ОРИЕНТИР")}   /   {(report.Full ? "ПОЛНЫЙ" : "БЫСТРЫЙ")}   ·   {report.Started.LocalDateTime:HH:mm}", 11, "Muted", true));
         var verdict = Text(score.Title, 20, bold: true);
@@ -164,13 +165,13 @@ internal static class BenchDashboard
         tiles.Margin = new Thickness(-5, 7, -5, -5);
         var speed = report.Speed;
         var transfer = report.Transfer;
-        string single = transfer?.Mbps == null && transfer != null
-            ? $"Обрыв на {transfer.Received:N0} Б" : $"Один поток · {V(transfer?.Mbps)} Мбит/с";
+        string single = "Один поток · " + (transfer?.Mbps == null
+            ? transfer?.Problem ?? "нет ответа" : $"{V(transfer.Mbps)} Мбит/с");
         tiles.Children.Add(Metric("\uE896", "Приём", speed?.DownMbps, "Мбит/с", single));
         tiles.Children.Add(Metric("\uE898", "Отдача", speed?.UpMbps, "Мбит/с", $"Отклик · {V(report.LoadedUp)} мс"));
         tiles.Children.Add(Metric("\uE9D9", "Отклик", speed?.PingMs, "мс", $"При скачивании · {V(report.LoadedDown)} мс"));
         var udp = report.Udp;
-        tiles.Children.Add(Metric("\uE720", "Голос · UDP", udp?.MedianMs, "мс", udp == null ? "Нет данных"
+        tiles.Children.Add(Metric("\uE720", "Голос · UDP", udp?.MedianMs, "мс", udp == null ? report.UdpError ?? "Нет данных"
             : $"Джиттер {V(udp.JitterMs)} мс · {udp.Replies}/{udp.Sent}"));
         return tiles;
     }
@@ -210,31 +211,78 @@ internal static class BenchDashboard
     {
         var lines = new StackPanel();
         var s = report.Series;
-        lines.Children.Add(Text($"Качество замера   ·   {s.Rounds.Count(r => r.Complete)} из {s.Expected} полных прогонов", 15, bold: true));
+        lines.Children.Add(Text($"Качество замера   ·   полных прогонов {s.Rounds.Count(r => r.Complete)} из {s.Expected}", 15, bold: true));
         void Add(string detail)
         {
             var text = Text(detail, 13, "Muted");
             text.Margin = new Thickness(0, 5, 0, 0);
             lines.Children.Add(text);
         }
+        Add(s.Repeatability);
+        if (s.Missing is { } why) Add(why);
         if (s.Full)
         {
             Add($"Разброс в 4 потока   ↓ {s.Range(v => v.DownMbps) ?? "—"}   ↑ {s.Range(v => v.UpMbps) ?? "—"} Мбит/с. В карточках показаны медианы.");
             if (report.Paired)
                 Add($"Без движков   ↓ {report.Control!.Range(v => v.DownMbps)}   ↑ {report.Control.Range(v => v.UpMbps)} Мбит/с");
         }
+        foreach (var (name, detail) in s.Distributions()) Add($"{name} · {detail}");
         Add($"Джиттер HTTP · {BenchReport.Value(s.Speed?.JitterMs)} мс"
-            + (s.P95 is { } p ? $"   /   95 % откликов без нагрузки до {p:0.#} мс" : "")
             + (s.Attempts > 0 ? $"   /   Ошибок под нагрузкой · {s.Missed} из {s.Attempts}" : ""));
         if (report.Udp is { Sent: > 0 } u)
             Add($"Без ответа STUN · {u.Sent - u.Replies} из {u.Sent} ({100d * (u.Sent - u.Replies) / u.Sent:0.#} %)"
-                + (u.P95 is { } tail ? $"   /   95 % ответов UDP до {tail:0.#} мс" : ""));
+                + $"   /   Подряд · {u.LongestGap}"
+                + (u.P95 is { } tail ? $"   /   p95 {tail:0.#} мс" : "")
+                + (u.P99 is { } p99 ? $"   /   p99 {p99:0.#} мс" : ""));
         if (report.Paired && s.Node != null && report.Control?.Node != null)
             Add(s.Node == report.Control.Node
                 ? "Обе серии попали в один узел Cloudflare. Разница характеризует весь путь в момент замера."
                 : "Узлы Cloudflare различаются. На результат влияют и VPN, и расстояние до узла.");
         else Add("Cloudflare может выбрать разные узлы. Результат характеризует весь путь в момент замера.");
         var card = ModUi.Card(lines);
+        card.Margin = new Thickness(0, 6, 0, 0);
+        return card;
+    }
+
+    internal static Border Stability(BenchReport report)
+    {
+        var panel = new StackPanel();
+        panel.Children.Add(Text("Стабильность сервера", 15, bold: true));
+        var history = report.History;
+        if (history != null)
+        {
+            var row = new WrapPanel { Margin = new Thickness(0, 7, 0, 4) };
+            foreach (var ok in history.Outcomes)
+            {
+                var cell = new Border { Width = 13, Height = 14, CornerRadius = new CornerRadius(3),
+                    Margin = new Thickness(0, 2, 4, 2), ToolTip = ok ? "Ответил" : "Нет ответа" };
+                cell.SetResourceReference(Border.BackgroundProperty, ok ? "Accent" : "Danger");
+                row.Children.Add(cell);
+            }
+            row.Children.Add(Text($"  {history.Description}   ·   Подряд без ответа · {BenchHistory.LongestGap(history.Outcomes)}"));
+            panel.Children.Add(row);
+            panel.Children.Add(Text("До 10 последних проверок вкладки «VPN» и надзора. Новые справа. Это выборка, непрерывная доступность не измерялась.", 12, "Muted"));
+        }
+        else panel.Children.Add(Text("Нет недавних проверок этого сервера на вкладке «VPN». На баллы это не влияет.", 13, "Muted"));
+        void Line(string message)
+        {
+            var line = Text(message);
+            line.Margin = new Thickness(0, 6, 0, 0);
+            panel.Children.Add(line);
+        }
+        if (report.Full)
+        {
+            var single = report.Series.Rounds.Select(r => r.Transfer).ToArray();
+            Line($"Cloudflare · один поток   {single.Count(t => t?.Finished == true)}/{report.Series.Expected} завершено   ·   "
+                + string.Join("   /   ", single.Select(t => t?.Description ?? "Нет ответа").GroupBy(x => x)
+                    .Select(g => g.Count() == 1 ? g.Key : $"{g.Key} × {g.Count()}")));
+            if (report.Series.Independent is { } h)
+                Line($"Hetzner · до 32 МиБ   /   {h.Description}"
+                    + (h.ElapsedMs is { } elapsed ? $"   ·   {elapsed / 1000:0.#} с   ·   макс. пауза {h.PauseMs:0} мс" : ""));
+            if (report.Control?.Independent is { } c && report.Paired)
+                Line($"Hetzner без движков   /   {c.Description}");
+        }
+        var card = ModUi.Card(panel);
         card.Margin = new Thickness(0, 6, 0, 0);
         return card;
     }
@@ -273,6 +321,13 @@ internal static class BenchDashboard
             grid.Children.Add(group);
         }
         list.Children.Add(grid);
+        if (report.Full)
+        {
+            var extra = Text($"YouTube · скрипт плеера — {report.Player ?? "не проверено"}   /   Discord · API — {report.Gateway ?? "не проверено"}", 13, "Muted");
+            extra.Margin = new Thickness(0, 8, 0, 0);
+            extra.ToolTip = "Дополнительные пробы без входа. Видео и голосовой вызов не запускаются. На баллы не влияют.";
+            list.Children.Add(extra);
+        }
         var card = ModUi.Card(list);
         card.Margin = new Thickness(0, 12, 0, 0);
         return card;

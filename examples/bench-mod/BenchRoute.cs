@@ -7,8 +7,9 @@ namespace NetZapret.BenchMod;
 
 // Не сохраняем тег, ключи или путь к подписке в отчёте. Одна пара на прогон,
 // даже если за время теста сторож изменит выбор в auto или перезапустит движок.
-internal sealed class BenchRoute(int port, EngineKeys keys)
+internal sealed class BenchRoute(int port, EngineKeys keys, string tag)
 {
+    internal BenchHistory? History() => BenchHistory.Read(tag);
     internal int Port { get; } = port;
     internal EngineKeys Keys { get; } = keys;
     private const string Prefix = "nzbench-";
@@ -114,7 +115,7 @@ internal sealed class BenchRoute(int port, EngineKeys keys)
             if ((string?)rule["outbound"] != tag) continue;
             var user = users.Skip(1).SingleOrDefault(u => (string?)u?["username"] == name);
             if ((string?)user?["password"] is not { Length: > 0 } password) break;
-            return new BenchRoute((int)inbound["listen_port"]!, new EngineKeys("", name, password));
+            return new BenchRoute((int)inbound["listen_port"]!, new EngineKeys("", name, password), tag);
         }
         throw new MissingHookException();
     }

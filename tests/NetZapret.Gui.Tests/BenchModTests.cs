@@ -124,22 +124,23 @@ public sealed class BenchModTests
     {
         Sta.Run(() =>
         {
-            foreach (int width in new[] { 450, 520, 820, 1120, 1240, 1250, 1640 })
+            foreach (int width in new[] { 450, 520, 820, 1120, 1240, 1250, 1360, 1640 })
             {
                 var mod = new BenchModEntry();
                 var sample = width == 450 ? Report() : Completed();
                 if (width is 520 or 1120) sample = PairedFull();
+                if (width == 1360) sample = MissingSingle();
                 if (width == 1250) sample = sample with { Receipt = null };
                 bool initial = width == 1240;
                 if (!initial) mod.SetReport(sample);
                 var view = Assert.IsType<ScrollViewer>(mod.BuildView());
                 var panel = Assert.IsType<StackPanel>(view.Content);
                 var output = Assert.IsType<StackPanel>(panel.Children[panel.Children.Count - 1]);
-                int height = sample.Paired ? 1080 : 790;
+                int height = sample.Full ? 1400 : 790;
                 view.Measure(new Size(width, height));
                 view.Arrange(new Rect(0, 0, width, height));
                 view.UpdateLayout();
-                Assert.Equal(initial ? 1 : 5 + (sample.Paired ? 1 : 0) + (sample.Receipt == null ? 0 : 1), output.Children.Count);
+                Assert.Equal(initial ? 1 : 6 + (sample.Paired ? 1 : 0) + (sample.Receipt == null ? 0 : 1), output.Children.Count);
                 Assert.True(view.ScrollableWidth < 1);
                 var dir = Environment.GetEnvironmentVariable("NZ_BENCH_RENDER");
                 if (!string.IsNullOrEmpty(dir))
@@ -171,15 +172,40 @@ public sealed class BenchModTests
         BenchRound Round(double down, double up, double offset = 0) =>
             new(new(10485760, 10485760, 46 + offset),
                 new SpeedResult { DownMbps = down, UpMbps = up, PingMs = 114 - offset, JitterMs = 7 },
-                159 - offset, 291 - offset, Enumerable.Range(109, 10).Select(i => i - offset).ToArray(), 0, 28);
+                159 - offset, 291 - offset, Enumerable.Range(0, 34).Select(i => 109 + i % 10 - offset).ToArray(), 0, 28,
+                Enumerable.Range(152, 14).Select(i => i - offset).ToArray(), Enumerable.Range(284, 14).Select(i => i - offset).ToArray());
         var sample = Completed();
         return sample with
         {
-            Receipt = null, Udp = new(30, 30, 105.9, 9.5, 135),
-            Series = new(true, start, new(1, 2), [Round(107, 21), Round(100, 19), Round(112, 22)]),
-            Control = new(true, start.AddMinutes(-4), new(1, 2), [Round(150, 25, 80), Round(140, 27, 80), Round(148, 26, 80)]),
+            Receipt = null, Udp = new(100, 100, 105.9, 9.5, 135, 160),
+            History = new([true, true, false, false, true, true, true, true, true, true], 5, 107, true),
+            Player = "Скрипт загружен", Gateway = "Адрес шлюза получен",
+            Series = new(true, start, new(1, 2), [Round(107, 21), Round(100, 19), Round(112, 22)],
+                new(33554432, 33554432, 51, null, 5263, 125)),
+            Control = new(true, start.AddMinutes(-4), new(1, 2), [Round(150, 25, 80), Round(140, 27, 80), Round(148, 26, 80)],
+                new(33554432, 33554432, 120, null, 2237, 49)),
             Sites = BenchRun.Targets.Select((host, i) => new SiteSample(host, i switch
                 { 3 => "Проверка сайта", 6 => "Перенаправление", _ => "Ответ получен" }, 310 + i * 53)).ToList()
+        };
+    }
+
+    private static BenchReport MissingSingle()
+    {
+        var report = PairedFull();
+        var rounds = report.Series.Rounds.Select((r, i) => r with
+        {
+            Transfer = new(0, 10485760, null, "HTTP 403"),
+            Speed = r.Speed! with { DownMbps = new[] { 3.1, 3.3, 116.3 }[i], UpMbps = new[] { 2.5, 6.3, 25.8 }[i], PingMs = 127.3 },
+            LoadedDown = 130.6, LoadedUp = 129.5,
+            Idle = Enumerable.Range(0, 34).Select(j => 127.3 + (j % 2 == 0 ? 3.5 : -3.5)).ToArray(),
+            DownloadTimes = Enumerable.Repeat(130.6, 14).ToArray(),
+            UploadTimes = Enumerable.Repeat(129.5, 14).ToArray()
+        }).ToArray();
+        return report with
+        {
+            Series = report.Series with { Rounds = rounds }, Control = null,
+            Udp = new(100, 100, 109.2, 23.6, 170, 205),
+            Sites = report.Sites.Select(s => s.Status == "Перенаправление" ? s with { Status = "Ответ получен" } : s).ToArray()
         };
     }
 
@@ -281,13 +307,27 @@ public sealed class BenchModTests
         Assert.Equal("100–112", report.Series.Range(s => s.DownMbps));
         Assert.Equal(18, new BenchScore(report).Parts[3].Points);
         var partial = report with { Series = report.Series with { Rounds = report.Series.Rounds.Take(2).ToArray() } };
-        Assert.False(partial.Paired);
-        Assert.Null(new BenchScore(partial).Total);
+        Assert.True(partial.Paired);
+        Assert.NotNull(new BenchScore(partial).Total);
+        var insufficient = report with { Series = report.Series with { Rounds = report.Series.Rounds.Take(1).ToArray() } };
+        Assert.False(insufficient.Paired);
+        Assert.Null(new BenchScore(insufficient).Total);
         var broken = report.Series.Rounds.ToArray();
         broken[1] = broken[1] with { Transfer = null };
         var incomplete = report with { Series = report.Series with { Rounds = broken } };
-        Assert.False(incomplete.Paired);
-        Assert.Null(new BenchScore(incomplete).Total);
+        Assert.True(incomplete.Paired);
+        Assert.Equal(new BenchScore(report).Total, new BenchScore(incomplete).Total);
+        Assert.False(incomplete.Series.Complete);
+        Assert.NotNull(incomplete.Series.Missing);
+        Assert.Equal(46, incomplete.Transfer!.Mbps);
+        var missing = MissingSingle();
+        Assert.Null(new BenchScore(missing).Total);
+        Assert.Equal("60–65", new BenchScore(missing).Display);
+        Assert.Contains("большой разброс", missing.Series.Repeatability);
+        Assert.Contains("HTTP 403", missing.Summary());
+        var pairedMissing = missing with { Control = report.Control };
+        Assert.True(pairedMissing.Paired);
+        Assert.DoesNotContain(ComparisonRow.Create(pairedMissing.Series, pairedMissing.Control), r => r.Name == "Один поток");
     }
 
     [Fact]

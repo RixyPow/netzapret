@@ -16,17 +16,75 @@ internal readonly record struct BenchNetwork(int Index, int Fingerprint)
 }
 
 internal sealed record BenchRound(Transfer? Transfer, SpeedResult? Speed, double? LoadedDown, double? LoadedUp,
-    IReadOnlyList<double>? Idle = null, int LostProbes = 0, int LoadProbes = 0)
+    IReadOnlyList<double>? Idle = null, int LostProbes = 0, int LoadProbes = 0,
+    IReadOnlyList<double>? DownloadTimes = null, IReadOnlyList<double>? UploadTimes = null)
 {
     internal bool Complete => Transfer is { Mbps: > 0 } t && t.Target == t.Received
         && Speed is { DownMbps: > 0, UpMbps: > 0, PingMs: >= 0, Problem: null }
         && LoadedDown is >= 0 && LoadedUp is >= 0;
 }
 
-internal sealed record BenchSeries(bool Full, DateTimeOffset Started, BenchNetwork? Network, IReadOnlyList<BenchRound> Rounds)
+internal sealed record BenchSeries(bool Full, DateTimeOffset Started, BenchNetwork? Network, IReadOnlyList<BenchRound> Rounds,
+    Transfer? Independent = null)
 {
     internal int Expected => Full ? 3 : 1;
     internal bool Complete => Rounds.Count == Expected && Rounds.All(r => r.Complete);
+    internal bool Enough(Func<BenchRound, bool> valid) => Rounds.Count(valid) >= (Full ? 2 : 1);
+    internal bool HasSingle => Enough(r => r.Transfer?.Finished == true);
+    internal bool HasDown => Enough(r => r.Speed?.DownMbps > 0);
+    internal bool HasUp => Enough(r => r.Speed?.UpMbps > 0);
+    internal bool HasPing => Enough(r => r.Speed?.PingMs >= 0);
+    internal bool HasLoadedDown => Enough(r => r.LoadedDown >= 0);
+    internal bool HasLoadedUp => Enough(r => r.LoadedUp >= 0);
+    internal bool Comparable => HasDown && HasUp && HasPing && HasLoadedDown && HasLoadedUp;
+    internal string? Missing
+    {
+        get
+        {
+            var problems = new List<string>();
+            if (Rounds.Count < Expected) problems.Add($"Запущено {Rounds.Count}/{Expected} повторов");
+            void Add(string name, Func<BenchRound, string?> select)
+            {
+                foreach (var group in Rounds.Select(select).OfType<string>().GroupBy(s => s))
+                    problems.Add($"{name} · {group.Key} ({group.Count()}/{Expected})");
+            }
+            Add("Один поток", r => r.Transfer?.Finished == true ? null : r.Transfer?.Problem ?? "нет ответа");
+            // Сторонний текст SpeedResult.Problem иногда содержит адрес. В сводке
+            // разрешены только известные причины и названия пропущенных этапов.
+            Add("Четыре потока", r => r.Speed switch
+            {
+                { DownMbps: > 0, UpMbps: > 0, PingMs: >= 0 } => null,
+                { Problem: "Время истекло" or "Лимит серии" } speed => speed.Problem,
+                { PingMs: null } => "Нет отклика Cloudflare",
+                { DownMbps: null } => "Нет приёма",
+                { UpMbps: null } => "Нет отдачи",
+                _ => "Не все данные получены"
+            });
+            Add("Отклик при приёме", r => r.Speed?.DownMbps != null && r.LoadedDown == null
+                ? $"ответов {r.DownloadTimes?.Count ?? 0} из 3 необходимых" : null);
+            Add("Отклик при отдаче", r => r.Speed?.UpMbps != null && r.LoadedUp == null
+                ? $"ответов {r.UploadTimes?.Count ?? 0} из 3 необходимых" : null);
+            return problems.Count == 0 ? null : string.Join("   /   ", problems);
+        }
+    }
+
+    internal string Repeatability
+    {
+        get
+        {
+            if (!Full) return "Один прогон · повторяемость не проверена";
+            if (!HasDown && !HasUp && !HasSingle) return "Недостаточно повторов для сравнения скорости";
+            double Spread(Func<BenchRound, double?> select)
+            {
+                var values = Rounds.Select(select).OfType<double>().ToArray();
+                return (values.Max() - values.Min()) / Math.Max(0.001, SpeedTest.Median(values)!.Value);
+            }
+            double worst = new[] { HasDown ? Spread(r => r.Speed?.DownMbps) : 0, HasUp ? Spread(r => r.Speed?.UpMbps) : 0,
+                HasSingle ? Spread(r => r.Transfer?.Mbps) : 0 }.Max();
+            return (Complete ? "" : "Есть пропуски · ")
+                + $"{(worst > 0.3 ? "большой разброс" : "близкие повторы")} · до {worst:P0} от медианы скорости";
+        }
+    }
     internal int Missed => Rounds.Sum(r => r.LostProbes);
     internal int Attempts => Rounds.Sum(r => r.LoadProbes);
     internal string? Node
@@ -38,10 +96,24 @@ internal sealed record BenchSeries(bool Full, DateTimeOffset Started, BenchNetwo
         }
     }
     internal double? P95 => Tail(Rounds.SelectMany(r => r.Idle ?? []));
-    internal static double? Tail(IEnumerable<double> values)
+    internal IEnumerable<(string Label, string Text)> Distributions()
+    {
+        static string Describe(IEnumerable<double> points)
+        {
+            double[] data = points.ToArray();
+            return $"медиана {BenchReport.Value(SpeedTest.Median(data))} мс"
+                + (Tail(data) is double p ? $" · p95 {p:0.#} мс" : "")
+                + (Tail(data, 99) is double t ? $" · p99 {t:0.#} мс" : "") + $" · {data.Length} ответов";
+        }
+        yield return ("В покое", Describe(Rounds.SelectMany(r => r.Idle ?? [])));
+        yield return ("При скачивании", Describe(Rounds.SelectMany(r => r.DownloadTimes ?? [])));
+        yield return ("При отдаче", Describe(Rounds.SelectMany(r => r.UploadTimes ?? [])));
+    }
+    internal static double? Tail(IEnumerable<double> values, int percentile = 95)
     {
         var sorted = values.Order().ToArray();
-        return sorted.Length < 20 ? null : sorted[(int)Math.Ceiling(sorted.Length * 0.95) - 1];
+        return sorted.Length < (percentile == 99 ? 100 : 20) ? null
+            : sorted[(int)Math.Ceiling(sorted.Length * percentile / 100d) - 1];
     }
 
     private double? Median(Func<BenchRound, double?> select)
@@ -62,9 +134,10 @@ internal sealed record BenchSeries(bool Full, DateTimeOffset Started, BenchNetwo
     {
         get
         {
-            var sample = Rounds.Select(r => r.Transfer).OfType<Transfer>().MinBy(t => t.Received);
-            return sample == null || sample.Received != sample.Target ? sample
-                : sample with { Mbps = Median(r => r.Transfer?.Mbps) };
+            var attempts = Rounds.Select(r => r.Transfer).OfType<Transfer>().ToArray();
+            var sample = attempts.FirstOrDefault(t => t.Finished);
+            return sample == null ? attempts.MaxBy(t => t.Received)
+                : sample with { Mbps = Median(r => r.Transfer?.Finished == true ? r.Transfer.Mbps : null) };
         }
     }
 
@@ -80,10 +153,11 @@ internal sealed record BenchSeries(bool Full, DateTimeOffset Started, BenchNetwo
     {
         if (control == null) return "Нет замера без движков.";
         if (control.Full != Full) return "Для сравнения нужен тот же режим.";
-        if (!control.Complete || !Complete) return "Для сравнения нужны все повторы скорости и отклика.";
         if (Network == null || Network != control.Network) return "Сеть изменилась или её не удалось определить.";
         if ((Started - control.Started).Duration() > TimeSpan.FromMinutes(Minutes))
             return $"Между началами замеров прошло больше {Minutes} минут.";
+        if (!control.Comparable) return "Недостаточно данных без движков.";
+        if (!Comparable) return "Недостаточно данных скорости или задержки VPN.";
         return null;
     }
 }
@@ -98,15 +172,19 @@ internal sealed record ComparisonRow(string Name, string Unit, double Vpn, doubl
         if (control == null || vpn.Mismatch(control) != null) return [];
         var v = vpn.Speed!;
         var c = control.Speed!;
-        return
-        [
+        var rows = new List<ComparisonRow>
+        {
             new("Приём", "Мбит/с", v.DownMbps!.Value, c.DownMbps!.Value, true),
             new("Отдача", "Мбит/с", v.UpMbps!.Value, c.UpMbps!.Value, true),
-            new("Один поток", "Мбит/с", vpn.Transfer!.Mbps!.Value, control.Transfer!.Mbps!.Value, true),
             new("Отклик", "мс", v.PingMs!.Value, c.PingMs!.Value, false),
             new("При скачивании", "мс", vpn.LoadedDown!.Value, control.LoadedDown!.Value, false),
             new("При отдаче", "мс", vpn.LoadedUp!.Value, control.LoadedUp!.Value, false)
-        ];
+        };
+        if (vpn.HasSingle && control.HasSingle)
+            rows.Insert(2, new("Один поток", "Мбит/с", vpn.Transfer!.Mbps!.Value, control.Transfer!.Mbps!.Value, true));
+        if (vpn.Independent is { Finished: true, Mbps: double a } && control.Independent is { Finished: true, Mbps: double b })
+            rows.Add(new("Hetzner", "Мбит/с", a, b, true));
+        return rows.ToArray();
     }
 }
 
