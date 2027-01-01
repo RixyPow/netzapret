@@ -468,15 +468,18 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- Колокольчик уведомлений и ответов по отправленным отчётам (1.15.0). -->
+                    <!-- Колокольчик уведомлений и ответов по отправленным отчётам (1.15.0).
+                         Место под выступ бейджа зарезервировано отступами кнопки внутри ячейки,
+                         чтобы PART_ScrollContentPresenter в PageScroll не срезал бейдж по правому и верхнему краю. -->
                     <Grid Grid.Row="0" Grid.Column="3" VerticalAlignment="Center" Margin="8,0,0,0">
                         <Button x:Name="NoticesButton" Style="{StaticResource Ghost}" Padding="10,8" MinWidth="38"
+                                Margin="0,3,5,3"
                                 Click="OnNoticesClick" ToolTip="Уведомления разработчика и ответы по отчётам">
                             <TextBlock Text="&#xEA8F;" FontFamily="{DynamicResource IconFont}" FontSize="14"
                                        VerticalAlignment="Center" HorizontalAlignment="Center" />
                         </Button>
                         <Border x:Name="NoticesBadge" HorizontalAlignment="Right" VerticalAlignment="Top"
-                                Margin="0,-5,-5,0" CornerRadius="8" MinWidth="16" Height="16" Padding="4,0"
+                                CornerRadius="8" MinWidth="16" Height="16" Padding="4,0"
                                 BorderThickness="0" Background="{DynamicResource AccentFill}"
                                 IsHitTestVisible="False" Visibility="Collapsed">
                             <TextBlock x:Name="NoticesCount" FontSize="10" FontWeight="Bold"

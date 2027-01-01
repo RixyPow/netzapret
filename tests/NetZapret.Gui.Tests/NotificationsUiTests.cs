@@ -79,6 +79,18 @@ public sealed class NotificationsUiTests
                 Assert.Equal(Visibility.Visible, badge.Visibility);
                 Assert.Equal("2", countText.Text);
 
+                // Бейдж обязан полностью помещаться внутри Page (иначе PART_ScrollContentPresenter
+                // в PageScroll обрезает его по правому и верхнему краю).
+                var page = (FrameworkElement)view.FindName("Page");
+                var badgeBounds = badge.TransformToAncestor(page)
+                    .TransformBounds(new Rect(0, 0, badge.ActualWidth, badge.ActualHeight));
+                Assert.True(badge.ActualWidth >= 16 && badge.ActualHeight >= 16,
+                    $"Ожидались ненулевые размеры бейджа: {badge.ActualWidth:F1}x{badge.ActualHeight:F1}");
+                Assert.True(badgeBounds.Left >= -0.5 && badgeBounds.Top >= -0.5,
+                    $"Бейдж выходит за левый/верхний край Page: ({badgeBounds.Left:F1}, {badgeBounds.Top:F1})");
+                Assert.True(badgeBounds.Right <= page.ActualWidth + 0.5,
+                    $"Бейдж обрезается правым краем Page: Right={badgeBounds.Right:F1} > Page={page.ActualWidth:F1}");
+
                 hub2.MarkAllRead();
                 Pump();
 
