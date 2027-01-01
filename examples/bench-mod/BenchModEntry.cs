@@ -9,6 +9,7 @@ public sealed class BenchModEntry : IMod
     private IModAutomation? _api;
     private CancellationTokenSource? _active;
     private BenchReport? _last;
+    private BenchSeries? _control;
     private bool _full;
     private bool _witness;
     private string _status = "";
@@ -38,7 +39,7 @@ public sealed class BenchModEntry : IMod
         _refresh?.Invoke();
     }
 
-    private async Task RunAsync()
+    private async Task RunAsync(bool control = false)
     {
         if (_active != null) return;
         if (_api is not { } api)
@@ -48,8 +49,8 @@ public sealed class BenchModEntry : IMod
         }
         using var cts = new CancellationTokenSource();
         _active = cts;
-        _last = null;
-        Status("Проверяем туннель…");
+        if (!control) _last = null;
+        Status(control ? "Проверяем, что движки остановлены…" : "Проверяем туннель…");
         var progress = new Progress<string>(text =>
         {
             if (_active == cts && !cts.IsCancellationRequested) Status(text + "…");
@@ -57,25 +58,45 @@ public sealed class BenchModEntry : IMod
         try
         {
             var run = new BenchRun(api, progress);
-            _last = await Task.Run(() => run.RunAsync(_full, _witness, cts.Token), cts.Token);
-            if (cts.IsCancellationRequested) throw new OperationCanceledException();
-            _status = _last.Speed?.DownMbps == null && _last.Transfer?.Mbps == null
+            if (control)
+            {
+                var result = await Task.Run(() => run.ControlAsync(_full, cts.Token), cts.Token);
+                cts.Token.ThrowIfCancellationRequested();
+                _control = result;
+                if (_last != null) _last = _last with { Control = result };
+                _status = !result.Complete ? "Не все пробы без движков завершились. Сравнение недоступно."
+                    : _last?.Paired == true ? "Оценка пересчитана. Можно снова включить движки."
+                    : "Включите VPN и запустите проверку в том же режиме.";
+                return;
+            }
+            var vpn = await Task.Run(() => run.RunAsync(_full, _witness, cts.Token), cts.Token);
+            cts.Token.ThrowIfCancellationRequested();
+            SetReport(vpn with { Control = _control });
+            _status = vpn.Speed?.DownMbps == null && vpn.Transfer?.Mbps == null
                 ? "Сбой передачи через выбранный сервер. Переход на другой выход запрещён."
-                : _witness && _last.Receipt == null
+                : _witness && vpn.Receipt == null
                 ? "Сервер не подтвердил обмен. Доступны только местные результаты."
-                : _last.Speed?.Problem != null || _last.Speed == null || _last.Sites.Any(s => s.Status == "Не проверено")
+                : !vpn.Series.Complete || vpn.Sites.Any(s => s.Status == "Не проверено")
                     ? "Часть проб не завершилась. Доступные результаты — ниже." : "";
         }
+        catch (ControlUnavailableException ex) { _status = ex.Message; }
         catch (MissingHookException) { _status = "Нет отдельного маршрута NZ Bench. Перезапустите движки после включения мода."; }
         catch (UnavailableExitException) { _status = "Выбранный сервер недоступен для замера. Проверьте выбор на вкладке «VPN»."; }
         catch (NoTunnelException) { _status = "Включите VPN в NetZapret и дождитесь выбора сервера."; }
-        catch (OperationCanceledException) { _last = null; _status = "Проверка остановлена."; }
+        catch (OperationCanceledException) { _status = "Проверка остановлена."; }
         catch (Exception) { _status = "Проверка прервалась. Проверьте подключение и повторите."; }
         finally
         {
             _active = null;
             _refresh?.Invoke();
         }
+    }
+
+    internal void SetReport(BenchReport report)
+    {
+        _full = report.Full;
+        _control = report.Control;
+        _last = report;
     }
 
     internal FrameworkElement BuildView()
@@ -91,11 +112,22 @@ public sealed class BenchModEntry : IMod
         }).Container;
         mode.Margin = new Thickness(0, 0, 20, 6);
         controls.Children.Add(mode);
-        var start = ModUi.PrimaryButton("Начать проверку", () => _ = RunAsync(), ModIcon.FromGlyph("\uE768"));
+        var start = ModUi.PrimaryButton("Проверить VPN", () => _ = RunAsync(), ModIcon.FromGlyph("\uE768"));
+        var control = ModUi.GhostButton("Без движков", () =>
+        {
+            if (!ModUi.Confirm("Замер без движков",
+                "Сначала остановите движки на «Главной» и отключите другие VPN. NZ Bench сам ничего не отключает.\n\n"
+                + "Будут прямые запросы к speed.cloudflare.com. Cloudflare увидит ваш IP. Сайты, UDP и сервер ссылок в этом замере не участвуют. "
+                + (_full ? "Три повтора могут израсходовать несколько гигабайт." : "Возможен расход сотен мегабайт.")
+                + "\n\nДля сравнения проверьте VPN до или после этого замера в том же режиме в течение 15 минут.",
+                "Замерить напрямую", "Отмена", owner: root)) return;
+            _ = RunAsync(true);
+        });
         var cancel = ModUi.DangerButton("Остановить", () => _active?.Cancel(), ModIcon.FromGlyph("\uE71A"));
-        start.Margin = cancel.Margin = new Thickness(0, 0, 22, 6);
-        start.VerticalAlignment = cancel.VerticalAlignment = VerticalAlignment.Center;
+        start.Margin = cancel.Margin = control.Margin = new Thickness(0, 0, 14, 6);
+        start.VerticalAlignment = cancel.VerticalAlignment = control.VerticalAlignment = VerticalAlignment.Center;
         controls.Children.Add(start);
+        controls.Children.Add(control);
         controls.Children.Add(cancel);
         var toggle = ModUi.Switch(_witness, enabled => _witness = enabled);
         var share = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
@@ -110,6 +142,9 @@ public sealed class BenchModEntry : IMod
         var detail = ModUi.Caption("");
         detail.Margin = new Thickness(0, 3, 0, 0);
         settings.Children.Add(detail);
+        var basis = ModUi.Caption("");
+        basis.Margin = new Thickness(0, 5, 0, 0);
+        settings.Children.Add(basis);
         var bar = ModUi.ProgressBar();
         bar.Margin = new Thickness(0, 12, 0, 0);
         settings.Children.Add(bar);
@@ -127,10 +162,15 @@ public sealed class BenchModEntry : IMod
         {
             bool busy = _active != null;
             mode.IsEnabled = toggle.IsEnabled = !busy;
-            start.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
+            start.Visibility = control.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
             cancel.Visibility = bar.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
-            detail.Text = (_full ? "До 5 мин · 8 сайтов · 30 проб UDP" : "До 1 мин · 3 сайта · 6 проб UDP")
-                + "   /   Один сервер на весь тест. Возможен расход сотен мегабайт.";
+            detail.Text = _full ? "До 5 мин · 3 повтора · 8 сайтов · 30 проб UDP · возможен расход нескольких гигабайт."
+                : "До 1 мин · 1 прогон · 3 сайта · 6 проб UDP · возможен расход сотен мегабайт.";
+            basis.Text = _control is { } c
+                ? $"Без движков · {(c.Full ? "полный" : "быстрый")} · {c.Started.LocalDateTime:HH:mm}   ↓ {BenchReport.Value(c.Speed?.DownMbps)}   ↑ {BenchReport.Value(c.Speed?.UpMbps)} Мбит/с   ·   {BenchReport.Value(c.Speed?.PingMs)} мс"
+                    + (!c.Complete ? "   ·   неполный" : c.Full != _full ? "   ·   другой режим"
+                        : (DateTimeOffset.UtcNow - c.Started).TotalMinutes > BenchSeries.Minutes ? "   ·   обновите перед следующей проверкой" : "")
+                : "Для сравнения отдельно измерьте скорость без движков. Между стартами — до 15 минут, режим один и тот же.";
             message.Text = _status;
             message.Visibility = _status.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             if (rendered == _last) return;
@@ -164,11 +204,12 @@ public sealed class BenchModEntry : IMod
         catch (Exception) { Status("Буфер обмена занят. Повторите попытку."); }
     }
 
-    internal void Render(StackPanel root, BenchReport report)
+    private void Render(StackPanel root, BenchReport report)
     {
         root.Children.Clear();
         root.Children.Add(BenchDashboard.Overview(report));
         root.Children.Add(BenchDashboard.Metrics(report));
+        if (report.Paired) root.Children.Add(BenchDashboard.Comparison(report));
         root.Children.Add(BenchDashboard.Sites(report));
 
         if (report.Receipt is { } r)
@@ -197,12 +238,13 @@ public sealed class BenchModEntry : IMod
         footer.Children.Add(price);
         var method = ModUi.GhostButton("Как считается оценка", () =>
         {
-            ModUi.Confirm("NZ Score · шкала 1", string.Join("\n\n", BenchScore.Breakdown().Select(p => $"{p.Name} · {p.Maximum}\n{p.Method}"))
-                + "\n\nШкала линейная. Округляем каждый раздел. Цена, география и серверный замер не влияют на сумму. Сравнивайте прогоны только в одном режиме.",
+            ModUi.Confirm("NZ Score · шкала 2 · " + report.Scale, string.Join("\n\n", BenchScore.Breakdown(report.Paired).Select(p => $"{p.Name} · {p.Maximum}\n{p.Method}"))
+                + "\n\nОкругляем каждый раздел. Цена и серверный замер не влияют на сумму. Сравнивайте только одинаковые режимы и шкалы.",
                 "Понятно", "Закрыть", owner: root);
         });
         method.Margin = new Thickness(0, 0, 0, 6);
         footer.Children.Add(method);
         root.Children.Add(footer);
+        root.Children.Add(BenchDashboard.Details(report));
     }
 }
