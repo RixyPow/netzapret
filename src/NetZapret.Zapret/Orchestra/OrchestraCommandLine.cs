@@ -641,18 +641,28 @@ public static class OrchestraCommandLine
                 }
             }
 
-            string? stunBlob = File.Exists(Path.Combine(root, "bin", "stun2.bin"))
-                ? "stun2"
-                : File.Exists(Path.Combine(root, "bin", "stun.bin"))
-                    ? "stun_pat"
-                    : null;
-            if (stunBlob is not null)
+            // Замер 02.01.2027 (живой A/B/A по 5 STUN-серверам и браузерному Discord WebRTC):
+            // stun2.bin и stun.bin сами несут заголовок STUN (0x2112A442), а на первом UDP-пакете
+            // ip_autottl ещё не знает incoming_ttl и шлёт подделки с полным TTL — браузерный STUN
+            // падал в 0/6 (Cloudflare/Azure) с stun2 и 0/12 с stun.bin, тогда как ACTIVE_DISCORD_UDP
+            // прошёл 15/15 по всем STUN-серверам и 2/2 по Discord IP Discovery (104.29.x и 35.217.x).
+            string? voiceBlob = File.Exists(Path.Combine(root, "bin", "ACTIVE_DISCORD_UDP.bin"))
+                ? "active_discord"
+                : File.Exists(Path.Combine(root, "bin", "quic_initial_www_google_com.bin"))
+                    ? "quic_google"
+                    : File.Exists(Path.Combine(root, "bin", "stun2.bin"))
+                        ? "stun2"
+                        : File.Exists(Path.Combine(root, "bin", "stun.bin"))
+                            ? "stun_pat"
+                            : null;
+            if (voiceBlob is not null)
             {
                 StartProfile();
                 args.Add("--name=NetZapret: оркестратор — быстрый голос Discord и STUN");
                 args.Add("--filter-l7=discord,stun");
                 args.Add("--out-range=-n8");
-                args.Add($"--lua-desync=fake:blob={stunBlob}:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:out_range=-n8");
+                args.Add("--payload=discord_ip_discovery,stun");
+                args.Add($"--lua-desync=fake:blob={voiceBlob}:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:out_range=-n8");
                 pinnedVoiceUdp = true;
             }
         }

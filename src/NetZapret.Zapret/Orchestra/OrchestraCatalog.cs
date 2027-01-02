@@ -307,36 +307,41 @@ public static class OrchestraCatalog
             ["drop"]),
 
         // ==================== Discord Voice (L7 discord) ====================
+        // Замер 02.01.2027: ACTIVE_DISCORD_UDP и QUIC Google идут первыми в эшелоне r;
+        // stun2/stun.bin понижены, т. к. несут заголовок STUN (0x2112A442) и ломают WebRTC STUN.
         new(PoolDiscord, "pass", "r", "Без обхода (pass)",
             ["pass"]),
-        new(PoolDiscord, "discord_stun2_autottl", "r", "Подделка stun2 (autoTTL)",
-            ["fake:blob=stun2:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:out_range=-n8"]),
         new(PoolDiscord, "discord_active_autottl", "r", "Подделка ACTIVE_DISCORD_UDP (autoTTL)",
             ["fake:blob=active_discord:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:out_range=-n8"]),
-        new(PoolDiscord, "discord_stun_pat_autottl", "r", "Подделка stun.bin (autoTTL)",
-            ["fake:blob=stun_pat:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:out_range=-n8"]),
+        new(PoolDiscord, "discord_quic_google", "r", "Подделка QUIC Google ×6",
+            ["fake:blob=quic_google:repeats=6:out_range=-d3"]),
         new(PoolDiscord, "discord_quic_vk", "s", "Подделка QUIC VK (autoTTL)",
             ["fake:blob=quic_vk:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:out_range=-n8"]),
         new(PoolDiscord, "discord_quic_5ka", "s", "Подделка QUIC 5ka.ru (autoTTL)",
             ["fake:blob=quic_5ka:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:out_range=-n8"]),
-        new(PoolDiscord, "discord_quic_google", "s", "Подделка QUIC Google ×6",
-            ["fake:blob=quic_google:repeats=6:out_range=-d3"]),
+        new(PoolDiscord, "discord_stun2_autottl", "s", "Подделка stun2 (autoTTL)",
+            ["fake:blob=stun2:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:out_range=-n8"]),
+        new(PoolDiscord, "discord_stun_pat_autottl", "k", "Подделка stun.bin (autoTTL)",
+            ["fake:blob=stun_pat:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:out_range=-n8"]),
         new(PoolDiscord, "discord_zero_udp", "k", "Подделка нулями UDP ×6",
             ["fake:blob=hex_zeros16:repeats=6:out_range=-d10"]),
 
         // ==================== STUN / WebRTC ====================
+        // Замер 02.01.2027 (5 STUN-серверов, A/B/A): ACTIVE_DISCORD_UDP прошёл 15/15 (включая
+        // Cloudflare, Azure, AWS и Hetzner), QUIC Google — 9/15 (Cloudflare/Azure/AWS 3/3),
+        // а stun2/stun.bin активно ломали рабочий STUN (0/6..0/12) и убраны в запасной эшелон k.
         new(PoolStun, "pass", "r", "Без обхода (pass)",
             ["pass"]),
-        new(PoolStun, "stun_stun2_autottl", "r", "Подделка stun2 (autoTTL)",
-            ["fake:blob=stun2:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:out_range=-n8"]),
-        new(PoolStun, "stun_pat_autottl", "r", "Подделка stun.bin (autoTTL)",
-            ["fake:blob=stun_pat:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:out_range=-n8"]),
-        new(PoolStun, "stun_active_discord", "s", "Подделка ACTIVE_DISCORD_UDP",
+        new(PoolStun, "stun_active_discord", "r", "Подделка ACTIVE_DISCORD_UDP",
             ["fake:blob=active_discord:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:out_range=-n8"]),
-        new(PoolStun, "stun_quic_google", "s", "Подделка QUIC Google",
+        new(PoolStun, "stun_quic_google", "r", "Подделка QUIC Google",
             ["fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:out_range=-n8"]),
-        new(PoolStun, "stun_zero_udp", "k", "Подделка нулями UDP",
+        new(PoolStun, "stun_zero_udp", "s", "Подделка нулями UDP",
             ["fake:blob=hex_zeros16:repeats=6:out_range=-n8"]),
+        new(PoolStun, "stun_stun2_autottl", "k", "Подделка stun2 (autoTTL)",
+            ["fake:blob=stun2:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:out_range=-n8"]),
+        new(PoolStun, "stun_pat_autottl", "k", "Подделка stun.bin (autoTTL)",
+            ["fake:blob=stun_pat:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:out_range=-n8"]),
 
         // ==================== MTProto / Telegram (TCP 443, 5222) ====================
         new(PoolMtproto, "pass", "r", "Без обхода (pass)",

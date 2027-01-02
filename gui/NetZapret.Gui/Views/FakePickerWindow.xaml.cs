@@ -55,7 +55,7 @@ public partial class FakePickerWindow : Window
         if (slot.Udp)
         {
             HeadInfo.Content = "Файл пресета не меняется. Выбор действует со следующего запуска движков.\n\n"
-                + "Для голоса Discord обычно пробуют stun2 и ACTIVE_DISCORD_UDP.";
+                + "Для голоса Discord обычно пробуют ACTIVE_DISCORD_UDP и quic_initial_vk_com (stun2 может ломать браузерный WebRTC STUN).";
         }
 
         Status.Text = slot.Udp

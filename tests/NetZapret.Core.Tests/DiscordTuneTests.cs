@@ -208,24 +208,24 @@ public sealed class DiscordTuneTests
         };
         var report = HealthyReport(log: logWithNoRoute);
 
-        // Шаг 1: стандартный quic_google → stun2.bin
+        // Шаг 1: стандартный quic_google → ACTIVE_DISCORD_UDP.bin
         var d1 = DiscordTuner.Decide(report, DiscordSymptoms.VoiceConnect, context: V14Context());
         Assert.True(d1.Tune!.VoiceIpFallback);
-        Assert.Equal("stun2.bin", d1.Tune.VoiceFakeBlob);
+        Assert.Equal("ACTIVE_DISCORD_UDP.bin", d1.Tune.VoiceFakeBlob);
         Assert.False(d1.VoiceNeedsVpn);
 
-        // Шаг 2: stun2.bin уже стоял → ACTIVE_DISCORD_UDP.bin
+        // Шаг 2: ACTIVE_DISCORD_UDP.bin уже стоял → quic_initial_vk_com.bin
         var d2 = DiscordTuner.Decide(report, DiscordSymptoms.VoiceConnect, context: V14Context(current: d1.Tune));
-        Assert.Equal("ACTIVE_DISCORD_UDP.bin", d2.Tune!.VoiceFakeBlob);
+        Assert.Equal("quic_initial_vk_com.bin", d2.Tune!.VoiceFakeBlob);
         Assert.False(d2.VoiceNeedsVpn);
 
-        // Шаг 3: ACTIVE_DISCORD_UDP.bin → stun.bin
+        // Шаг 3: quic_initial_vk_com.bin → stun2.bin
         var d3 = DiscordTuner.Decide(report, DiscordSymptoms.VoiceConnect, context: V14Context(current: d2.Tune));
-        Assert.Equal("stun.bin", d3.Tune!.VoiceFakeBlob);
+        Assert.Equal("stun2.bin", d3.Tune!.VoiceFakeBlob);
 
-        // Шаг 4: stun.bin → quic_initial_vk_com.bin
+        // Шаг 4: stun2.bin → stun.bin
         var d4 = DiscordTuner.Decide(report, DiscordSymptoms.VoiceConnect, context: V14Context(current: d3.Tune));
-        Assert.Equal("quic_initial_vk_com.bin", d4.Tune!.VoiceFakeBlob);
+        Assert.Equal("stun.bin", d4.Tune!.VoiceFakeBlob);
 
         // Шаг 5: всё перебрали → честный совет про VPN
         var d5 = DiscordTuner.Decide(report, DiscordSymptoms.VoiceConnect, context: V14Context(current: d4.Tune));
@@ -961,7 +961,7 @@ public sealed class DiscordTuneTests
             });
 
         Assert.True(decision.Tune!.VoiceIpFallback);
-        Assert.Equal("stun2.bin", decision.Tune.VoiceFakeBlob);
+        Assert.Equal("ACTIVE_DISCORD_UDP.bin", decision.Tune.VoiceFakeBlob);
 
         var voiceChoice = Assert.Single(decision.Choices, c => c.What == "Звук голоса (UDP)");
         Assert.Equal(DiscordChoiceTone.Accent, voiceChoice.Tone);
@@ -970,17 +970,17 @@ public sealed class DiscordTuneTests
     }
 
     [Fact]
-    public void PresetDefaultStunBlobStartsLadderFromStun2InsteadOfSkippingToVkQuic()
+    public void PresetDefaultStunBlobStartsLadderFromActiveDiscordInsteadOfExhausting()
     {
         // Сценарий NZ-2DCFFF (22:14–22:20): при включённой в пресете секции Discord voice (IP fallback)
-        // её штатный stun.bin находился на индексе 2 лестницы и перескакивал сразу на quic_initial_vk_com.bin,
-        // минуя stun2.bin и ACTIVE_DISCORD_UDP.bin.
+        // её штатный stun.bin (теперь последний в лестнице) при первом запуске не должен сразу
+        // считаться исчерпавшим лестницу — перебор начинается с ACTIVE_DISCORD_UDP.bin.
         var decision = DiscordTuner.Decide(
             HealthyReport(),
             DiscordSymptoms.VoiceUnstable,
             context: V14Context(current: null, currentVoiceBlob: "stun.bin"));
 
-        Assert.Equal("stun2.bin", decision.Tune!.VoiceFakeBlob);
+        Assert.Equal("ACTIVE_DISCORD_UDP.bin", decision.Tune!.VoiceFakeBlob);
         Assert.False(decision.VoiceNeedsVpn);
     }
 
@@ -1886,14 +1886,14 @@ public sealed class DiscordTuneTests
     [Fact]
     public void DescribeVoiceLadderAndDecisionShowStepAndNextHintWithoutRemove()
     {
-        var p1 = DiscordTuner.DescribeVoiceLadder("stun2.bin");
+        var p1 = DiscordTuner.DescribeVoiceLadder("ACTIVE_DISCORD_UDP.bin");
         Assert.NotNull(p1);
         Assert.Equal(1, p1!.Step);
         Assert.Equal(4, p1.Total);
-        Assert.Equal("stun2", p1.CurrentName);
-        Assert.Equal("ACTIVE_DISCORD_UDP", p1.NextName);
+        Assert.Equal("ACTIVE_DISCORD_UDP", p1.CurrentName);
+        Assert.Equal("quic_initial_vk_com", p1.NextName);
 
-        var p4 = DiscordTuner.DescribeVoiceLadder("quic_initial_vk_com.bin");
+        var p4 = DiscordTuner.DescribeVoiceLadder("stun.bin");
         Assert.NotNull(p4);
         Assert.Equal(4, p4!.Step);
         Assert.Equal(4, p4.Total);
@@ -1911,7 +1911,7 @@ public sealed class DiscordTuneTests
         var voiceChoice = Assert.Single(decision.Choices, c => c.What == "Звук голоса (UDP)");
         Assert.Contains("1 из 4", voiceChoice.Verdict);
         Assert.Contains("без «Снять»", voiceChoice.Why);
-        Assert.Contains("ACTIVE_DISCORD_UDP", voiceChoice.Why);
+        Assert.Contains("quic_initial_vk_com", voiceChoice.Why);
     }
 
     private static int IndexOf(ZapretPreset preset, string name) =>

@@ -298,6 +298,26 @@ public sealed class OrchestraTests : IDisposable
             && idxOwn > idxShield && idxPinYtQuic > idxOwn && idxPinVoice > idxPinYtQuic && idxOrchTls > idxPinVoice,
             $"Нарушен порядок слоёв: WARP={idxWarp}, DoH={idxDoh}, sing-box={idxSingBox}, shield={idxShield}, own={idxOwn}, pinYT={idxPinYtQuic}, pinVoice={idxPinVoice}, orchTLS={idxOrchTls}");
 
+        // Закреплённый голос Discord и STUN использует ACTIVE_DISCORD_UDP (не stun2, ломающий браузерный STUN, 02.01.2027)
+        // и ограничивает payload только на IP Discovery и STUN.
+        var voiceSlice = args.GetRange(idxPinVoice, idxOrchTls - idxPinVoice);
+        Assert.Contains("--payload=discord_ip_discovery,stun", voiceSlice);
+        Assert.Contains(voiceSlice, a => a.StartsWith("--lua-desync=fake:blob=active_discord:", StringComparison.Ordinal));
+        Assert.DoesNotContain(voiceSlice, a => a.Contains("blob=stun2", StringComparison.Ordinal));
+
+        // В пулах STUN и Discord не-STUN подделки идут в эшелоне r выше stun2/stun_pat.
+        var stunPool = OrchestraCatalog.ForPool(OrchestraCatalog.PoolStun);
+        Assert.Equal("r", stunPool.Single(s => s.Id == "stun_active_discord").Tier);
+        Assert.Equal("r", stunPool.Single(s => s.Id == "stun_quic_google").Tier);
+        Assert.Equal("k", stunPool.Single(s => s.Id == "stun_stun2_autottl").Tier);
+        Assert.Equal("k", stunPool.Single(s => s.Id == "stun_pat_autottl").Tier);
+
+        var discordPool = OrchestraCatalog.ForPool(OrchestraCatalog.PoolDiscord);
+        Assert.Equal("r", discordPool.Single(s => s.Id == "discord_active_autottl").Tier);
+        Assert.Equal("r", discordPool.Single(s => s.Id == "discord_quic_google").Tier);
+        Assert.NotEqual("r", discordPool.Single(s => s.Id == "discord_stun2_autottl").Tier);
+        Assert.Equal("k", discordPool.Single(s => s.Id == "discord_stun_pat_autottl").Tier);
+
         // При PinMediaUdp=true отдельные пулы discord/stun не дублируются (их уже перехватил Слой 4.5).
         Assert.DoesNotContain(args, a => a.Contains("orchestra:key=discord", StringComparison.Ordinal));
         Assert.DoesNotContain(args, a => a.Contains("orchestra:key=stun", StringComparison.Ordinal));

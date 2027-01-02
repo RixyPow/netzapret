@@ -377,18 +377,18 @@ public sealed class DiscordTuneWindowTests
     [Fact]
     public void Voice_ladder_hints_tell_user_not_to_click_remove_before_next_blob()
     {
-        var first = new DiscordTune { VoiceIpFallback = true, VoiceFakeBlob = "stun2.bin" };
+        var first = new DiscordTune { VoiceIpFallback = true, VoiceFakeBlob = "ACTIVE_DISCORD_UDP.bin" };
         var step1 = DiscordTuneWindow.BuildSymptomsStatus(first);
         Assert.Contains("1 из 4", step1);
-        Assert.Contains("ACTIVE_DISCORD_UDP", step1);
+        Assert.Contains("quic_initial_vk_com", step1);
         Assert.Contains("не нужно", step1);
 
         var applied1 = DiscordTuneWindow.BuildAppliedVoiceStatus(first);
         Assert.Contains("1 из 4", applied1);
-        Assert.Contains("ACTIVE_DISCORD_UDP", applied1);
+        Assert.Contains("quic_initial_vk_com", applied1);
         Assert.Contains("не нажимайте «Снять»", applied1);
 
-        var last = new DiscordTune { VoiceIpFallback = true, VoiceFakeBlob = "quic_initial_vk_com.bin" };
+        var last = new DiscordTune { VoiceIpFallback = true, VoiceFakeBlob = "stun.bin" };
         var stepLast = DiscordTuneWindow.BuildSymptomsStatus(last);
         Assert.Contains("4 из 4", stepLast);
         Assert.Contains("последняя", stepLast);

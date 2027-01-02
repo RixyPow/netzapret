@@ -163,7 +163,7 @@ public sealed record DiscordTunerContext
 /// <summary>Положение голосовой подделки на лестнице автонастройки (<see cref="DiscordTuner.VoiceBlobLadder"/>).</summary>
 /// <param name="Step">Номер подделки в наборе (с 1).</param>
 /// <param name="Total">Всего подделок в наборе.</param>
-/// <param name="CurrentBlob">Имя файла текущей подделки (например <c>stun2.bin</c>).</param>
+/// <param name="CurrentBlob">Имя файла текущей подделки (например <c>ACTIVE_DISCORD_UDP.bin</c>).</param>
 /// <param name="NextBlob">Имя файла следующей подделки; <c>null</c>, если текущая — последняя.</param>
 public sealed record VoiceLadderProgress(int Step, int Total, string CurrentBlob, string? NextBlob)
 {
@@ -223,12 +223,19 @@ public static class DiscordTuner
     /// Лестница проверенных в сообществе UDP-подделок для голоса Discord (обсуждения №30, №51):
     /// при повторном запуске автонастройки с жалобой на голос выбирается следующая по списку.
     /// </summary>
+    /// <remarks>
+    /// Замер 02.01.2027 (живой A/B/A по 5 STUN-серверам и браузерному Discord WebRTC):
+    /// <c>stun2.bin</c> и <c>stun.bin</c> сами несут заголовок STUN (<c>0x2112A442</c>) и на первом
+    /// UDP-пакете ломали браузерный STUN (0/6..0/12; также отчёт NZ-0B2CBA 29.12), тогда как
+    /// <c>ACTIVE_DISCORD_UDP.bin</c> прошёл 15/15 и 2/2 по IP Discovery. Поэтому не-STUN подделки
+    /// стоят первыми, а <c>stun2.bin</c> и <c>stun.bin</c> оставлены запасными в конце лестницы.
+    /// </remarks>
     public static IReadOnlyList<string> VoiceBlobLadder { get; } =
     [
-        "stun2.bin",
         "ACTIVE_DISCORD_UDP.bin",
-        "stun.bin",
         "quic_initial_vk_com.bin",
+        "stun2.bin",
+        "stun.bin",
     ];
 
     /// <summary>
@@ -821,7 +828,7 @@ public static class DiscordTuner
                 voiceNeedsVpn = true;
                 var gfNote = ctx.GameFilterEnabled ? "; также проверьте без Game filter на «Десинке»" : string.Empty;
                 Say("Звук голоса (UDP)", "все подделки опробованы",
-                    "уже проверены все подделки из набора (stun2, ACTIVE_DISCORD_UDP, stun, quic_vk); "
+                    "уже проверены все подделки из набора (ACTIVE_DISCORD_UDP, quic_vk, stun2, stun); "
                     + "попробуйте сменить регион голосового канала вручную (например, на Rotterdam или EU East — автовыбор часто сажает на финские узлы Cloudflare 104.29.x) "
                     + "или переведите «Голос» и «Звук голоса (адреса)» в «Маршрутах» → Discord на «через VPN»"
                     + gfNote,
@@ -1045,9 +1052,9 @@ public static class DiscordTuner
     /// <summary>Выбирает следующую подделку голоса из лестницы доступных на диске файлов.</summary>
     /// <remarks>
     /// При первом запуске автонастройки (<paramref name="fromCurrentTune"/> = <c>false</c>)
-    /// берём первый отличный от текущего вариант с начала лестницы (<c>stun2.bin</c>), чтобы
+    /// берём первый отличный от текущего вариант с начала лестницы (<c>ACTIVE_DISCORD_UDP.bin</c>), чтобы
     /// штатный <c>stun.bin</c> в секции «Discord voice (IP fallback)» пресета не перескакивал
-    /// сразу на конец лестницы (<c>quic_initial_vk_com.bin</c>, отчёт NZ-2DCFFF, 13.12).
+    /// сразу в конец лестницы (отчёт NZ-2DCFFF, 13.12).
     /// </remarks>
     internal static string? PickNextVoiceBlob(
         string? currentBlob,
