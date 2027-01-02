@@ -139,6 +139,95 @@
             <Setter Property="CornerRadius" Value="14" />
             <Setter Property="Padding" Value="16,12" />
         </Style>
+
+        <!-- Строка изученного сайта оркестратора. -->
+        <DataTemplate x:Key="OrchestraHostItem">
+            <Border Background="{DynamicResource Raised}" BorderBrush="{Binding Edge}"
+                    BorderThickness="1.5" CornerRadius="12" Margin="0,0,0,8" Padding="14,10">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Host}" FontWeight="SemiBold" FontSize="14"
+                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                       Margin="0,0,8,0" />
+
+                            <Border Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Border}"
+                                    BorderThickness="1.5" CornerRadius="6" Padding="8,2" Margin="0,0,6,0"
+                                    VerticalAlignment="Center">
+                                <TextBlock Text="{Binding PoolLabel}" Style="{StaticResource Mono}"
+                                           Foreground="{DynamicResource Muted}" FontSize="11" />
+                            </Border>
+
+                            <Border Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Accent}"
+                                    BorderThickness="1.5" CornerRadius="6" Padding="8,2" Margin="0,0,6,0"
+                                    VerticalAlignment="Center" Visibility="{Binding ManualShown}">
+                                <TextBlock Text="вручную" FontSize="11" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Accent}" />
+                            </Border>
+
+                            <Border Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Danger}"
+                                    BorderThickness="1.5" CornerRadius="6" Padding="8,2" Margin="0,0,6,0"
+                                    VerticalAlignment="Center" Visibility="{Binding BlockedIpShown}">
+                                <TextBlock Text="Блок по IP" FontSize="11" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Danger}" />
+                            </Border>
+                        </WrapPanel>
+
+                        <TextBlock Text="{Binding StrategyLine}" Style="{StaticResource Caption}"
+                                   Margin="0,4,0,0" TextWrapping="Wrap" />
+
+                        <TextBlock Text="{Binding MetricsLine}" Style="{StaticResource Caption}"
+                                   Foreground="{Binding MetricsBrush}" Margin="0,2,0,0"
+                                   TextWrapping="Wrap" Visibility="{Binding MetricsShown}" />
+                    </StackPanel>
+
+                    <Button Grid.Column="1" Style="{StaticResource Ghost}" Content="В VPN"
+                            Padding="12,6" VerticalAlignment="Center" Margin="0,0,8,0"
+                            ToolTip="Добавить правило «*.сайт → через VPN» в раздел «Маршруты»"
+                            Tag="{Binding}" Click="OnOrchestraSendToVpn"
+                            Visibility="{Binding SendVpnShown}" />
+
+                    <Button Grid.Column="2" Style="{StaticResource IconGhost}" Content="&#xE712;"
+                            VerticalAlignment="Center"
+                            ToolTip="Действия: закрепить стратегию, запретить, переобучить, в VPN"
+                            Tag="{Binding}" Click="OnOrchestraHostMenu" />
+                </Grid>
+            </Border>
+        </DataTemplate>
+
+        <!-- Строка живого события оркестратора. -->
+        <DataTemplate x:Key="OrchestraEventItem">
+            <Border Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Border}"
+                    BorderThickness="1.5" CornerRadius="10" Margin="0,0,0,6" Padding="12,8">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock Grid.Column="0" Text="{Binding Time}" Style="{StaticResource Mono}"
+                               Foreground="{DynamicResource Muted}" FontSize="11.5"
+                               VerticalAlignment="Center" Margin="0,0,10,0" />
+
+                    <Border Grid.Column="1" Background="{DynamicResource Surface}" BorderBrush="{Binding Accent}"
+                            BorderThickness="1.5" CornerRadius="6" Padding="8,2" Margin="0,0,10,0"
+                            VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Badge}" Style="{StaticResource Mono}"
+                                   Foreground="{Binding Accent}" FontSize="11" />
+                    </Border>
+
+                    <TextBlock Grid.Column="2" Text="{Binding Text}" VerticalAlignment="Center"
+                               TextWrapping="Wrap" />
+                </Grid>
+            </Border>
+        </DataTemplate>
     </UserControl.Resources>
 
     <Grid>
@@ -151,21 +240,39 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
-                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
-                        <TextBlock Text="Десинк" Style="{StaticResource Title}" />
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,16,0">
+                        <TextBlock Text="Десинк" Style="{StaticResource Title}" VerticalAlignment="Center" />
+                        <ContentControl Style="{StaticResource Info}" Margin="4,2,0,0"
+                                        Content="Способ работы десинка (действует в режимах «Десинк» и «Гибрид»):&#x0a;&#x0a;ПРЕСЕТ — фиксированный набор секций и списков (Universal V14 и др.).&#x0a;ОРКЕСТРАТОР — нативный C-автоподбор внутри winws2: сам пробует стратегии для каждого сайта и запоминает рабочие в локальной базе, уважая щиты VPN, правила «Маршрутов» и ручные рецепты." />
                     </StackPanel>
 
-                    <Button Grid.Column="1" Style="{StaticResource Ghost}" Content="Открыть папку"
+                    <Button Grid.Column="1" x:Name="OpenPresetsFolderButton" Style="{StaticResource Ghost}" Content="Открыть папку"
                             gui:ButtonGlyph.Lead="&#xE838;" Click="OnOpenFolder"
                             VerticalAlignment="Center" ToolTip="Папка presets рядом с программой" />
                 </Grid>
+
+                <!--
+                    Переключатель движка десинка: пресет либо нативный C-оркестратор.
+                    Действует в «Десинке» и «Гибриде»; в «Туннеле» десинк не запускается.
+                -->
+                <Border Background="{DynamicResource Surface}" BorderBrush="{DynamicResource CardEdge}"
+                        BorderThickness="2" CornerRadius="12" Padding="4" Margin="0,16,0,0">
+                    <UniformGrid Rows="1" Columns="2">
+                        <RadioButton x:Name="ModePresetRadio" GroupName="DesyncEngineMode"
+                                     Style="{StaticResource Segment}" Padding="16,8"
+                                     Content="Пресет" Click="OnEngineModeClick" />
+                        <RadioButton x:Name="ModeOrchestraRadio" GroupName="DesyncEngineMode"
+                                     Style="{StaticResource Segment}" Padding="16,8"
+                                     Content="Оркестратор (автоподбор)" Click="OnEngineModeClick" />
+                    </UniformGrid>
+                </Border>
 
                 <!--
                     Движка нет — и это первое, что надо сказать. Пресет
                     выбирается, сохраняется и не действует ничем: winws2
                     просто некому запустить.
                 -->
-                <gui:Card x:Name="MissingCard" Style="{StaticResource Card}" Margin="0,20,0,0"
+                <gui:Card x:Name="MissingCard" Style="{StaticResource Card}" Margin="0,16,0,0"
                         BorderBrush="{DynamicResource Danger}" Visibility="Collapsed">
                     <StackPanel>
                         <TextBlock x:Name="MissingTitle" FontWeight="SemiBold" Foreground="{DynamicResource Danger}" />
@@ -174,13 +281,237 @@
                     </StackPanel>
                 </gui:Card>
 
+                <!-- ==================== РЕЖИМ ОРКЕСТРАТОРА ==================== -->
+                <StackPanel x:Name="OrchestraPanel" Visibility="Collapsed">
+
+                    <gui:Card Style="{StaticResource Card}" Margin="0,16,0,0" Padding="18,16">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <Border Grid.Column="0" Style="{StaticResource IconTile}" Width="52" Height="52"
+                                    Margin="0,0,16,0" VerticalAlignment="Center">
+                                <TextBlock Style="{StaticResource TileGlyph}" Text="&#xE9E9;" FontSize="24"
+                                           Foreground="{DynamicResource Accent}" />
+                            </Border>
+
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,16,0">
+                                <WrapPanel Orientation="Horizontal">
+                                    <TextBlock Text="Оркестратор десинка" FontSize="20" FontWeight="SemiBold"
+                                               VerticalAlignment="Center" Margin="0,0,10,0" />
+                                    <Border x:Name="OrchestraStateBadge" CornerRadius="7" Padding="10,2"
+                                            Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Border}"
+                                            BorderThickness="1.5" VerticalAlignment="Center">
+                                        <TextBlock x:Name="OrchestraStateText" FontSize="12" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Muted}" Text="Готов" />
+                                    </Border>
+                                </WrapPanel>
+
+                                <TextBlock x:Name="OrchestraSummaryText" Style="{StaticResource Caption}"
+                                           Margin="0,6,0,0" TextWrapping="Wrap"
+                                           Text="Изучено: 0 · Закреплено: 0" />
+
+                                <TextBlock x:Name="OrchestraLastRunText" Style="{StaticResource Caption}"
+                                           Margin="0,2,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="OrchestraRefreshButton" Style="{StaticResource Ghost}"
+                                        Content="Обновить" gui:ButtonGlyph.Lead="&#xE72C;"
+                                        Padding="14,8" Margin="0,0,8,0" Click="OnOrchestraRefresh" />
+                                <Button x:Name="OrchestraDbButton" Style="{StaticResource Ghost}"
+                                        Content="База" gui:ButtonGlyph.Menu="True"
+                                        Padding="14,8" Click="OnOrchestraDbMenu" />
+                            </StackPanel>
+                        </Grid>
+                    </gui:Card>
+
+                    <TextBlock x:Name="OrchestraStatus" Margin="4,10,0,0" TextWrapping="Wrap">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                                <Style.Triggers>
+                                    <Trigger Property="Text" Value="">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </Trigger>
+                                    <Trigger Property="Text" Value="{x:Null}">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+
+                    <gui:Card Style="{StaticResource Card}" Margin="0,12,0,0" Padding="16,12,16,16">
+                        <StackPanel>
+                            <TextBlock Text="Параметры оркестратора" FontWeight="SemiBold" FontSize="15" Margin="2,0,0,12" />
+
+                            <Grid x:Name="OrchestraParamsGrid" SizeChanged="OnOrchestraParamsSize">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="12" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+
+                                <Button x:Name="OrchDirectTile" Grid.Row="0" Grid.Column="0" Style="{StaticResource Choice}"
+                                        Margin="0" Click="OnOrchestraDirectToggle">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Border Grid.Column="0" Style="{StaticResource IconTile}" Margin="0,0,14,0" VerticalAlignment="Center">
+                                            <TextBlock Style="{StaticResource TileGlyph}" Text="&#xEC4A;" Foreground="{DynamicResource Accent}" />
+                                        </Border>
+                                        <StackPanel Grid.Column="1" Margin="0,0,14,0" VerticalAlignment="Center">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="Прямой обход загрузок" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                                Content="WN_DIRECT=1: переводит тяжёлые незаблокированные загрузки (например Steam, обновления) в прямое прохождение через WFP, чтобы не грузить процессор перехватом.&#x0a;&#x0a;Действует со следующего запуска движков." />
+                                            </StackPanel>
+                                        </StackPanel>
+                                        <ToggleButton Grid.Column="2" x:Name="OrchDirectSwitch" Style="{StaticResource Switch}"
+                                                      IsHitTestVisible="False" Focusable="False" VerticalAlignment="Center" />
+                                    </Grid>
+                                </Button>
+
+                                <Button x:Name="OrchWindowTile" Grid.Row="0" Grid.Column="2" Style="{StaticResource Choice}"
+                                        Margin="0" Click="OnOrchestraWindowToggle">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Border Grid.Column="0" Style="{StaticResource IconTile}" Margin="0,0,14,0" VerticalAlignment="Center">
+                                            <TextBlock Style="{StaticResource TileGlyph}" Text="&#xE9D9;" Foreground="{DynamicResource Accent}" />
+                                        </Border>
+                                        <StackPanel Grid.Column="1" Margin="0,0,14,0" VerticalAlignment="Center">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="Возврат TCP-окна" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                                Content="WN_WINDOW=1: восстанавливает размер TCP-окна после стратегий с wssize, чтобы не резать скорость загрузки видео (YouTube / Google).&#x0a;&#x0a;Действует со следующего запуска движков." />
+                                            </StackPanel>
+                                        </StackPanel>
+                                        <ToggleButton Grid.Column="2" x:Name="OrchWindowSwitch" Style="{StaticResource Switch}"
+                                                      IsHitTestVisible="False" Focusable="False" VerticalAlignment="Center" />
+                                    </Grid>
+                                </Button>
+
+                                <Button x:Name="OrchGameUdpTile" Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="3"
+                                        Style="{StaticResource Choice}" Margin="0,12,0,0" Click="OnOrchestraGameUdpToggle">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Border Grid.Column="0" Style="{StaticResource IconTile}" Margin="0,0,14,0" VerticalAlignment="Center">
+                                            <TextBlock Style="{StaticResource TileGlyph}" Text="&#xE7FC;" Foreground="{DynamicResource Accent}" />
+                                        </Border>
+                                        <StackPanel Grid.Column="1" Margin="0,0,14,0" VerticalAlignment="Center">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="Игровой UDP и прочие порты TCP (444–65535)" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                                Content="Подключает дополнительные пулы unknown (игровой UDP 1–65535 кроме домашних протоколов DHCP/mDNS/SSDP/NetBIOS) и tcp_other (порты 444–65535).&#x0a;&#x0a;По умолчанию выключено, чтобы не нагружать winws2 лишним трафиком; включайте, если нужна автоподстройка игр. Действует со следующего запуска движков." />
+                                            </StackPanel>
+                                        </StackPanel>
+                                        <ToggleButton Grid.Column="2" x:Name="OrchGameUdpSwitch" Style="{StaticResource Switch}"
+                                                      IsHitTestVisible="False" Focusable="False" VerticalAlignment="Center" />
+                                    </Grid>
+                                </Button>
+                            </Grid>
+                        </StackPanel>
+                    </gui:Card>
+
+                    <gui:Card Style="{StaticResource Card}" Margin="0,12,0,0" Padding="16,16">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <Border Grid.Column="0" Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Border}"
+                                        BorderThickness="1.5" CornerRadius="10" Padding="4">
+                                    <StackPanel Orientation="Horizontal">
+                                        <RadioButton x:Name="OrchTabHosts" GroupName="OrchSubTab" Style="{StaticResource Segment}"
+                                                     Padding="14,6" Content="Изученные сайты" IsChecked="True"
+                                                     Click="OnOrchestraSubTabClick" />
+                                        <RadioButton x:Name="OrchTabEvents" GroupName="OrchSubTab" Style="{StaticResource Segment}"
+                                                     Padding="14,6" Content="Живые события"
+                                                     Click="OnOrchestraSubTabClick" />
+                                    </StackPanel>
+                                </Border>
+
+                                <TextBox x:Name="OrchestraHostSearch" Grid.Column="2" Width="260" VerticalAlignment="Center"
+                                         TextChanged="OnOrchestraHostSearch"
+                                         gui:Hint.Search="True" gui:Hint.Clearable="True"
+                                         gui:Hint.Text="Поиск сайта или стратегии…" />
+                            </Grid>
+
+                            <!-- Вкладка «Изученные сайты» -->
+                            <StackPanel x:Name="OrchestraHostsTab" Margin="0,12,0,0">
+                                <WrapPanel x:Name="OrchestraPoolFilters" Margin="0,0,0,12">
+                                    <RadioButton x:Name="OrchPoolAll" GroupName="OrchPool" Style="{StaticResource Segment}"
+                                                 Padding="12,4" Content="Все" Tag="" IsChecked="True" Margin="0,0,6,6" Click="OnOrchestraPoolFilter" />
+                                    <RadioButton GroupName="OrchPool" Style="{StaticResource Segment}"
+                                                 Padding="12,4" Content="TLS" Tag="tls" Margin="0,0,6,6" Click="OnOrchestraPoolFilter" />
+                                    <RadioButton GroupName="OrchPool" Style="{StaticResource Segment}"
+                                                 Padding="12,4" Content="HTTP" Tag="http" Margin="0,0,6,6" Click="OnOrchestraPoolFilter" />
+                                    <RadioButton GroupName="OrchPool" Style="{StaticResource Segment}"
+                                                 Padding="12,4" Content="QUIC" Tag="quic" Margin="0,0,6,6" Click="OnOrchestraPoolFilter" />
+                                    <RadioButton GroupName="OrchPool" Style="{StaticResource Segment}"
+                                                 Padding="12,4" Content="Discord" Tag="discord" Margin="0,0,6,6" Click="OnOrchestraPoolFilter" />
+                                    <RadioButton GroupName="OrchPool" Style="{StaticResource Segment}"
+                                                 Padding="12,4" Content="STUN" Tag="stun" Margin="0,0,6,6" Click="OnOrchestraPoolFilter" />
+                                    <RadioButton GroupName="OrchPool" Style="{StaticResource Segment}"
+                                                 Padding="12,4" Content="MTProto" Tag="mtproto" Margin="0,0,6,6" Click="OnOrchestraPoolFilter" />
+                                    <RadioButton x:Name="OrchPoolBlocked" GroupName="OrchPool" Style="{StaticResource Segment}"
+                                                 Padding="12,4" Content="Блок по IP" Tag="__blocked__" Margin="0,0,6,6" Click="OnOrchestraPoolFilter" />
+                                </WrapPanel>
+
+                                <TextBlock x:Name="OrchestraHostsEmpty" Style="{StaticResource Caption}"
+                                           TextWrapping="Wrap" Margin="2,4,0,4"
+                                           Text="База обучения пока пуста. Запустите движки в режиме оркестратора и откройте нужные сайты — стратегии подберутся автоматически." />
+
+                                <ItemsControl x:Name="OrchestraHostsList" ItemTemplate="{StaticResource OrchestraHostItem}" />
+
+                                <TextBlock x:Name="OrchestraHostsTruncated" Style="{StaticResource Caption}"
+                                           Margin="2,4,0,0" Visibility="Collapsed" />
+                            </StackPanel>
+
+                            <!-- Вкладка «Живые события» -->
+                            <StackPanel x:Name="OrchestraEventsTab" Margin="0,12,0,0" Visibility="Collapsed">
+                                <TextBlock x:Name="OrchestraEventsEmpty" Style="{StaticResource Caption}"
+                                           TextWrapping="Wrap" Margin="2,4,0,4"
+                                           Text="Живых событий пока нет. Запустите движки в режиме оркестратора — здесь будут появляться решения по сайтам в реальном времени." />
+
+                                <ItemsControl x:Name="OrchestraEventsList" ItemTemplate="{StaticResource OrchestraEventItem}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </gui:Card>
+                </StackPanel>
+
+                <!-- ==================== РЕЖИМ ПРЕСЕТА ==================== -->
+                <StackPanel x:Name="PresetPanel">
+
                 <!--
                     Выбранный пресет. Кнопки «Не запускать десинк» нет
                     (владелец, 03.10): десинк выключается выключателем
                     на «Главной», и второй путь к тому же стоял на самом
                     видном месте вкладки.
                 -->
-                <gui:Card Style="{StaticResource Card}" Margin="0,20,0,0" Padding="18">
+                <gui:Card Style="{StaticResource Card}" Margin="0,16,0,0" Padding="18,16">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
@@ -638,6 +969,7 @@
                 <TextBlock x:Name="NothingFound" Style="{StaticResource Caption}" Margin="4,4,0,0"
                            TextWrapping="Wrap" Visibility="Collapsed" />
 
+                </StackPanel>
             </StackPanel>
         </ScrollViewer>
 

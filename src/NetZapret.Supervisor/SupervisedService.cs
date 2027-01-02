@@ -4204,6 +4204,15 @@ public sealed class WinwsService : SupervisedService
     /// <summary>Явный путь файла ответов <c>@file</c> (для тестов); по умолчанию — рядом с логом в <c>runtime\</c>.</summary>
     internal string? ResponseFilePath { get; init; }
 
+    /// <summary>Дополнительные переменные окружения процесса (<c>WN_WINDOW</c>, <c>WN_DIRECT</c> для оркестратора).</summary>
+    public IReadOnlyDictionary<string, string>? EnvironmentVariables { get; init; }
+
+    /// <summary>
+    /// Сначала посылать нативное Windows-событие <c>Global\winws2_sig_&lt;pid&gt;_term</c>
+    /// (для штатного сброса SQLite WAL оркестратора перед выходом), затем откатываться на Ctrl+C.
+    /// </summary>
+    public bool UseNativeTermSignal { get; init; }
+
     /// <summary>Переопределение выгрузки драйвера WinDivert для тестов.</summary>
     internal Func<CancellationToken, Task<Zapret.WinDivertDriver.UnloadResult>> UnloadDriverAsync { get; init; } =
         Zapret.WinDivertDriver.TryUnloadDetailedAsync;
@@ -4344,6 +4353,12 @@ public sealed class WinwsService : SupervisedService
             StandardErrorEncoding = new UTF8Encoding(false),
         };
 
+        if (EnvironmentVariables is { Count: > 0 })
+        {
+            foreach (var (key, value) in EnvironmentVariables)
+                startInfo.Environment[key] = value;
+        }
+
         bool alreadyResponseFile = _arguments.Count == 1
             && (_arguments[0].StartsWith('@') || _arguments[0].StartsWith('$'));
 
@@ -4407,16 +4422,61 @@ public sealed class WinwsService : SupervisedService
     protected override bool LogGentleStopSuccess => true;
 
     /// <summary>
-    /// Мягкая остановка через Ctrl+C до жёсткого Kill (issue #105, 09.12):
-    /// winws2 успевает штатно закрыть хэндл WinDivert и снять фильтр WFP, вместо
-    /// того чтобы оставлять залипший объект в драйвере Monkey64.sys (0x8032000A,
-    /// FWP_E_IN_USE). Не вышел за две секунды — Kill, как раньше.
+    /// Мягкая остановка до жёсткого Kill (issue #105, 09.12):
+    /// в режиме оркестратора сначала сигнализируем нативное событие <c>Global\winws2_sig_&lt;pid&gt;_term</c>,
+    /// чтобы <c>winws2</c> успел сбросить SQLite WAL и записать итог в таблицу <c>run</c>,
+    /// затем при необходимости откатываемся на Ctrl+C и Kill.
     /// </summary>
-    protected override Task<bool> StopGentlyAsync(Process process, CancellationToken cancellationToken) =>
-        ConsoleInterrupt.StopAsync(process, TimeSpan.FromSeconds(2), cancellationToken);
+    protected override async Task<bool> StopGentlyAsync(Process process, CancellationToken cancellationToken) =>
+        (await StopGentlyDetailedAsync(process, cancellationToken).ConfigureAwait(false)).Stopped;
 
-    protected override Task<ConsoleInterrupt.StopResult> StopGentlyDetailedAsync(Process process, CancellationToken cancellationToken) =>
-        ConsoleInterrupt.StopDetailedAsync(process, TimeSpan.FromSeconds(2), cancellationToken);
+    protected override async Task<ConsoleInterrupt.StopResult> StopGentlyDetailedAsync(Process process, CancellationToken cancellationToken)
+    {
+        if (UseNativeTermSignal && OperatingSystem.IsWindows())
+        {
+            var native = await TryStopViaNativeEventAsync(process, TimeSpan.FromSeconds(4), cancellationToken).ConfigureAwait(false);
+            if (native is { Stopped: true })
+                return native;
+        }
+
+        return await ConsoleInterrupt.StopDetailedAsync(process, TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<ConsoleInterrupt.StopResult?> TryStopViaNativeEventAsync(
+        Process process,
+        TimeSpan wait,
+        CancellationToken cancellationToken)
+    {
+        if (!OperatingSystem.IsWindows())
+            return null;
+
+        try
+        {
+            var eventName = $@"Global\winws2_sig_{process.Id}_term";
+            if (!EventWaitHandle.TryOpenExisting(eventName, out var termEvent))
+                return null;
+
+            var sw = Stopwatch.StartNew();
+            using (termEvent)
+                termEvent.Set();
+
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(wait);
+            try
+            {
+                await process.WaitForExitAsync(cts.Token).ConfigureAwait(false);
+                return new ConsoleInterrupt.StopResult(true, null, (int)sw.ElapsedMilliseconds);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return new ConsoleInterrupt.StopResult(false, $"событие {eventName} не завершило процесс за {(int)wait.TotalMilliseconds} мс", (int)sw.ElapsedMilliseconds);
+            }
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
 
     /// <summary>Стоит ли пробовать сброс драйвера WinDivert после отказа старта.</summary>
     public static bool ShouldAttemptDriverReset(int? exitCode, int repairs) =>

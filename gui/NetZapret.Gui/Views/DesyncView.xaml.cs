@@ -180,6 +180,7 @@ public partial class DesyncView : UserControl, IConfigRefreshable
     public DesyncView()
     {
         InitializeComponent();
+        InitializeOrchestra();
 
         Loaded += (_, _) =>
         {
@@ -192,6 +193,7 @@ public partial class DesyncView : UserControl, IConfigRefreshable
             Themes.Changed -= OnThemeChanged;
             _reloadGen++;
             CancelSafely(Interlocked.Exchange(ref _counting, null));
+            DetachOrchestra();
             DetachYoutubeWindows();
             DetachDiscordWindows();
         };
@@ -210,6 +212,8 @@ public partial class DesyncView : UserControl, IConfigRefreshable
             foreach (var row in catalogRows)
                 row.RefreshTheme();
         }
+
+        RefreshOrchestraTheme();
     }
 
     private void OnGameFilter(object sender, RoutedEventArgs e)
@@ -361,6 +365,7 @@ public partial class DesyncView : UserControl, IConfigRefreshable
             _availableFakes = snap.fakesAvailable;
 
             var settings = snap.settings;
+            SyncOrchestraView(settings);
             GameFilterSwitch.IsChecked = settings.GameFilter;
             OptimizeWinwsSwitch.IsChecked = settings.OptimizeWinws;
             ShowChosen(settings, snap.activePreset);

@@ -494,6 +494,50 @@ public sealed record AppSettings
     public bool OptimizeWinws { get; init; } = true;
 
     /// <summary>
+    /// Как работает движок десинка (<c>winws2</c>) в режимах «Десинк» и «Гибрид»:
+    /// классический пресет (<see cref="DesyncEngineMode.Preset"/>) или встроенный
+    /// самообучающийся C-оркестратор (<see cref="DesyncEngineMode.Orchestra"/>).
+    /// </summary>
+    public DesyncEngineMode DesyncEngine { get; init; } = DesyncEngineMode.Preset;
+
+    /// <summary>
+    /// Включать ли в оркестраторе широкие пулы <c>unknown</c> (игровой UDP 1–65535)
+    /// и <c>tcp_other</c> (TCP 444–65535). Выключено по умолчанию ради низких задержек
+    /// и безопасности сетевых игр (аналог <see cref="GameFilter"/>).
+    /// </summary>
+    public bool OrchestraGameUdp { get; init; }
+
+    /// <summary>
+    /// Разрешить нативному <c>winws2</c> динамический обход тяжёлых загрузок мимо WinDivert
+    /// (<c>WN_DIRECT=1</c>) в режиме оркестратора для снижения нагрузки на процессор.
+    /// </summary>
+    public bool OrchestraDirectBypass { get; init; } = true;
+
+    /// <summary>
+    /// Включить C-восстановление TCP-окна после <c>wssize</c> (<c>WN_WINDOW=1</c>)
+    /// в режиме оркестратора (разгон видео Google/YouTube с 32 КБ/с без Lua-модуля).
+    /// </summary>
+    public bool OrchestraWindowRestore { get; init; } = true;
+
+    /// <summary>
+    /// Имена процессов торрент-клиентов для параметра <c>torrent_apps</c> оркестратора;
+    /// <c>null</c> — список по умолчанию (<see cref="OrchestraDefaults.DefaultTorrentApps"/>).
+    /// </summary>
+    public IReadOnlyList<string>? OrchestraTorrentApps { get; init; }
+
+    /// <summary>Поддерживается ли нативный C-оркестратор <c>winws2</c> на текущей платформе (только Windows).</summary>
+    [JsonIgnore]
+    public bool OrchestraSupported => OperatingSystem.IsWindows();
+
+    /// <summary>Выбран ли оркестратор в настройках и доступен ли он на текущей платформе (безотносительно режима работы).</summary>
+    [JsonIgnore]
+    public bool UseOrchestra => DesyncEngine == DesyncEngineMode.Orchestra && OrchestraSupported;
+
+    /// <summary>Будет ли реально запускаться оркестратор в текущем режиме работы (в «Десинке» и «Гибриде» на Windows).</summary>
+    [JsonIgnore]
+    public bool OrchestraActive => Engines.DesyncRuns && UseOrchestra;
+
+    /// <summary>
     /// Вести журнал супервизора.
     /// </summary>
     /// <remarks>
@@ -2137,7 +2181,7 @@ public sealed record AppSettings
     /// исключениях всё уходит в туннель, и у десинка работы нет.
     /// </remarks>
     [JsonIgnore]
-    public bool NeedsDesync => Engines.DesyncRuns && PresetName is not null;
+    public bool NeedsDesync => Engines.DesyncRuns && (UseOrchestra || PresetName is not null);
 
     /// <summary>
     /// Поднимать ли движок туннеля ради одного DNS — при десинке без туннеля.
@@ -2167,6 +2211,9 @@ public sealed record AppSettings
     public string DescribeServer() => PreferredServer ?? "авто (по задержке)";
 
     public string DescribePreset() => PresetName ?? "не запускать";
+
+    /// <summary>Название активного способа десинка: «Оркестратор» либо имя выбранного пресета.</summary>
+    public string DescribeDesync() => UseOrchestra ? "Оркестратор (автоподбор)" : DescribePreset();
 }
 
 /// <summary>

@@ -149,6 +149,9 @@ public static class HomeQuickSwitches
             "При подъёме туннеля ждёт реального ответа через выход перед отметкой «Работает»."),
 
         // --- Десинк ---
+        new("desync.orchestra", "Оркестратор десинка (автоподбор)", "Оркестратор", "desync",
+            "Включает самообучающийся C-оркестратор winws2 вместо статического пресета в режимах «Десинк» и «Гибрид».",
+            IconGlyph: "\uE945"),
         new("desync.game_filter", "Game filter (игровые порты)", "Game filter", "desync",
             "Расширяет перехват десинка на игровые TCP/UDP-порты (1024–65535). По умолчанию выключен.",
             IconGlyph: "\uE7FC"),
@@ -328,6 +331,18 @@ public static class HomeQuickSwitches
 
         switch (id.ToLowerInvariant())
         {
+            case "desync.orchestra":
+            {
+                bool on = settings.DesyncEngine == DesyncEngineMode.Orchestra;
+                string tone = !on ? "Muted" : settings.NeedsDesync && settings.OrchestraSupported ? "Accent" : "Warn";
+                string tip = on && !settings.OrchestraSupported
+                    ? "Нативный C-оркестратор доступен только на Windows."
+                    : on && !settings.NeedsDesync
+                        ? "Оркестратор включён, но в текущем режиме десинк выключен."
+                        : fallbackTip;
+                return new(on, tone, fallbackLabel, tip);
+            }
+
             case "desync.game_filter":
             {
                 bool on = settings.GameFilter;
@@ -516,6 +531,23 @@ public static class HomeQuickSwitches
 
         switch (key)
         {
+            case "desync.orchestra":
+            {
+                if (!settings.OrchestraSupported)
+                {
+                    outcome = new(false, "Нативный C-оркестратор winws2 доступен только на Windows.");
+                    return false;
+                }
+
+                bool on = settings.DesyncEngine != DesyncEngineMode.Orchestra;
+                next = settings with { DesyncEngine = on ? DesyncEngineMode.Orchestra : DesyncEngineMode.Preset };
+                outcome = new(true,
+                    on ? "Включён оркестратор десинка (автоподбор)." : $"Возвращён пресет «{next.DescribePreset()}».",
+                    on ? "Десинк: включён оркестратор" : "Десинк: возвращён пресет",
+                    QuickSwitchEffect.OfferRestart);
+                return true;
+            }
+
             case "desync.game_filter":
             {
                 bool on = !settings.GameFilter;

@@ -741,10 +741,27 @@ public static class Doctor
             lines.Add(Warn("Пресеты не читаются: " + ex.GetBaseException().Message));
         }
 
-        // Выбранный пресет мог исчезнуть: настройки переживают обновление,
-        // а состав папки — нет. Без этой проверки супервизор поднимется
-        // без десинка, сказав об этом только в журнал.
-        if (settings.PresetName is { } chosen)
+        if (settings.DesyncEngine == DesyncEngineMode.Orchestra)
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                lines.Add(Warn("Оркестратор доступен только на Windows — на текущей системе будет использован пресет."));
+            }
+            else
+            {
+                var summary = NetZapret.Zapret.Orchestra.OrchestraStore.ReadSummary();
+                var whiteList = Path.Combine(paths.Root, "lists", "ipset-ru-white.txt");
+
+                lines.Add(Ok(summary.DatabaseExists
+                    ? $"Движок десинка: Оркестратор (автоподбор). Изучено сайтов: {summary.TotalHosts}, закреплено: {summary.LockedHosts}"
+                      + (summary.UserLockedHosts > 0 ? $" (вручную: {summary.UserLockedHosts})" : string.Empty) + "."
+                    : "Движок десинка: Оркестратор (автоподбор). База обучения ещё пуста — заполнится после первого запуска."));
+
+                if (!File.Exists(whiteList))
+                    lines.Add(Warn("Список российских адресов ipset-ru-white.txt не найден — домашние сайты будут обучаться как обычные."));
+            }
+        }
+        else if (settings.PresetName is { } chosen)
         {
             lines.Add(ZapretPaths.FindPreset(chosen) is not null
                 ? Ok($"Выбран пресет: {chosen}.")

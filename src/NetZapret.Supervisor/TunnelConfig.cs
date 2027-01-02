@@ -876,26 +876,16 @@ public static class TunnelConfig
             var chosen = OwnRecipeNames.Winning(ruleSet);
             var dohTargets = DohDesyncTargets.FromSettings(settings, userRules);
 
-            // Пресет может быть не выбран вовсе — тогда десинк не запускается
-            // и чинить имя нечем; правило при этом остаётся, просто без рецепта.
-            var presetPath = settings.PresetName is { } name
-                ? ZapretPaths.FindPreset(name)
-                : null;
-
-            if (presetPath is null)
-            {
-                OwnDesyncLists.Write([]);
-                return;
-            }
-
             // Приёмы, которые умеет движок, — чтобы отличить рецепт,
             // требующий неподключённого модуля, от исправного (включая рецепты в аддонах).
             IReadOnlyDictionary<string, string>? providers = null;
+            ZapretPaths? discoveredPaths = null;
 
             try
             {
-                if (ZapretPaths.Discover() is { } paths)
-                    providers = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory));
+                discoveredPaths = ZapretPaths.Discover();
+                if (discoveredPaths is not null)
+                    providers = LuaModules.Providers(LuaModules.Scan(discoveredPaths.LuaDirectory));
             }
             catch (Exception)
             {
@@ -903,11 +893,39 @@ public static class TunnelConfig
                 // которую не проверяли, нельзя. Останется прежнее поведение.
             }
 
-            // С надстройками YouTube и Discord: свой рецепт и карта секций видят актуальный пресет.
-            var preset = YoutubeAddon.Apply(new PresetReader().Load(presetPath), settings.Youtube, zapretRoot, providers);
-            preset = DiscordAddon.Apply(preset, settings.Discord, zapretRoot, providers);
-            var presetZones = PresetZones.Build(preset, zapretRoot);
-            var autoTuneCovered = AutoTuneOverrides.CoveredDomains(settings.Youtube, settings.Discord, zapretRoot);
+            ZapretPreset preset;
+            PresetZones presetZones;
+            HashSet<string> autoTuneCovered;
+
+            if (settings.OrchestraActive)
+            {
+                // В режиме оркестратора ручные рецепты и авто-десинк DoH проверяются
+                // против Lua-модулей и образцов самого оркестратора — даже если пресет не выбран.
+                var orchRoot = zapretRoot ?? discoveredPaths?.Root ?? AppPaths.ProgramDirectory;
+                preset = NetZapret.Zapret.Orchestra.OrchestraCommandLine.CreateSyntheticPreset(orchRoot);
+                presetZones = PresetZones.Build(preset, orchRoot);
+                autoTuneCovered = [];
+            }
+            else
+            {
+                // Пресет может быть не выбран вовсе — тогда десинк не запускается
+                // и чинить имя нечем; правило при этом остаётся, просто без рецепта.
+                var presetPath = settings.PresetName is { } name
+                    ? ZapretPaths.FindPreset(name)
+                    : null;
+
+                if (presetPath is null)
+                {
+                    OwnDesyncLists.Write([]);
+                    return;
+                }
+
+                // С надстройками YouTube и Discord: свой рецепт и карта секций видят актуальный пресет.
+                preset = YoutubeAddon.Apply(new PresetReader().Load(presetPath), settings.Youtube, zapretRoot, providers);
+                preset = DiscordAddon.Apply(preset, settings.Discord, zapretRoot, providers);
+                presetZones = PresetZones.Build(preset, zapretRoot);
+                autoTuneCovered = AutoTuneOverrides.CoveredDomains(settings.Youtube, settings.Discord, zapretRoot);
+            }
 
             // Авто-десинк SNI для прямого зарубежного DoH/DoT (runtime/desync-doh.txt).
             var dohProfile = DohDesync.WriteProfile(preset, dohTargets, settings.AutoDesyncDirectDoh, providers);
@@ -1091,19 +1109,29 @@ public static class TunnelConfig
             bool needPreset = byRecipe.Count > 0
                 || byUdpRecipe.Keys.Any(k => UdpRecipeCatalog.Find(k.UdpId)?.OptionalQuicUpgrade == true);
 
-            if (needPreset && settings.PresetName is { } name && ZapretPaths.FindPreset(name) is { } presetPath)
+            if (needPreset)
             {
+                ZapretPaths? paths = null;
                 try
                 {
-                    if (ZapretPaths.Discover() is { } paths)
+                    paths = ZapretPaths.Discover();
+                    if (paths is not null)
                         providers = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory));
                 }
                 catch (Exception)
                 {
                 }
 
-                loadedPreset = YoutubeAddon.Apply(new PresetReader().Load(presetPath), settings.Youtube, zapretRoot, providers);
-                loadedPreset = DiscordAddon.Apply(loadedPreset, settings.Discord, zapretRoot, providers);
+                if (settings.OrchestraActive)
+                {
+                    loadedPreset = NetZapret.Zapret.Orchestra.OrchestraCommandLine.CreateSyntheticPreset(
+                        zapretRoot ?? paths?.Root ?? AppPaths.ProgramDirectory);
+                }
+                else if (settings.PresetName is { } name && ZapretPaths.FindPreset(name) is { } presetPath)
+                {
+                    loadedPreset = YoutubeAddon.Apply(new PresetReader().Load(presetPath), settings.Youtube, zapretRoot, providers);
+                    loadedPreset = DiscordAddon.Apply(loadedPreset, settings.Discord, zapretRoot, providers);
+                }
             }
 
             if (byRecipe.Count > 0 && loadedPreset is not null)
@@ -1244,19 +1272,29 @@ public static class TunnelConfig
             bool needPreset = byRecipe.Count > 0
                 || byUdpRecipe.Keys.Any(k => UdpRecipeCatalog.Find(k.UdpId)?.OptionalQuicUpgrade == true);
 
-            if (needPreset && settings.PresetName is { } name && ZapretPaths.FindPreset(name) is { } presetPath)
+            if (needPreset)
             {
+                ZapretPaths? paths = null;
                 try
                 {
-                    if (ZapretPaths.Discover() is { } paths)
+                    paths = ZapretPaths.Discover();
+                    if (paths is not null)
                         providers = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory));
                 }
                 catch (Exception)
                 {
                 }
 
-                loadedPreset = YoutubeAddon.Apply(new PresetReader().Load(presetPath), settings.Youtube, zapretRoot, providers);
-                loadedPreset = DiscordAddon.Apply(loadedPreset, settings.Discord, zapretRoot, providers);
+                if (settings.OrchestraActive)
+                {
+                    loadedPreset = NetZapret.Zapret.Orchestra.OrchestraCommandLine.CreateSyntheticPreset(
+                        zapretRoot ?? paths?.Root ?? AppPaths.ProgramDirectory);
+                }
+                else if (settings.PresetName is { } name && ZapretPaths.FindPreset(name) is { } presetPath)
+                {
+                    loadedPreset = YoutubeAddon.Apply(new PresetReader().Load(presetPath), settings.Youtube, zapretRoot, providers);
+                    loadedPreset = DiscordAddon.Apply(loadedPreset, settings.Discord, zapretRoot, providers);
+                }
             }
 
             if (byRecipe.Count > 0 && loadedPreset is not null)

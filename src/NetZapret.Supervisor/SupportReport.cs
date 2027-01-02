@@ -302,6 +302,15 @@ public static class SupportReport
         AddFile(parts, "winws2-args.txt", At(root, NetZapret.Zapret.WinwsCommandLine.DefaultArgsSnapshotPath));
         AddFile(parts, "winws2-optimizer.txt", At(root, NetZapret.Zapret.WinwsOptimizer.DefaultReportPath));
 
+        // Обезличенная сводка оркестратора (только счётчики по пулам и итог последнего запуска —
+        // без единого домена и без сырого orchestra.db / live-events.jsonl).
+        var orchDbPath = At(root, OrchestraDefaults.DatabasePath);
+        if (settings.DesyncEngine == DesyncEngineMode.Orchestra || File.Exists(orchDbPath))
+        {
+            parts.Add(("orchestra-summary.txt", Section(() =>
+                NetZapret.Zapret.Orchestra.OrchestraStore.FormatAnonymousReport(settings, orchDbPath))));
+        }
+
         // Состояние и итог автоподбора прокси Telegram, вердикты резолверов,
         // живые адреса DoH-провайдеров, подозреваемые пины и состояние DNS роутера.
         AddFile(parts, "tg-ws-proxy-state.json", At(root, TgWsProxyKeeper.StatePath));
@@ -498,8 +507,16 @@ public static class SupportReport
         }
         text.AppendLine($"Режим: {settings.Engines.Describe()}");
         text.AppendLine($"Игнорировать исключения: {YesNo(settings.Engines.IgnoreExclusions)}");
-        text.AppendLine($"Пресет: {settings.PresetName ?? "не выбран"}");
-        text.AppendLine($"Перехват: {NetZapret.Zapret.PresetCapture.Word(settings.Capture)}; game filter: {YesNo(settings.GameFilter)}; оптимизация winws2: {YesNo(settings.OptimizeWinws)}");
+        text.AppendLine($"Десинк: {settings.DescribeDesync()}");
+        if (settings.DesyncEngine == DesyncEngineMode.Orchestra)
+        {
+            text.AppendLine($"Оркестратор: игровой UDP={YesNo(settings.OrchestraGameUdp)}; прямой обход (WN_DIRECT)={YesNo(settings.OrchestraDirectBypass)}; возврат окна (WN_WINDOW)={YesNo(settings.OrchestraWindowRestore)}");
+        }
+        else
+        {
+            text.AppendLine($"Пресет: {settings.PresetName ?? "не выбран"}");
+            text.AppendLine($"Перехват: {NetZapret.Zapret.PresetCapture.Word(settings.Capture)}; game filter: {YesNo(settings.GameFilter)}; оптимизация winws2: {YesNo(settings.OptimizeWinws)}");
+        }
         text.AppendLine((settings.UseRouterDns ? $"DNS: роутер {settings.RouterDnsAddress}:53, UDP/LAN"
             : settings.DnsCryptActive is { } crypt ? $"DNS: {DnsCrypt.Describe(crypt).Title} (dnscrypt-proxy)"
             : settings.ModDnsActive is { } modDns ? $"DNS: {modDns.Name} (мод, {modDns.ProtocolLabel} {modDns.EndpointDisplay})"

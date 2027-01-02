@@ -53,6 +53,9 @@ public static class SupervisorHost
     /// <summary>Ключ: движок туннеля поднимается только ради DNS (<see cref="DnsEngine"/>).</summary>
     public const string DnsOnlySwitch = "--dns-only";
 
+    /// <summary>Ключ: запустить десинк в режиме нативного C-оркестратора <c>winws2</c>.</summary>
+    public const string OrchestraSwitch = "--orchestra";
+
     internal sealed record Options
     {
         public bool NoProxy { get; init; }
@@ -63,6 +66,9 @@ public static class SupervisorHost
         public string ProxyConfig { get; init; } = AppPaths.RuntimePath("singbox.json");
 
         public string? Preset { get; init; }
+
+        /// <summary>Поднять десинк в режиме нативного C-оркестратора (только Windows).</summary>
+        public bool Orchestra { get; init; }
 
         public bool VerifyTraffic { get; init; }
 
@@ -129,7 +135,12 @@ public static class SupervisorHost
             arguments += " --no-proxy";
 
         if (settings.NeedsDesync)
-            arguments += $" --preset \"{settings.PresetName}\"";
+        {
+            if (settings.OrchestraActive)
+                arguments += " " + OrchestraSwitch;
+            else
+                arguments += $" --preset \"{settings.PresetName}\"";
+        }
 
         if (settings.NeedsProxy && settings.Mode != NetZapret.Core.Rules.OperatingMode.ProxyStrict
             && !settings.UseRouterDns && settings.DnsCryptActive is null
@@ -613,12 +624,21 @@ public static class SupervisorHost
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            // Десинк — первым: надзор поднимает службы по порядку и ждёт
-            // готовности каждой, а готов winws2, когда начал перехват
-            // (WinwsService.Ready). Всё, что туннель откроет следом, — уже
-            // под десинком. Прежде sing-box шёл первым, и первое соединение
-            // WARP уходило мимо десинка и замерзало (01.10).
-            AddWinws(options, services, modHost, startupSettings, modDirectApps);
+            Orchestra.OrchestraPipeListener? orchestraPipe = null;
+            if (options.Orchestra && OperatingSystem.IsWindows())
+            {
+                orchestraPipe = new Orchestra.OrchestraPipeListener(OrchestraDefaults.PipeName(Environment.ProcessId));
+                orchestraPipe.Start();
+            }
+
+            try
+            {
+                // Десинк — первым: надзор поднимает службы по порядку и ждёт
+                // готовности каждой, а готов winws2, когда начал перехват
+                // (WinwsService.Ready). Всё, что туннель откроет следом, — уже
+                // под десинком. Прежде sing-box шёл первым, и первое соединение
+                // WARP уходило мимо десинка и замерзало (01.10).
+                AddWinws(options, services, modHost, startupSettings, modDirectApps, orchestraPipe?.PipePath);
 
             var singBoxDnsLoopbackPorts = !options.NoProxy && modServices.Count > 0
                 ? ReadSingBoxLoopbackPorts(options.ProxyConfig)
@@ -781,6 +801,12 @@ public static class SupervisorHost
             }
 
             return 0;
+            }
+            finally
+            {
+                if (orchestraPipe is not null)
+                    await orchestraPipe.DisposeAsync();
+            }
         }
         catch (Exception ex)
         {
@@ -1218,8 +1244,15 @@ public static class SupervisorHost
         List<SupervisedService> services,
         ISupervisorModSession modHost,
         AppSettings settings,
-        IReadOnlyList<string> modDirectApps)
+        IReadOnlyList<string> modDirectApps,
+        string? orchestraPipePath = null)
     {
+        if (options.Orchestra && OperatingSystem.IsWindows())
+        {
+            AddWinwsOrchestra(options, services, modHost, settings, modDirectApps, orchestraPipePath);
+            return;
+        }
+
         if (options.Preset is null)
         {
             if (settings.TunnelServerDesync && !options.NoProxy && !options.DnsOnly && !settings.WarpEnabled)
@@ -1553,6 +1586,156 @@ public static class SupervisorHost
         });
     }
 
+    /// <summary>
+    /// Запускает <c>winws2.exe</c> в режиме нативного C-оркестратора с сохранением всех слоёв
+    /// маршрутизации NetZapret (щиты VPN/sing-box, WARP, прямой DoH, программы и ручные рецепты).
+    /// </summary>
+    private static void AddWinwsOrchestra(
+        Options options,
+        List<SupervisedService> services,
+        ISupervisorModSession modHost,
+        AppSettings settings,
+        IReadOnlyList<string> modDirectApps,
+        string? orchestraPipePath)
+    {
+        var paths = ZapretPaths.Discover();
+
+        if (paths is null || !File.Exists(paths.ExecutablePath))
+        {
+            Console.Error.WriteLine("Установка Zapret не найдена, оркестратор десинка не будет запущен.");
+            return;
+        }
+
+        var syncedAssets = NetZapret.Core.Mods.ModContent.SyncZapretAssets(paths.Root);
+        if (syncedAssets.Count > 0)
+            Console.WriteLine($"Файлы модов для десинка: {syncedAssets.Count} ({string.Join(", ", syncedAssets.Take(5))}).");
+
+        var (dbPath, singBoxShieldPath, skipPassPath, closedIpsPath) =
+            NetZapret.Zapret.Orchestra.OrchestraCommandLine.PrepareFiles();
+
+        var exclude = File.Exists(WinwsCommandLine.DefaultExcludeListPath)
+            ? Path.GetFullPath(WinwsCommandLine.DefaultExcludeListPath)
+            : null;
+        var keep = File.Exists(WinwsCommandLine.DefaultKeepListPath)
+            ? Path.GetFullPath(WinwsCommandLine.DefaultKeepListPath)
+            : null;
+        var own = OwnDesyncLists.Read();
+        var processDesync = ProcessDesyncLists.Read();
+        var ipSetDesync = IpSetDesyncLists.Read();
+
+        if (modDirectApps.Count > 0)
+        {
+            var merged = ProcessDesyncLists.WithExtraDirect(processDesync, modDirectApps);
+            if (!ReferenceEquals(merged, processDesync))
+            {
+                processDesync = merged;
+                Console.WriteLine("Исключения оркестратора (--applist) для транспортных служб модов: "
+                    + string.Join(", ", modDirectApps) + ".");
+            }
+        }
+
+        var priorityTags = ServerPools.CaptureFirst(Warp.PreferredExit(settings), settings.EnginePools);
+        IReadOnlyList<IPAddress> allServers = options.NoProxy
+            ? []
+            : TunnelEndpoints.Read(options.ProxyConfig, priorityTags);
+
+        IReadOnlyList<IPAddress> servers = allServers;
+        TunnelServerDesyncProfile? tunnelServerDesync = null;
+
+        if (settings.TunnelServerDesync && !options.NoProxy && !options.DnsOnly && !settings.WarpEnabled)
+        {
+            var tcpTargets = TunnelEndpoints.ReadTcpTargets(options.ProxyConfig, priorityTags);
+            if (tcpTargets.Addresses.Count > 0 && tcpTargets.Ports.Count > 0)
+            {
+                IReadOnlyDictionary<string, string>? luaProviders = null;
+                try { luaProviders = LuaModules.Providers(LuaModules.Scan(paths.LuaDirectory)); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+
+                var synthPreset = NetZapret.Zapret.Orchestra.OrchestraCommandLine.CreateSyntheticPreset(paths.Root);
+                var (recipe, fellBack) = TunnelServerDesync.ResolveForPreset(settings.TunnelServerDesyncRecipe, synthPreset, luaProviders);
+                var (ipSetPath, appListPath) = TunnelServerDesync.WriteLists(tcpTargets.Addresses);
+
+                tunnelServerDesync = new TunnelServerDesyncProfile
+                {
+                    RecipeId = recipe.Id,
+                    RecipeTitle = recipe.Title,
+                    Steps = recipe.Steps,
+                    Addresses = tcpTargets.Addresses,
+                    Ports = tcpTargets.Ports,
+                    IpSetPath = ipSetPath,
+                    SingBoxAppListPath = appListPath,
+                };
+
+                var desynced = tcpTargets.Addresses.ToHashSet();
+                servers = allServers.Where(ip => !desynced.Contains(ip)).ToList();
+
+                Console.WriteLine($"Десинк для серверов VPN (над оркестратором): рецепт «{recipe.Title}»"
+                    + (fellBack ? " (откат)" : string.Empty)
+                    + $", TCP-адресов — {tcpTargets.Addresses.Count}, порты — {string.Join(",", tcpTargets.Ports)}.");
+            }
+        }
+
+        var fakeRange = options.NoProxy ? null : TunnelEndpoints.FakeRange(options.ProxyConfig);
+        var udpOff = UdpOffDesync.Read();
+        IReadOnlyList<IPAddress> tun = options.NoProxy ? [] : TunnelEndpoints.TunAddresses(options.ProxyConfig);
+        var lans = NetZapret.Core.Rules.LocalNetworks.VirtualLans;
+
+        bool hasSingBox = !options.NoProxy;
+        bool includeDnsPool = !hasSingBox && !settings.UseRouterDns;
+
+        var built = NetZapret.Zapret.Orchestra.OrchestraCommandLine.Build(new NetZapret.Zapret.Orchestra.OrchestraBuildOptions
+        {
+            ZapretRoot = paths.Root,
+            DatabasePath = dbPath,
+            EventsPipePath = orchestraPipePath,
+            SkipPassPath = skipPassPath,
+            ClosedIpsPath = closedIpsPath,
+            HasSingBox = hasSingBox,
+            SingBoxShieldAppListPath = singBoxShieldPath,
+            WarpEnabled = settings.WarpEnabled,
+            IncludeGameUdp = settings.OrchestraGameUdp,
+            IncludeDnsPool = includeDnsPool,
+            TorrentApps = settings.OrchestraTorrentApps,
+            ExcludeList = exclude,
+            KeepList = keep,
+            OwnProfiles = own,
+            ProcessDesync = processDesync,
+            IpSetDesync = ipSetDesync,
+            TunnelServerDesync = tunnelServerDesync,
+            TunnelServers = servers,
+            TunnelFakeRange = fakeRange,
+            UdpOff = udpOff,
+            TunAddresses = tun,
+            VirtualLans = lans,
+        });
+
+        modHost.ConfigureWinws(built, "Оркестратор", paths.Root);
+
+        Console.WriteLine(
+            $"Оркестратор десинка: база {dbPath}, аргументов {built.Count}, "
+            + $"игровой UDP={(settings.OrchestraGameUdp ? "да" : "нет")}, "
+            + $"DNS 53={(includeDnsPool ? "да" : "нет")}, "
+            + $"WN_DIRECT={(settings.OrchestraDirectBypass ? "1" : "0")}, "
+            + $"WN_WINDOW={(settings.OrchestraWindowRestore ? "1" : "0")}"
+            + (hasSingBox ? ", щит sing-box.exe=да" : string.Empty));
+
+        WinwsCommandLine.WriteArgsSnapshot("Оркестратор", built, allServers);
+        WinwsCommandLine.PrepareWritable(built, paths.Root);
+
+        var env = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["WN_WINDOW"] = settings.OrchestraWindowRestore ? "1" : "0",
+            ["WN_DIRECT"] = settings.OrchestraDirectBypass ? "1" : "0",
+        };
+
+        services.Add(new WinwsService(paths.ExecutablePath, built, paths.Root)
+        {
+            OutputLogPath = AppPaths.RuntimePath("winws2.log"),
+            EnvironmentVariables = env,
+            UseNativeTermSignal = true,
+        });
+    }
+
     private static void AddLinuxNfqws2(
         List<SupervisedService> services,
         ZapretPaths paths,
@@ -1776,6 +1959,10 @@ public static class SupervisorHost
                 case "--preset" when next is not null:
                     options = options with { Preset = next };
                     i++;
+                    break;
+
+                case OrchestraSwitch:
+                    options = options with { Orchestra = true };
                     break;
 
                 case "--log" when next is not null:

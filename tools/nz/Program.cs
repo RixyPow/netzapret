@@ -91,6 +91,7 @@ try
         "voice" or "голос" => Voice(),
         "youtube" or "ютуб" => await DispatchYoutubeAsync(args.Skip(1).ToList(), ct),
         "discord" or "дискорд" => await DispatchDiscordAsync(args.Skip(1).ToList(), ct),
+        "orchestra" or "оркестратор" => OrchestraCmd(args.Skip(1).ToList()),
         "doctor" or "диагностика" => await DoctorCommand(args.Skip(1).ToList(), ct),
         "watch" or "наблюдение" => await Watch(args.Skip(1).ToList(), ct),
         null or "help" or "--help" or "-h" => Help(),
@@ -163,7 +164,15 @@ async Task<int> StatusAsync(CancellationToken token)
     }
 
     Console.WriteLine($"режим:   {settings.Engines.Describe()}");
-    Console.WriteLine($"пресет:  {settings.PresetName ?? "не выбран"}");
+    if (settings.OrchestraActive)
+    {
+        var orch = NetZapret.Zapret.Orchestra.OrchestraStore.ReadSummary();
+        Console.WriteLine($"десинк:  Оркестратор (изучено {orch.TotalHosts}, закреплено {orch.LockedHosts})");
+    }
+    else
+    {
+        Console.WriteLine($"пресет:  {settings.PresetName ?? "не выбран"}");
+    }
     Console.WriteLine($"DNS:     {DnsModes.FormatCompact(settings)}");
     if (daemonPing is not null)
         Console.WriteLine($"демон:   netzapretd {daemonPing.Version} (PID {daemonPing.ProcessId}, {daemonPing.Platform})");
@@ -1595,6 +1604,8 @@ int Help()
     Console.WriteLine("  nz discord   замер частей Discord: обновления, сайт, шлюз, картинки (TCP+QUIC), голос");
     Console.WriteLine("  nz discord tune [apply|off] [--updates|--chat|--media|--voice|--unstable]");
     Console.WriteLine("               автонастройка Discord по симптомам и замеру; apply — применить и перемерить");
+    Console.WriteLine("  nz orchestra [status|on|off|hosts [пул] [поиск]|lock|unlock|block|forget|reset|events [N]]");
+    Console.WriteLine("               нативный C-оркестратор winws2: состояние, включение, изученные сайты и события");
     Console.WriteLine("  nz watch [--seconds N] [--process имя.exe] [--routed] [--no-log] [--force]");
     Console.WriteLine("               наблюдение: соединения и правило к каждому, как раздел окна;");
     Console.WriteLine("               пишет runtime\\watch.log; нужен терминал администратора");
@@ -1615,6 +1626,175 @@ int Help()
     Console.WriteLine("Им нужны права администратора — ставится драйвер перехвата.");
 
     return 0;
+}
+
+int OrchestraCmd(List<string> subArgs)
+{
+    var action = subArgs.FirstOrDefault()?.ToLowerInvariant() ?? "status";
+    var settings = AppSettings.Load(AppSettings.DefaultPath);
+
+    switch (action)
+    {
+        case "status" or "состояние":
+        {
+            var summary = NetZapret.Zapret.Orchestra.OrchestraStore.ReadSummary();
+            Console.WriteLine($"движок десинка:     {OrchestraDefaults.Word(settings.DesyncEngine)}");
+            Console.WriteLine($"активен сейчас:     {(settings.OrchestraActive ? "да" : "нет")}");
+            Console.WriteLine($"игровой UDP/TCP:    {(settings.OrchestraGameUdp ? "вкл" : "выкл")}");
+            Console.WriteLine($"прямой обход:       {(settings.OrchestraDirectBypass ? "вкл (WN_DIRECT=1)" : "выкл")}");
+            Console.WriteLine($"возврат TCP-окна:   {(settings.OrchestraWindowRestore ? "вкл (WN_WINDOW=1)" : "выкл")}");
+            Console.WriteLine($"база знаний:        {(summary.DatabaseExists ? Path.GetFullPath(OrchestraDefaults.DatabasePath) : "ещё не создана")}");
+            Console.WriteLine($"изучено сайтов:     {summary.TotalHosts}");
+            Console.WriteLine($"закреплено всего:   {summary.LockedHosts} (вручную: {summary.UserLockedHosts})");
+            Console.WriteLine($"запрещено вручную:  {summary.UserBlockedCount}");
+            if (summary.LockedByPool.Count > 0)
+            {
+                Console.WriteLine("по пулам:           " + string.Join(", ",
+                    summary.LockedByPool.OrderByDescending(kv => kv.Value)
+                        .Select(kv => $"{NetZapret.Zapret.Orchestra.OrchestraCatalog.PoolShortTitle(kv.Key)}={kv.Value}")));
+            }
+            if (summary.LastRun is { } run)
+            {
+                Console.WriteLine($"последний сеанс:    выборов {run.Chooses}, успехов {run.Successes}, промахов {run.Fails}, закреплений {run.Locks}, смен DPI {run.DpiChanges}");
+            }
+            return 0;
+        }
+
+        case "on" or "вкл":
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                Console.Error.WriteLine("Оркестратор доступен только на Windows.");
+                return 1;
+            }
+            (settings with { DesyncEngine = DesyncEngineMode.Orchestra }).Save(AppSettings.DefaultPath);
+            Console.WriteLine("Оркестратор включён в настройках. Перезапустите движки: nz restart");
+            return 0;
+        }
+
+        case "off" or "выкл":
+        {
+            (settings with { DesyncEngine = DesyncEngineMode.Preset }).Save(AppSettings.DefaultPath);
+            Console.WriteLine($"Включён режим пресета ({settings.DescribePreset()}). Перезапустите движки: nz restart");
+            return 0;
+        }
+
+        case "hosts" or "сайты":
+        {
+            string? pool = null;
+            string? search = null;
+            if (subArgs.Count >= 2)
+            {
+                var arg1 = subArgs[1];
+                bool isPool = NetZapret.Zapret.Orchestra.OrchestraCatalog.Pools
+                    .Any(p => string.Equals(p.Key, arg1, StringComparison.OrdinalIgnoreCase));
+                if (isPool)
+                {
+                    pool = arg1;
+                    search = subArgs.Count >= 3 ? subArgs[2] : null;
+                }
+                else
+                {
+                    search = arg1;
+                }
+            }
+
+            var hosts = NetZapret.Zapret.Orchestra.OrchestraStore.ReadHosts(pool, search);
+            if (hosts.Count == 0)
+            {
+                Console.WriteLine("Записей не найдено.");
+                return 0;
+            }
+
+            Console.WriteLine($"{"пул",-9} {"сайт",-34} {"стратегия",-32} {"усп/пров",-10} {"мс",6}");
+            foreach (var h in hosts.Take(100))
+            {
+                var strat = (h.LockedStrategy ?? "обучение") + (h.IsUserLocked ? " *" : string.Empty);
+                var ms = h.LatencyMs is { } l ? $"{l:0}" : "—";
+                Console.WriteLine($"{h.Pool,-9} {h.Host,-34} {strat,-32} {$"{h.Ok:0.#}/{h.Fail:0.#}",-10} {ms,6}");
+            }
+            if (hosts.Count > 100)
+                Console.WriteLine($"… и ещё {hosts.Count - 100}. Уточните фильтром: nz orchestra hosts tls youtube");
+            return 0;
+        }
+
+        case "lock" or "закрепить":
+        {
+            if (subArgs.Count < 4)
+            {
+                Console.Error.WriteLine("Использование: nz orchestra lock <пул> <сайт> <стратегия>");
+                return 2;
+            }
+            NetZapret.Zapret.Orchestra.OrchestraStore.SetUserLock(subArgs[1], subArgs[2], subArgs[3]);
+            Console.WriteLine($"Закреплено: [{subArgs[1]}] {subArgs[2]} → {subArgs[3]}. Перезапустите движки: nz restart");
+            return 0;
+        }
+
+        case "unlock" or "открепить":
+        {
+            if (subArgs.Count < 3)
+            {
+                Console.Error.WriteLine("Использование: nz orchestra unlock <пул> <сайт>");
+                return 2;
+            }
+            NetZapret.Zapret.Orchestra.OrchestraStore.ClearUserLock(subArgs[1], subArgs[2]);
+            Console.WriteLine($"Ручное закрепление снято: [{subArgs[1]}] {subArgs[2]}. Перезапустите движки: nz restart");
+            return 0;
+        }
+
+        case "block" or "запретить":
+        {
+            if (subArgs.Count < 4)
+            {
+                Console.Error.WriteLine("Использование: nz orchestra block <пул> <сайт> <стратегия>");
+                return 2;
+            }
+            NetZapret.Zapret.Orchestra.OrchestraStore.AddUserBlock(subArgs[1], subArgs[2], subArgs[3]);
+            Console.WriteLine($"Запрещена стратегия «{subArgs[3]}» для [{subArgs[1]}] {subArgs[2]}. Перезапустите движки: nz restart");
+            return 0;
+        }
+
+        case "forget" or "забыть":
+        {
+            if (subArgs.Count < 2)
+            {
+                Console.Error.WriteLine("Использование: nz orchestra forget <сайт> [пул]");
+                return 2;
+            }
+            var host = subArgs[1];
+            var pool = subArgs.Count >= 3 ? subArgs[2] : null;
+            NetZapret.Zapret.Orchestra.OrchestraStore.ForgetHost(pool, host);
+            Console.WriteLine($"Обучение сброшено для {host}{(pool is null ? string.Empty : $" ({pool})")}. Перезапустите движки: nz restart");
+            return 0;
+        }
+
+        case "reset" or "сброс":
+        {
+            var backup = NetZapret.Zapret.Orchestra.OrchestraStore.ResetAll();
+            Console.WriteLine(backup is null
+                ? "База обучения оркестратора уже пуста."
+                : $"База обучения очищена (резервная копия: {backup}). Перезапустите движки: nz restart");
+            return 0;
+        }
+
+        case "events" or "события":
+        {
+            int count = subArgs.Count >= 2 && int.TryParse(subArgs[1], out var n) && n > 0 ? Math.Min(n, 300) : 40;
+            var events = NetZapret.Supervisor.Orchestra.OrchestraPipeListener.ReadRecentEvents(count);
+            if (events.Count == 0)
+            {
+                Console.WriteLine("Живых событий оркестратора нет (движки не запущены или оркестратор выключен).");
+                return 0;
+            }
+            foreach (var ev in events.Reverse())
+                Console.WriteLine($"{ev.Timestamp.ToLocalTime():HH:mm:ss}  {ev.Describe()}");
+            return 0;
+        }
+
+        default:
+            Console.Error.WriteLine($"не знаю подкоманду «{LogSecrets.Scrub(action)}». Используйте: nz orchestra [status|on|off|hosts|lock|unlock|block|forget|reset|events]");
+            return 2;
+    }
 }
 
 int Unknown(string? said)

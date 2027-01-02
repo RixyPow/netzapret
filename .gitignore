@@ -107,6 +107,9 @@ config/rules.user.yaml
 # Личные сетевые профили (маршруты, рецепты, настройки под разные сети).
 config/profiles/
 
+# База знаний оркестратора (orchestra.db): содержит историю посещённых доменов.
+config/orchestra/
+
 # Свои домены — файлами списков (OwnLists): личное, как и rules.user.yaml.
 config/lists/own/
 

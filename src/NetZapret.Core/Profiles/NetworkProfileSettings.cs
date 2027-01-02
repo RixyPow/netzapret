@@ -30,6 +30,11 @@ public sealed record NetworkProfileSettings
 
     // --- Десинк ---
     public string? PresetName { get; init; } = AppSettings.DefaultPresetName;
+    public DesyncEngineMode DesyncEngine { get; init; } = DesyncEngineMode.Preset;
+    public bool OrchestraGameUdp { get; init; }
+    public bool OrchestraDirectBypass { get; init; } = true;
+    public bool OrchestraWindowRestore { get; init; } = true;
+    public IReadOnlyList<string>? OrchestraTorrentApps { get; init; }
     public bool GameFilter { get; init; }
     public CaptureWidth Capture { get; init; }
     public bool OptimizeWinws { get; init; } = true;
@@ -134,6 +139,11 @@ public sealed record NetworkProfileSettings
             IgnoreExclusions = settings.IgnoreExclusions,
 
             PresetName = settings.PresetName,
+            DesyncEngine = settings.DesyncEngine,
+            OrchestraGameUdp = settings.OrchestraGameUdp,
+            OrchestraDirectBypass = settings.OrchestraDirectBypass,
+            OrchestraWindowRestore = settings.OrchestraWindowRestore,
+            OrchestraTorrentApps = settings.OrchestraTorrentApps?.ToList(),
             GameFilter = settings.GameFilter,
             Capture = settings.Capture,
             OptimizeWinws = settings.OptimizeWinws,
@@ -252,6 +262,9 @@ public sealed record NetworkProfileSettings
         return this with
         {
             PresetName = string.IsNullOrWhiteSpace(PresetName) ? null : PresetName.Trim(),
+            OrchestraTorrentApps = OrchestraTorrentApps is null
+                ? null
+                : OrchestraDefaults.EffectiveTorrentApps(OrchestraTorrentApps).ToList(),
             FakeSwaps = (FakeSwaps ?? []).Where(s => s is not null).ToList(),
             DnsServer = dns,
             DirectDnsServer = CleanOptDns(DirectDnsServer),
@@ -310,6 +323,11 @@ public sealed record NetworkProfileSettings
             IgnoreExclusions = norm.IgnoreExclusions,
 
             PresetName = norm.PresetName,
+            DesyncEngine = norm.DesyncEngine,
+            OrchestraGameUdp = norm.OrchestraGameUdp,
+            OrchestraDirectBypass = norm.OrchestraDirectBypass,
+            OrchestraWindowRestore = norm.OrchestraWindowRestore,
+            OrchestraTorrentApps = norm.OrchestraTorrentApps?.ToList(),
             GameFilter = norm.GameFilter,
             Capture = norm.Capture,
             OptimizeWinws = norm.OptimizeWinws,
@@ -414,8 +432,13 @@ public sealed record NetworkProfileSettings
             : "выкл.";
         parts.Add(mode);
 
-        if (probe.Engines.DesyncRuns && !string.IsNullOrWhiteSpace(probe.PresetName))
-            parts.Add(probe.PresetName);
+        if (probe.Engines.DesyncRuns)
+        {
+            if (probe.OrchestraActive)
+                parts.Add("Оркестратор");
+            else if (!string.IsNullOrWhiteSpace(probe.PresetName))
+                parts.Add(probe.PresetName);
+        }
 
         if (probe.WarpEnabled)
             parts.Add("WARP");

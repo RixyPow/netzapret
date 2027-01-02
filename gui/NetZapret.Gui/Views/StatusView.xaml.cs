@@ -1032,7 +1032,9 @@ public partial class StatusView : UserControl, IConfigRefreshable
         var state = LoadStateCached(SupervisorState.DefaultPath);
         bool running = state is not null && state.IsSupervisorAlive();
 
-        var (presetNote, presetProblem) = PresetNoteOf(settings.PresetName);
+        var (presetNote, presetProblem) = settings.UseOrchestra
+            ? OrchestraNoteOf()
+            : PresetNoteOf(settings.PresetName);
 
         // Ссылки на подписки — пароли, и в окне им не место: показываем лишь
         // счёт и сводное предупреждение из локального запаса. Время файла конфига —
@@ -1150,7 +1152,8 @@ public partial class StatusView : UserControl, IConfigRefreshable
 
         Problem.Visibility = Visibility.Collapsed;
 
-        PresetValue.Text = settings.DescribePreset();
+        PresetCaption.Text = settings.UseOrchestra ? "Десинк" : "Текущий пресет";
+        PresetValue.Text = settings.UseOrchestra ? "Оркестратор" : settings.DescribePreset();
         // Описание пресета — строкой под именем, как до 08.11: в подсказке «i» его
         // не видно, а им пресеты и различают (владелец вернул в тот же день).
         // Беда с пресетом — на том же месте вместо описания.
@@ -2166,6 +2169,30 @@ public partial class StatusView : UserControl, IConfigRefreshable
         return end.Success && end.Index > 0 ? text[..end.Index].TrimEnd() + "." : text;
     }
 
+    private static (long Ticks, string Note) _orchestraNoteCache;
+
+    private static (string Note, string Problem) OrchestraNoteOf()
+    {
+        long now = Environment.TickCount64;
+        var cached = _orchestraNoteCache;
+        if (cached.Ticks != 0 && now - cached.Ticks < 4000)
+            return (cached.Note, string.Empty);
+
+        try
+        {
+            var summary = NetZapret.Zapret.Orchestra.OrchestraStore.ReadSummary();
+            var note = summary.TotalHosts > 0
+                ? $"Автоподбор · закреплено {summary.LockedHosts} из {summary.TotalHosts}"
+                : "Автоподбор стратегий по сайтам";
+            _orchestraNoteCache = (now, note);
+            return (note, string.Empty);
+        }
+        catch (Exception)
+        {
+            return ("Автоподбор стратегий по сайтам", string.Empty);
+        }
+    }
+
     /// <summary>
     /// Выпадающий список пресетов у «Изменить».
     /// </summary>
@@ -2178,13 +2205,15 @@ public partial class StatusView : UserControl, IConfigRefreshable
     {
         PresetMenu.IsEnabled = false;
         string? chosen;
+        bool useOrchestra;
+        bool orchestraSupported;
         IReadOnlyList<string> names;
 
         try
         {
-            (chosen, names) = await Task.Run(() =>
+            (chosen, useOrchestra, orchestraSupported, names) = await Task.Run(() =>
             {
-                var current = AppSettings.Load(AppSettings.DefaultPath).PresetName;
+                var currentSettings = AppSettings.Load(AppSettings.DefaultPath);
                 var presets = NetZapret.Zapret.PresetNewness.Order(
                     new NetZapret.Zapret.PresetReader().Read(NetZapret.Zapret.ZapretPaths.PresetFiles),
                     preset => Path.GetFileNameWithoutExtension(preset.FilePath),
@@ -2192,7 +2221,7 @@ public partial class StatusView : UserControl, IConfigRefreshable
                 IReadOnlyList<string> ordered = presets
                     .Select(preset => Path.GetFileNameWithoutExtension(preset.FilePath))
                     .ToList();
-                return (current, ordered);
+                return (currentSettings.PresetName, currentSettings.UseOrchestra, currentSettings.OrchestraSupported, ordered);
             });
         }
         catch (Exception ex)
@@ -2213,12 +2242,22 @@ public partial class StatusView : UserControl, IConfigRefreshable
         var iconFont = (FontFamily)FindResource("IconFont");
         var accent = (Brush)FindResource("Accent");
 
+        if (orchestraSupported)
+        {
+            var orchItem = new MenuItem { Header = "Оркестратор (автоподбор)" };
+            if (useOrchestra)
+                orchItem.Icon = new TextBlock { Text = "\uE73E", FontFamily = iconFont, Foreground = accent };
+            orchItem.Click += (_, _) => ChooseOrchestra();
+            menu.Items.Add(orchItem);
+            menu.Items.Add(new Separator { Style = (Style)FindResource("MenuLine") });
+        }
+
         foreach (var name in names)
         {
             var item = new MenuItem { Header = name, Tag = name };
 
-            if (string.Equals(name, chosen, StringComparison.OrdinalIgnoreCase))
-                item.Icon = new TextBlock { Text = "", FontFamily = iconFont, Foreground = accent };
+            if (!useOrchestra && string.Equals(name, chosen, StringComparison.OrdinalIgnoreCase))
+                item.Icon = new TextBlock { Text = "\uE73E", FontFamily = iconFont, Foreground = accent };
 
             item.Click += (_, _) => ChoosePreset(name);
             menu.Items.Add(item);
@@ -2226,7 +2265,7 @@ public partial class StatusView : UserControl, IConfigRefreshable
 
         menu.Items.Add(new Separator { Style = (Style)FindResource("MenuLine") });
 
-        var all = new MenuItem { Header = "Все пресеты — раздел «Десинк»" };
+        var all = new MenuItem { Header = "Настроить — раздел «Десинк»" };
         all.Click += (_, _) => Open("desync");
         menu.Items.Add(all);
 
@@ -2531,16 +2570,38 @@ public partial class StatusView : UserControl, IConfigRefreshable
         }
     }
 
+    private void ChooseOrchestra()
+    {
+        try
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            if (settings.DesyncEngine == DesyncEngineMode.Orchestra)
+                return;
+
+            (settings with { DesyncEngine = DesyncEngineMode.Orchestra }).Save(AppSettings.DefaultPath);
+            _orchestraNoteCache = default;
+            Update();
+            this.Offer("Включён оркестратор десинка");
+        }
+        catch (Exception ex)
+        {
+            ShowProblem("Не удалось записать выбор: " + ex.GetBaseException().Message);
+        }
+    }
+
     private void ChoosePreset(string name)
     {
         try
         {
             var settings = AppSettings.Load(AppSettings.DefaultPath);
 
-            if (string.Equals(settings.PresetName, name, StringComparison.OrdinalIgnoreCase))
+            if (settings.DesyncEngine == DesyncEngineMode.Preset
+                && string.Equals(settings.PresetName, name, StringComparison.OrdinalIgnoreCase))
+            {
                 return;
+            }
 
-            (settings with { PresetName = name }).Save(AppSettings.DefaultPath);
+            (settings with { DesyncEngine = DesyncEngineMode.Preset, PresetName = name }).Save(AppSettings.DefaultPath);
 
             Update();
             this.Offer($"Выбран пресет «{name}»");

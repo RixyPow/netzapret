@@ -223,6 +223,20 @@ public static partial class PendingChangesDiff
         AddBool(items, "splitdns.ignore_route_dns", CategorySplitDns, "Игнорировать DNS в маршрутах", a.IgnoreRouteDns, b.IgnoreRouteDns);
 
         // --- Десинк ---
+        if (a.DesyncEngine != b.DesyncEngine)
+        {
+            items.Add(new PendingChange(
+                "desync.engine_mode",
+                CategoryDesync,
+                "Режим десинка",
+                OrchestraDefaults.Word(a.DesyncEngine),
+                OrchestraDefaults.Word(b.DesyncEngine)));
+        }
+
+        AddBool(items, "desync.orchestra_game_udp", CategoryDesync, "Оркестратор: игровой UDP/TCP", a.OrchestraGameUdp, b.OrchestraGameUdp);
+        AddBool(items, "desync.orchestra_direct", CategoryDesync, "Оркестратор: прямой обход загрузок", a.OrchestraDirectBypass, b.OrchestraDirectBypass);
+        AddBool(items, "desync.orchestra_window", CategoryDesync, "Оркестратор: возврат окна (wssize)", a.OrchestraWindowRestore, b.OrchestraWindowRestore);
+
         if (!Eq(a.PresetName, b.PresetName))
         {
             items.Add(new PendingChange(
@@ -586,6 +600,10 @@ public static partial class PendingChangesDiff
             "splitdns.desync_via" => b with { DesyncDnsVia = a.DesyncDnsVia },
             "splitdns.auto_desync_doh" => b with { AutoDesyncDirectDoh = a.AutoDesyncDirectDoh },
             "splitdns.ignore_route_dns" => b with { IgnoreRouteDns = a.IgnoreRouteDns },
+            "desync.engine_mode" => b with { DesyncEngine = a.DesyncEngine },
+            "desync.orchestra_game_udp" => b with { OrchestraGameUdp = a.OrchestraGameUdp },
+            "desync.orchestra_direct" => b with { OrchestraDirectBypass = a.OrchestraDirectBypass },
+            "desync.orchestra_window" => b with { OrchestraWindowRestore = a.OrchestraWindowRestore },
             "desync.preset" => b with { PresetName = a.PresetName },
             "desync.game_filter" => b with { GameFilter = a.GameFilter },
             "desync.optimize" => b with { OptimizeWinws = a.OptimizeWinws },
@@ -682,6 +700,11 @@ public static partial class PendingChangesDiff
             DesyncDnsVia = a.DesyncDnsVia,
             AutoDesyncDirectDoh = a.AutoDesyncDirectDoh,
             IgnoreRouteDns = a.IgnoreRouteDns,
+            DesyncEngine = a.DesyncEngine,
+            OrchestraGameUdp = a.OrchestraGameUdp,
+            OrchestraDirectBypass = a.OrchestraDirectBypass,
+            OrchestraWindowRestore = a.OrchestraWindowRestore,
+            OrchestraTorrentApps = a.OrchestraTorrentApps?.ToList(),
             PresetName = a.PresetName,
             GameFilter = a.GameFilter,
             OptimizeWinws = a.OptimizeWinws,
