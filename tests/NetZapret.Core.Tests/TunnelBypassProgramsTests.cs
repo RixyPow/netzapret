@@ -75,10 +75,27 @@ public sealed class TunnelBypassProgramsTests : IDisposable
         Assert.Equal("UTORRENT.EXE", dupName);
         Assert.True(isDup);
 
-        var invalid = TunnelBypassPrograms.TryAdd(added, "utorrent", out var badName, out bool badDup);
-        Assert.Null(invalid);
-        Assert.Null(badName);
-        Assert.False(badDup);
+        if (OperatingSystem.IsWindows())
+        {
+            var invalid = TunnelBypassPrograms.TryAdd(added, "utorrent", out var badName, out bool badDup);
+            Assert.Null(invalid);
+            Assert.Null(badName);
+            Assert.False(badDup);
+        }
+        else
+        {
+            // На Linux имена программ без .exe допустимы (например, qbittorrent),
+            // но явные Windows-пути без .exe и пустые/служебные имена отклоняются.
+            var linuxAdded = TunnelBypassPrograms.TryAdd(added, "/usr/bin/qbittorrent", out var linuxName, out bool linuxDup);
+            Assert.NotNull(linuxAdded);
+            Assert.Equal("qbittorrent", linuxName);
+            Assert.False(linuxDup);
+
+            var invalidWinPath = TunnelBypassPrograms.TryAdd(added, @"C:\Apps\utorrent", out var badName, out bool badDup);
+            Assert.Null(invalidWinPath);
+            Assert.Null(badName);
+            Assert.False(badDup);
+        }
 
         var removed = TunnelBypassPrograms.Remove(added, "utorrent.exe");
         Assert.Empty(removed.TunnelBypassPrograms);

@@ -1214,7 +1214,8 @@ public static class Doctor
                 + "правила десинка по программам («напрямую» и свой рецепт) будут пропущены. "
                 + "Для VPN в режимах «Туннель» и «Гибрид» правила sing-box по программам работают нативно."));
         }
-        else if (needsApplist && activePreset is not null && WinwsCommandLine.HasConntrackDisabled(activePreset))
+
+        if (needsApplist && activePreset is not null && WinwsCommandLine.HasConntrackDisabled(activePreset))
         {
             checks.Add(Warn($"В выбранном пресете «{activePreset.Name}» выключен conntrack (--ctrack-disable): "
                 + "правила десинка по программам (--applist) не применятся. Выберите другой пресет на вкладке «Десинк»."));
