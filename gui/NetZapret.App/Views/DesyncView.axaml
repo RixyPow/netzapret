@@ -1,0 +1,130 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:NetZapret.App.ViewModels"
+             x:Class="NetZapret.App.Views.DesyncView"
+             x:DataType="vm:DesyncViewModel">
+
+    <StackPanel Spacing="16">
+
+        <Grid ColumnDefinitions="*,Auto">
+            <StackPanel>
+                <TextBlock Classes="title" Text="Десинк" />
+                <TextBlock Classes="caption"
+                           Text="Выбор пресета winws2, игровой фильтр и ширина перехвата"
+                           Margin="0,4,0,0" />
+            </StackPanel>
+            <Button Grid.Column="1" Classes="ghost" Command="{Binding RefreshCommand}" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <PathIcon Data="{StaticResource IconRestart}" Width="14" Height="14" />
+                    <TextBlock Text="Обновить" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+        </Grid>
+
+        <!-- Параметры перехвата и Game Filter. -->
+        <Border Classes="card">
+            <StackPanel Spacing="14">
+                <TextBlock Classes="subtitle" Text="Параметры десинка" />
+
+                <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Margin="0,0,16,0" Spacing="3">
+                        <TextBlock Classes="cardTitle" Text="Game Filter" />
+                        <TextBlock Classes="caption"
+                                   Text="Десинк начала игровых соединений поверх выбранного пресета (TCP/UDP верхние порты)."
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+                    <ToggleButton Grid.Column="1"
+                                  Classes="switch"
+                                  IsChecked="{Binding GameFilter, Mode=TwoWay}" />
+                </Grid>
+
+                <Border Height="1" Background="{DynamicResource Border}" />
+
+                <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Margin="0,0,16,0" Spacing="3">
+                        <TextBlock Classes="cardTitle" Text="Оптимизация winws2" />
+                        <TextBlock Classes="caption"
+                                   Text="Переносить мелкие списки в память и объединять одинаковые доменные профили без правки файлов пресета."
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+                    <ToggleButton Grid.Column="1"
+                                  Classes="switch"
+                                  IsChecked="{Binding OptimizeWinws, Mode=TwoWay}" />
+                </Grid>
+
+                <Border Height="1" Background="{DynamicResource Border}" />
+
+                <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Margin="0,0,16,0" Spacing="3">
+                        <TextBlock Classes="cardTitle" Text="Ширина перехвата" />
+                        <TextBlock Classes="caption" Text="{Binding CaptureHint}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <ComboBox Grid.Column="1"
+                              ItemsSource="{Binding CaptureOptions}"
+                              SelectedItem="{Binding SelectedCaptureOption, Mode=TwoWay}"
+                              MinWidth="260"
+                              VerticalAlignment="Center">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate x:DataType="vm:CaptureWidthOption">
+                                <TextBlock Text="{Binding Title}" />
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <!-- Список пресетов. -->
+        <Border Classes="card">
+            <StackPanel Spacing="12">
+                <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel>
+                        <TextBlock Classes="subtitle" Text="Пресеты" />
+                        <TextBlock Classes="caption" Text="{Binding PresetCountText}" Margin="0,2,0,0" />
+                    </StackPanel>
+                    <Border Grid.Column="1" Classes="badge accent" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding ActivePresetName}" FontSize="12" FontWeight="SemiBold" />
+                    </Border>
+                </Grid>
+
+                <TextBlock Classes="caption"
+                           IsVisible="{Binding !HasPresets}"
+                           Text="Положите файлы пресетов (*.txt) в папку presets/ и нажмите «Обновить»."
+                           TextWrapping="Wrap" />
+
+                <ItemsControl ItemsSource="{Binding Presets}" IsVisible="{Binding HasPresets}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:PresetItemViewModel">
+                            <Button Classes="choiceCard"
+                                    Classes.active="{Binding IsSelected}"
+                                    Command="{Binding SelectCommand}"
+                                    Margin="0,0,0,8">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <StackPanel Spacing="3" Margin="0,0,14,0">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Classes="cardTitle" Text="{Binding Name}" />
+                                            <Border Classes="badge">
+                                                <TextBlock Classes="faint" Text="{Binding SectionCountText}" />
+                                            </Border>
+                                        </StackPanel>
+                                        <TextBlock Classes="caption"
+                                                   Text="{Binding Description}"
+                                                   TextWrapping="Wrap" />
+                                    </StackPanel>
+
+                                    <PathIcon Grid.Column="1"
+                                              Data="{StaticResource IconCheck}"
+                                              Width="18"
+                                              Height="18"
+                                              Foreground="{DynamicResource Accent}"
+                                              IsVisible="{Binding IsSelected}"
+                                              VerticalAlignment="Center" />
+                                </Grid>
+                            </Button>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

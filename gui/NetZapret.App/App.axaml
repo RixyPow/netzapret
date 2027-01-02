@@ -1,0 +1,54 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:NetZapret.App"
+             xmlns:conv="using:NetZapret.App.Converters"
+             x:Class="NetZapret.App.App"
+             RequestedThemeVariant="Dark">
+
+    <Application.DataTemplates>
+        <local:ViewLocator />
+    </Application.DataTemplates>
+
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceInclude Source="avares://NetZapret.App/Theme/Icons.axaml" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <!-- Запасные токены тёмной темы до вызова AppTheme.Apply. -->
+            <Color x:Key="BackdropColor">#FF0D1117</Color>
+            <Color x:Key="AccentColor">#FF3FB950</Color>
+            <Color x:Key="MutedColor">#FF8B949E</Color>
+            <Color x:Key="DangerColor">#FFF85149</Color>
+            <Color x:Key="WarnColor">#FFD29922</Color>
+
+            <SolidColorBrush x:Key="Backdrop" Color="#FF0D1117" />
+            <SolidColorBrush x:Key="Surface" Color="#FF161B22" />
+            <SolidColorBrush x:Key="Raised" Color="#FF1C2128" />
+            <SolidColorBrush x:Key="Border" Color="#FF30363D" />
+            <SolidColorBrush x:Key="Text" Color="#FFE6EDF3" />
+            <SolidColorBrush x:Key="Muted" Color="#FF8B949E" />
+            <SolidColorBrush x:Key="Faint" Color="#FF6E7681" />
+            <SolidColorBrush x:Key="Accent" Color="#FF3FB950" />
+            <SolidColorBrush x:Key="AccentDim" Color="#FF2EA043" />
+            <SolidColorBrush x:Key="AccentFill" Color="#FF2EA043" />
+            <SolidColorBrush x:Key="OnAccent" Color="#FF06110A" />
+            <SolidColorBrush x:Key="Danger" Color="#FFF85149" />
+            <SolidColorBrush x:Key="Warn" Color="#FFD29922" />
+            <SolidColorBrush x:Key="WarnFill" Color="#FFD29922" />
+            <SolidColorBrush x:Key="LogoTop" Color="#FF2EA043" />
+            <SolidColorBrush x:Key="LogoBand" Color="#FF0D1117" />
+            <SolidColorBrush x:Key="LogoBottom" Color="#FFE6EDF3" />
+
+            <FontFamily x:Key="UiFont">avares://NetZapret.App/Assets/fonts/manrope#Manrope</FontFamily>
+            <FontFamily x:Key="MonoFont">monospace</FontFamily>
+
+            <conv:IconKeyConverter x:Key="IconKeyToGeometry" />
+        </ResourceDictionary>
+    </Application.Resources>
+
+    <Application.Styles>
+        <FluentTheme />
+        <StyleInclude Source="avares://NetZapret.App/Theme/Styles.axaml" />
+    </Application.Styles>
+</Application>

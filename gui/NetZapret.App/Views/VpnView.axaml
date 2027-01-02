@@ -1,0 +1,118 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:NetZapret.App.ViewModels"
+             x:Class="NetZapret.App.Views.VpnView"
+             x:DataType="vm:VpnViewModel">
+
+    <StackPanel Spacing="16">
+
+        <Grid ColumnDefinitions="*,Auto">
+            <StackPanel>
+                <TextBlock Classes="title" Text="VPN" />
+                <TextBlock Classes="caption"
+                           Text="Подписки туннеля и параметры защиты соединения"
+                           Margin="0,4,0,0" />
+            </StackPanel>
+            <Button Grid.Column="1" Classes="ghost" Command="{Binding RefreshCommand}" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <PathIcon Data="{StaticResource IconRestart}" Width="14" Height="14" />
+                    <TextBlock Text="Обновить" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+        </Grid>
+
+        <!-- Список подписок (строго без URL и секретов). -->
+        <Border Classes="card">
+            <StackPanel Spacing="12">
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Classes="subtitle" Text="Подписки" />
+                    <TextBlock Grid.Column="1" Classes="caption" Text="{Binding SubscriptionsSummary}" VerticalAlignment="Center" />
+                </Grid>
+
+                <TextBlock Classes="caption"
+                           IsVisible="{Binding !HasSubscriptions}"
+                           Text="Подписки не добавлены. Ссылки подписок и ключи хранятся в config/subscriptions.json и не отображаются на экране."
+                           TextWrapping="Wrap" />
+
+                <ItemsControl ItemsSource="{Binding Subscriptions}" IsVisible="{Binding HasSubscriptions}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:SubscriptionItemViewModel">
+                            <Border Classes="subtleCard" Margin="0,0,0,8">
+                                <Grid ColumnDefinitions="Auto,*,Auto">
+                                    <Border Classes="iconTile" Margin="0,0,12,0">
+                                        <PathIcon Data="{StaticResource IconVpn}"
+                                                  Width="18"
+                                                  Height="18"
+                                                  Foreground="{DynamicResource Accent}" />
+                                    </Border>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Classes="cardTitle" Text="{Binding Name}" />
+                                        <TextBlock Classes="caption" Text="{Binding StateText}" />
+                                    </StackPanel>
+                                    <ToggleButton Grid.Column="2"
+                                                  Classes="switch"
+                                                  IsChecked="{Binding InPool, Mode=TwoWay}" />
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <Border Classes="subtleCard" IsVisible="{Binding HasKeysNote}">
+                    <TextBlock Classes="caption" Text="{Binding KeysNote}" TextWrapping="Wrap" />
+                </Border>
+            </StackPanel>
+        </Border>
+
+        <!-- Переключатели WARP, Kill Switch и защиты DNS. -->
+        <Border Classes="card">
+            <StackPanel Spacing="14">
+                <TextBlock Classes="subtitle" Text="Защита и путь туннеля" />
+
+                <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Margin="0,0,16,0" Spacing="3">
+                        <TextBlock Classes="cardTitle" Text="Cloudflare WARP" />
+                        <TextBlock Classes="caption"
+                                   Text="Использовать WARP вместо серверов подписок. Включённый WARP ставит подписки на паузу."
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+                    <ToggleButton Grid.Column="1"
+                                  Classes="switch"
+                                  IsChecked="{Binding WarpEnabled, Mode=TwoWay}" />
+                </Grid>
+
+                <Border Height="1" Background="{DynamicResource Border}" />
+
+                <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Margin="0,0,16,0" Spacing="3">
+                        <TextBlock Classes="cardTitle" Text="Kill Switch" />
+                        <TextBlock Classes="caption"
+                                   Text="В режиме «Туннель» блокировать трафик мимо VPN, чтобы домашний адрес не ушёл при падении выхода."
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+                    <ToggleButton Grid.Column="1"
+                                  Classes="switch"
+                                  IsChecked="{Binding KillSwitch, Mode=TwoWay}" />
+                </Grid>
+
+                <Border Height="1" Background="{DynamicResource Border}" />
+
+                <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Margin="0,0,16,0" Spacing="3">
+                        <TextBlock Classes="cardTitle" Text="Защита от утечки DNS" />
+                        <TextBlock Classes="caption"
+                                   Text="Блокировать прямые запросы на порт 53 мимо TUN при работающем движке туннеля или DNS-движке."
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+                    <ToggleButton Grid.Column="1"
+                                  Classes="switch"
+                                  IsChecked="{Binding DnsLeakGuard, Mode=TwoWay}" />
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <Border Classes="subtleCard">
+            <TextBlock Classes="caption" Text="{Binding StatusNote}" TextWrapping="Wrap" />
+        </Border>
+    </StackPanel>
+</UserControl>

@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Кроссплатформенное десктопное окно NetZapret на Avalonia 12 (чистый net10.0,
+    без зависимостей от Windows и проприетарных шрифтов). Собирается решением
+    gui/NetZapret.App.sln и не затрагивает существующее WPF-окно gui/NetZapret.Gui.
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>NetZapret.App</AssemblyName>
+    <RootNamespace>NetZapret.App</RootNamespace>
+    <StartupObject>NetZapret.App.Program</StartupObject>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Нужны данные локализации для сортировки кириллицы и отображения флагов/Юникода. -->
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.1.4" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.1.4" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.4" />
+    <PackageReference Include="Avalonia.Skia" Version="12.1.4" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\NetZapret.Core\NetZapret.Core.csproj" />
+    <ProjectReference Include="..\..\src\NetZapret.Subscriptions\NetZapret.Subscriptions.csproj" />
+    <ProjectReference Include="..\..\src\NetZapret.Proxy\NetZapret.Proxy.csproj" />
+    <ProjectReference Include="..\..\src\NetZapret.Zapret\NetZapret.Zapret.csproj" />
+    <ProjectReference Include="..\..\src\NetZapret.Supervisor\NetZapret.Supervisor.csproj" />
+  </ItemGroup>
+
+  <!--
+    Встроенный шрифт Manrope (SIL OFL 1.1) — ссылкой на файлы из репозитория без дублирования,
+    чтобы интерфейс выглядел одинаково на Windows и Linux без системных проприетарных шрифтов.
+  -->
+  <ItemGroup>
+    <AvaloniaResource Include="..\..\gui\NetZapret.Gui\Assets\fonts\manrope\*.ttf"
+                      Link="Assets\fonts\manrope\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="NetZapret.App.Tests" />
+  </ItemGroup>
+
+</Project>

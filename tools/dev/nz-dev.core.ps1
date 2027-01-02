@@ -5,7 +5,7 @@ Set-StrictMode -Version Latest
 
 function Get-NetZapretProcessNames {
     # Полный список процессов, которые удерживают файлы в build\, драйверы WinDivert/Wintun или порты.
-    return @('NetZapret', 'sing-box', 'winws2', 'dnscrypt-proxy', 'tg-ws-proxy')
+    return @('NetZapret', 'NetZapret.App', 'sing-box', 'winws2', 'dnscrypt-proxy', 'tg-ws-proxy')
 }
 
 function Get-CanonicalPath {
@@ -572,8 +572,8 @@ function Test-SupervisorStateAlive {
     if (-not $proc -or $proc.HasExited) {
         return $false
     }
-    # Имя процесса должно совпадать с NetZapret, чтобы переиспользованный ОС PID другого процесса не дал ложный «жив».
-    if ($proc.ProcessName -ine 'NetZapret') {
+    # Имя процесса должно совпадать с NetZapret или NetZapret.App, чтобы переиспользованный ОС PID другого процесса не дал ложный «жив».
+    if ($proc.ProcessName -ine 'NetZapret' -and $proc.ProcessName -ine 'NetZapret.App') {
         return $false
     }
     # Повторяем проверку SupervisorState.IsSupervisorAlive() из C#: если процесс стартовал позже снимка, PID переиспользован.
@@ -789,12 +789,12 @@ function Get-InstanceHealth {
     $guiAlive = $false
     if ($ExpectedGuiPid -gt 0) {
         $gp = Get-Process -Id $ExpectedGuiPid -ErrorAction SilentlyContinue
-        $guiAlive = ($null -ne $gp -and (-not $gp.HasExited) -and ($gp.ProcessName -ieq 'NetZapret'))
+        $guiAlive = ($null -ne $gp -and (-not $gp.HasExited) -and ($gp.ProcessName -ieq 'NetZapret' -or $gp.ProcessName -ieq 'NetZapret.App'))
     }
     if (-not $guiAlive) {
         # Резервная проверка по пути exe переживает самоперезапуск окна (например, после обновления мода).
         $expectedCanon = Get-CanonicalPath $ExePath
-        foreach ($p in @(Get-Process -Name 'NetZapret' -ErrorAction SilentlyContinue)) {
+        foreach ($p in @(Get-Process -Name 'NetZapret', 'NetZapret.App' -ErrorAction SilentlyContinue)) {
             if (-not [string]::IsNullOrEmpty($p.Path)) {
                 if ((Get-CanonicalPath $p.Path).Equals($expectedCanon, [System.StringComparison]::OrdinalIgnoreCase)) {
                     $guiAlive = $true

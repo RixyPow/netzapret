@@ -1,0 +1,106 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:NetZapret.App.ViewModels"
+             x:Class="NetZapret.App.Views.DiagnosticsView"
+             x:DataType="vm:DiagnosticsViewModel">
+
+    <StackPanel Spacing="16">
+
+        <Grid ColumnDefinitions="*,Auto">
+            <StackPanel>
+                <TextBlock Classes="title" Text="Диагностика" />
+                <TextBlock Classes="caption"
+                           Text="Сведения о платформе, путях AppPaths и состоянии служб супервизора"
+                           Margin="0,4,0,0" />
+            </StackPanel>
+            <Button Grid.Column="1" Classes="ghost" Command="{Binding RefreshCommand}" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <PathIcon Data="{StaticResource IconRestart}" Width="14" Height="14" />
+                    <TextBlock Text="Обновить" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+        </Grid>
+
+        <!-- Среда выполнения и рабочие каталоги. -->
+        <Border Classes="card">
+            <StackPanel Spacing="12">
+                <TextBlock Classes="subtitle" Text="Среда и каталоги" />
+
+                <Grid ColumnDefinitions="180,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+                    <TextBlock Grid.Row="0" Grid.Column="0" Classes="caption" Text="Версия NetZapret" Margin="0,0,12,8" />
+                    <TextBlock Grid.Row="0" Grid.Column="1" Classes="mono" Text="{Binding AppVersion}" Margin="0,0,0,8" />
+
+                    <TextBlock Grid.Row="1" Grid.Column="0" Classes="caption" Text="Среда .NET" Margin="0,0,12,8" />
+                    <TextBlock Grid.Row="1" Grid.Column="1" Classes="mono" Text="{Binding DotNetVersion}" Margin="0,0,0,8" />
+
+                    <TextBlock Grid.Row="2" Grid.Column="0" Classes="caption" Text="Операционная система" Margin="0,0,12,8" />
+                    <TextBlock Grid.Row="2" Grid.Column="1" Classes="mono" Text="{Binding OsDescription}" TextWrapping="Wrap" Margin="0,0,0,8" />
+
+                    <TextBlock Grid.Row="3" Grid.Column="0" Classes="caption" Text="Архитектура" Margin="0,0,12,8" />
+                    <TextBlock Grid.Row="3" Grid.Column="1" Classes="mono" Text="{Binding Architecture}" Margin="0,0,0,8" />
+
+                    <TextBlock Grid.Row="4" Grid.Column="0" Classes="caption" Text="Каталог программы" Margin="0,0,12,8" />
+                    <TextBlock Grid.Row="4" Grid.Column="1" Classes="mono" Text="{Binding ProgramDirectory}" TextWrapping="Wrap" Margin="0,0,0,8" />
+
+                    <TextBlock Grid.Row="5" Grid.Column="0" Classes="caption" Text="Конфиги (config)" Margin="0,0,12,8" />
+                    <TextBlock Grid.Row="5" Grid.Column="1" Classes="mono" Text="{Binding ConfigDirectory}" TextWrapping="Wrap" Margin="0,0,0,8" />
+
+                    <TextBlock Grid.Row="6" Grid.Column="0" Classes="caption" Text="Состояние (runtime)" Margin="0,0,12,8" />
+                    <TextBlock Grid.Row="6" Grid.Column="1" Classes="mono" Text="{Binding RuntimeDirectory}" TextWrapping="Wrap" Margin="0,0,0,8" />
+
+                    <TextBlock Grid.Row="7" Grid.Column="0" Classes="caption" Text="Журналы (logs)" Margin="0,0,12,0" />
+                    <TextBlock Grid.Row="7" Grid.Column="1" Classes="mono" Text="{Binding LogsDirectory}" TextWrapping="Wrap" />
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <!-- Службы супервизора. -->
+        <Border Classes="card">
+            <StackPanel Spacing="12">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                    <Ellipse Classes="statusDot"
+                             Classes.active="{Binding IsSupervisorRunning}"
+                             Margin="0,0,10,0" />
+                    <TextBlock Grid.Column="1" Classes="subtitle" Text="Службы супервизора" />
+                    <TextBlock Grid.Column="2" Classes="caption" Text="{Binding SupervisorSummary}" VerticalAlignment="Center" />
+                </Grid>
+
+                <TextBlock Classes="caption"
+                           IsVisible="{Binding !HasServices}"
+                           Text="Активных служб нет. Запустите движки на вкладке «Главная», чтобы увидеть состояние процессов."
+                           TextWrapping="Wrap" />
+
+                <ItemsControl ItemsSource="{Binding Services}" IsVisible="{Binding HasServices}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:ServiceRowViewModel">
+                            <Border Classes="subtleCard" Margin="0,0,0,8">
+                                <Grid ColumnDefinitions="Auto,*,Auto">
+                                    <Ellipse Classes="statusDot"
+                                             Classes.active="{Binding IsHealthy}"
+                                             Classes.warn="{Binding IsDegraded}"
+                                             Classes.danger="{Binding IsFaulted}"
+                                             Margin="0,0,12,0" />
+
+                                    <StackPanel Grid.Column="1" Spacing="2" Margin="0,0,14,0">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Classes="cardTitle" Text="{Binding Name}" />
+                                            <Border Classes="badge">
+                                                <TextBlock Classes="faint" Text="{Binding HealthWord}" />
+                                            </Border>
+                                        </StackPanel>
+                                        <TextBlock Classes="caption" Text="{Binding StatusDetail}" TextWrapping="Wrap" />
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Classes="mono" Text="{Binding PidText}" HorizontalAlignment="Right" />
+                                        <TextBlock Classes="faint" Text="{Binding RestartsText}" HorizontalAlignment="Right" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

@@ -1,0 +1,50 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:sys="using:System"
+             xmlns:vm="using:NetZapret.App.ViewModels"
+             x:Class="NetZapret.App.Views.SectionPlaceholderView"
+             x:DataType="vm:SectionPlaceholderViewModel">
+
+    <StackPanel Spacing="16">
+
+        <StackPanel Orientation="Horizontal" Spacing="12">
+            <TextBlock Classes="title" Text="{Binding PageTitle}" VerticalAlignment="Center" />
+            <Border Classes="badge accent" VerticalAlignment="Center">
+                <TextBlock Text="{Binding WaveBadge}" FontSize="12" FontWeight="SemiBold" />
+            </Border>
+        </StackPanel>
+
+        <Border Classes="card">
+            <StackPanel Spacing="16">
+                <Grid ColumnDefinitions="Auto,*">
+                    <Border Classes="iconTile" Width="48" Height="48" Margin="0,0,16,0">
+                        <PathIcon Data="{Binding IconKey, Converter={StaticResource IconKeyToGeometry}}"
+                                  Width="22"
+                                  Height="22"
+                                  Foreground="{DynamicResource Accent}" />
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
+                        <TextBlock Classes="subtitle" Text="Раздел готовится к переносу" />
+                        <TextBlock Classes="caption" Text="{Binding Description}" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Grid>
+
+                <Border Height="1" Background="{DynamicResource Border}" />
+
+                <StackPanel Spacing="8">
+                    <TextBlock Classes="cardTitle" Text="Что войдёт на этом этапе" />
+                    <ItemsControl ItemsSource="{Binding PlannedItems}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="sys:String">
+                                <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,0,0,6">
+                                    <Ellipse Classes="statusDot active" />
+                                    <TextBlock Text="{Binding}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

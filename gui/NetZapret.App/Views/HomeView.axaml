@@ -1,0 +1,243 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:NetZapret.App.ViewModels"
+             xmlns:ctrl="using:NetZapret.App.Controls"
+             x:Class="NetZapret.App.Views.HomeView"
+             x:DataType="vm:HomeViewModel">
+
+    <StackPanel Spacing="16">
+
+        <!-- Заголовок раздела. -->
+        <Grid ColumnDefinitions="*,Auto">
+            <StackPanel>
+                <TextBlock Classes="title" Text="Главная" />
+                <TextBlock Classes="caption"
+                           Text="Управление движками обхода и режимом маршрутизации"
+                           Margin="0,4,0,0" />
+            </StackPanel>
+            <Button Grid.Column="1"
+                    Classes="ghost"
+                    Command="{Binding RefreshCommand}"
+                    VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <PathIcon Data="{StaticResource IconRestart}" Width="14" Height="14" />
+                    <TextBlock Text="Обновить" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+        </Grid>
+
+        <!-- Карточка состояния с живым Skia-фоном. -->
+        <Border Classes="card" Padding="0" MinHeight="136">
+            <Grid>
+                <ctrl:TunnelWaveControl IsActive="{Binding IsRunning}" IsHitTestVisible="False" />
+
+                <Grid Margin="22,18" ColumnDefinitions="*,Auto">
+                    <Border Background="{DynamicResource Raised}"
+                            BorderBrush="{DynamicResource Border}"
+                            BorderThickness="1.5"
+                            CornerRadius="12"
+                            Padding="16,14"
+                            HorizontalAlignment="Left"
+                            VerticalAlignment="Center"
+                            MinWidth="310">
+                        <Grid ColumnDefinitions="Auto,*">
+                            <Border Width="54"
+                                    Height="54"
+                                    CornerRadius="27"
+                                    Background="{DynamicResource Surface}"
+                                    BorderBrush="{DynamicResource Accent}"
+                                    BorderThickness="2.5"
+                                    Margin="0,0,16,0"
+                                    VerticalAlignment="Center">
+                                <PathIcon Data="{StaticResource IconPower}"
+                                          Width="24"
+                                          Height="24"
+                                          Foreground="{DynamicResource Accent}" />
+                            </Border>
+
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
+                                <TextBlock Text="{Binding StateHeadline}"
+                                           FontSize="20"
+                                           FontWeight="SemiBold" />
+                                <TextBlock Classes="caption"
+                                           Text="{Binding StateDetail}"
+                                           TextWrapping="Wrap"
+                                           MaxWidth="360" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <!-- Кнопки управления движками. -->
+                    <StackPanel Grid.Column="1"
+                                VerticalAlignment="Center"
+                                Spacing="10"
+                                MinWidth="240"
+                                Margin="18,0,0,0">
+                        <Button Classes="primary"
+                                Command="{Binding StartCommand}"
+                                IsVisible="{Binding !IsRunning}"
+                                Height="44"
+                                HorizontalAlignment="Stretch">
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <PathIcon Data="{StaticResource IconPlay}"
+                                          Width="15"
+                                          Height="15"
+                                          Foreground="{DynamicResource OnAccent}" />
+                                <TextBlock Text="Запустить"
+                                           FontSize="15"
+                                           FontWeight="SemiBold"
+                                           Foreground="{DynamicResource OnAccent}"
+                                           VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+
+                        <Button Classes="danger"
+                                Command="{Binding StopCommand}"
+                                IsVisible="{Binding IsRunning}"
+                                Height="44"
+                                HorizontalAlignment="Stretch">
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <PathIcon Data="{StaticResource IconStop}"
+                                          Width="14"
+                                          Height="14"
+                                          Foreground="White" />
+                                <TextBlock Text="Остановить"
+                                           FontSize="15"
+                                           FontWeight="SemiBold"
+                                           Foreground="White"
+                                           VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+
+                        <Button Classes="ghost"
+                                Command="{Binding RestartCommand}"
+                                HorizontalAlignment="Stretch">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <PathIcon Data="{StaticResource IconRestart}" Width="14" Height="14" />
+                                <TextBlock Text="Перезапустить" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Grid>
+        </Border>
+
+        <!-- Выбор режима работы: Десинк / Туннель / Гибрид. -->
+        <Border Classes="card">
+            <StackPanel Spacing="12">
+                <TextBlock Classes="caption" Text="Режим работы NetZapret" />
+
+                <Grid ColumnDefinitions="*,10,*,10,*">
+                    <Button Grid.Column="0"
+                            Classes="mode"
+                            Classes.active="{Binding IsDesyncMode}"
+                            Command="{Binding SelectDesyncModeCommand}">
+                        <StackPanel Orientation="Horizontal" Spacing="9">
+                            <PathIcon Data="{StaticResource IconDesync}"
+                                      Width="16"
+                                      Height="16"
+                                      Foreground="{DynamicResource Accent}" />
+                            <TextBlock Text="Десинк" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button Grid.Column="2"
+                            Classes="mode"
+                            Classes.active="{Binding IsTunnelMode}"
+                            Command="{Binding SelectTunnelModeCommand}">
+                        <StackPanel Orientation="Horizontal" Spacing="9">
+                            <PathIcon Data="{StaticResource IconVpn}"
+                                      Width="16"
+                                      Height="16"
+                                      Foreground="{DynamicResource Accent}" />
+                            <TextBlock Text="Туннель" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button Grid.Column="4"
+                            Classes="mode"
+                            Classes.active="{Binding IsHybridMode}"
+                            Command="{Binding SelectHybridModeCommand}">
+                        <StackPanel Orientation="Horizontal" Spacing="9">
+                            <PathIcon Data="{StaticResource IconHybrid}"
+                                      Width="16"
+                                      Height="16"
+                                      Foreground="{DynamicResource Accent}" />
+                            <TextBlock Text="Гибрид" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+
+                <Grid ColumnDefinitions="*,Auto" Margin="2,2,2,0">
+                    <TextBlock Classes="caption"
+                               Text="{Binding ModeDescription}"
+                               TextWrapping="Wrap"
+                               VerticalAlignment="Center"
+                               Margin="0,0,16,0" />
+
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Ellipse Classes="statusDot" Classes.active="{Binding IsDesyncRunning}" />
+                            <TextBlock Text="Десинк:" FontSize="12" />
+                            <TextBlock Classes="caption" Text="{Binding DesyncStatusText}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Ellipse Classes="statusDot" Classes.active="{Binding IsTunnelRunning}" />
+                            <TextBlock Text="Туннель:" FontSize="12" />
+                            <TextBlock Classes="caption" Text="{Binding TunnelStatusText}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <!-- Сводка активного пресета, подписок и DNS. -->
+        <Grid ColumnDefinitions="*,14,*">
+            <Border Grid.Column="0" Classes="card">
+                <StackPanel Spacing="12">
+                    <TextBlock Classes="caption" Text="Активный пресет десинка" />
+                    <Grid ColumnDefinitions="Auto,*">
+                        <Border Classes="iconTile" Margin="0,0,14,0">
+                            <PathIcon Data="{StaticResource IconDesync}"
+                                      Width="18"
+                                      Height="18"
+                                      Foreground="{DynamicResource Accent}" />
+                        </Border>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
+                            <TextBlock Classes="cardTitle"
+                                       Text="{Binding PresetName}"
+                                       TextTrimming="CharacterEllipsis" />
+                            <TextBlock Classes="caption"
+                                       Text="{Binding PresetDetail}"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Column="2" Classes="card">
+                <StackPanel Spacing="10">
+                    <TextBlock Classes="caption" Text="Параметры подключения" />
+                    <Grid ColumnDefinitions="24,Auto,*" RowDefinitions="Auto,Auto,Auto">
+                        <PathIcon Grid.Row="0" Grid.Column="0" Data="{StaticResource IconVpn}" Width="14" Height="14" Foreground="{DynamicResource Muted}" Margin="0,0,0,8" />
+                        <TextBlock Grid.Row="0" Grid.Column="1" Classes="caption" Text="Сервер" Margin="0,0,14,8" VerticalAlignment="Center" />
+                        <TextBlock Grid.Row="0" Grid.Column="2" Text="{Binding ServerSummary}" Margin="0,0,0,8" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+
+                        <PathIcon Grid.Row="1" Grid.Column="0" Data="{StaticResource IconDns}" Width="14" Height="14" Foreground="{DynamicResource Muted}" Margin="0,0,0,8" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Classes="caption" Text="DNS" Margin="0,0,14,8" VerticalAlignment="Center" />
+                        <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding DnsSummary}" Margin="0,0,0,8" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+
+                        <PathIcon Grid.Row="2" Grid.Column="0" Data="{StaticResource IconHosts}" Width="14" Height="14" Foreground="{DynamicResource Muted}" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Classes="caption" Text="Подписки" Margin="0,0,14,0" VerticalAlignment="Center" />
+                        <TextBlock Grid.Row="2" Grid.Column="2" Text="{Binding SubscriptionsSummary}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- Последний отклик операции (если есть). -->
+        <Border Classes="subtleCard" IsVisible="{Binding HasLastActionMessage}">
+            <TextBlock Classes="caption" Text="{Binding LastActionMessage}" TextWrapping="Wrap" />
+        </Border>
+    </StackPanel>
+</UserControl>

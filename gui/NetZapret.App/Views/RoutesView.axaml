@@ -1,0 +1,134 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:NetZapret.App.ViewModels"
+             x:Class="NetZapret.App.Views.RoutesView"
+             x:DataType="vm:RoutesViewModel">
+
+    <StackPanel Spacing="16">
+
+        <Grid ColumnDefinitions="*,Auto">
+            <StackPanel>
+                <TextBlock Classes="title" Text="Маршруты" />
+                <TextBlock Classes="caption"
+                           Text="Сетевые профили и поиск по правилам пользовательского и базового слоёв"
+                           Margin="0,4,0,0" />
+            </StackPanel>
+            <Button Grid.Column="1" Classes="ghost" Command="{Binding RefreshCommand}" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <PathIcon Data="{StaticResource IconRestart}" Width="14" Height="14" />
+                    <TextBlock Text="Обновить" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+        </Grid>
+
+        <!-- Сетевые профили. -->
+        <Border Classes="card">
+            <StackPanel Spacing="12">
+                <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <PathIcon Data="{StaticResource IconProfile}"
+                                  Width="16"
+                                  Height="16"
+                                  Foreground="{DynamicResource Accent}" />
+                        <TextBlock Classes="subtitle" Text="Сетевые профили" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <Border Grid.Column="1" Classes="badge accent" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding ActiveProfileName}" FontSize="12" FontWeight="SemiBold" />
+                    </Border>
+                </Grid>
+
+                <ItemsControl ItemsSource="{Binding Profiles}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <WrapPanel Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:ProfileItemViewModel">
+                            <Button Classes="choiceCard"
+                                    Classes.active="{Binding IsActive}"
+                                    Command="{Binding SelectCommand}"
+                                    MinWidth="210"
+                                    Margin="0,0,10,10">
+                                <StackPanel Spacing="4">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Classes="cardTitle" Text="{Binding Name}" />
+                                        <TextBlock Grid.Column="1" Classes="faint" Text="{Binding RulesCountText}" Margin="10,0,0,0" VerticalAlignment="Center" />
+                                    </Grid>
+                                    <TextBlock Classes="caption"
+                                               Text="{Binding SummaryText}"
+                                               TextTrimming="CharacterEllipsis"
+                                               MaxWidth="260" />
+                                </StackPanel>
+                            </Button>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </Border>
+
+        <!-- Поиск и список правил. -->
+        <Border Classes="card">
+            <StackPanel Spacing="12">
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Classes="subtitle" Text="Правила маршрутизации" />
+                    <TextBlock Grid.Column="1" Classes="caption" Text="{Binding RoutesSummary}" VerticalAlignment="Center" />
+                </Grid>
+
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBox Classes="search"
+                             Text="{Binding SearchQuery, Mode=TwoWay}"
+                             PlaceholderText="Поиск по домену, процессу, списку, режиму или рецепту…" />
+                    <Button Grid.Column="1"
+                            Classes="ghost"
+                            Command="{Binding ClearSearchCommand}"
+                            IsVisible="{Binding HasSearchQuery}"
+                            Margin="10,0,0,0"
+                            Content="Сбросить" />
+                </Grid>
+
+                <TextBlock Classes="caption"
+                           IsVisible="{Binding !HasRoutes}"
+                           Text="По текущему запросу правила не найдены."
+                           Margin="2,6,0,4" />
+
+                <ItemsControl ItemsSource="{Binding FilteredRoutes}" IsVisible="{Binding HasRoutes}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:RouteRowViewModel">
+                            <Border Classes="subtleCard" Margin="0,0,0,6">
+                                <Grid ColumnDefinitions="118,*,Auto,Auto">
+                                    <TextBlock Grid.Column="0"
+                                               Classes="caption"
+                                               Text="{Binding MatchLabel}"
+                                               VerticalAlignment="Center" />
+
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2" Margin="0,0,12,0">
+                                        <TextBlock Classes="mono"
+                                                   Text="{Binding Value}"
+                                                   TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Classes="faint"
+                                                   IsVisible="{Binding HasDetails}"
+                                                   Text="{Binding DetailsText}"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+
+                                    <Border Grid.Column="2" Classes="badge" Margin="0,0,8,0" VerticalAlignment="Center">
+                                        <TextBlock Classes="faint" Text="{Binding SourceLabel}" />
+                                    </Border>
+
+                                    <Border Grid.Column="3"
+                                            Classes="badge"
+                                            Classes.accent="{Binding IsProxy}"
+                                            Classes.warn="{Binding IsDesync}"
+                                            VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding ModeLabel}" FontSize="12" FontWeight="SemiBold" />
+                                    </Border>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

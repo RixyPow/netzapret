@@ -85,6 +85,9 @@
 # Собрать Debug, переключиться на форк и открыть окно
 .\tools\dev\nz-dev.cmd -Target fork -Configuration Debug -Mode window
 
+# Собрать и запустить кроссплатформенное окно Avalonia 12 (NetZapret.App) вместо WPF
+.\tools\dev\nz-dev.cmd -Target fork -Ui avalonia -Mode window
+
 # Переключиться без повторной сборки (использовать уже собранные bin\)
 .\tools\dev\nz-dev.cmd -Target fork -NoBuild -Mode window
 

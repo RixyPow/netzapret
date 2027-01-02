@@ -12,6 +12,9 @@ param(
     [ValidateSet('tray', 'window')]
     [string]$Mode = 'tray',
 
+    [ValidateSet('wpf', 'avalonia')]
+    [string]$Ui = 'wpf',
+
     [string]$ProdDir = '',
     [string]$ForkRoot = '',
     [string]$StateFile = '',
@@ -167,10 +170,32 @@ function Get-GitSummary {
     }
 }
 
+function Get-ForkExePath {
+    param(
+        [Parameter(Mandatory = $true)][string]$ForkPath,
+        [ValidateSet('wpf', 'avalonia')][string]$UiKind = 'wpf'
+    )
+    $exeName = if ($UiKind -eq 'avalonia') { 'NetZapret.App.exe' } else { 'NetZapret.exe' }
+    return (Join-Path (Join-Path $ForkPath 'build') $exeName)
+}
+
+function Get-ForkUiOutDir {
+    param(
+        [Parameter(Mandatory = $true)][string]$ForkPath,
+        [Parameter(Mandatory = $true)][string]$Config,
+        [ValidateSet('wpf', 'avalonia')][string]$UiKind = 'wpf'
+    )
+    if ($UiKind -eq 'avalonia') {
+        return (Join-Path (Join-Path (Join-Path (Join-Path $ForkPath 'gui') 'NetZapret.App') 'bin') (Join-Path $Config 'net10.0'))
+    }
+    return (Join-Path (Join-Path (Join-Path (Join-Path $ForkPath 'gui') 'NetZapret.Gui') 'bin') (Join-Path $Config 'net10.0-windows'))
+}
+
 function Invoke-ForkBuild {
     param(
         [Parameter(Mandatory = $true)][string]$ForkPath,
-        [Parameter(Mandatory = $true)][string]$Config
+        [Parameter(Mandatory = $true)][string]$Config,
+        [ValidateSet('wpf', 'avalonia')][string]$UiKind = 'wpf'
     )
     $dotnet = Resolve-DotNetExe
     Write-Host ("[1/5] Сборка ядра и nz ({0}), пока Prod остаётся в сети..." -f $Config)
@@ -179,24 +204,31 @@ function Invoke-ForkBuild {
         throw "Сборка ядра завершилась с ошибкой (код $LASTEXITCODE). Prod не останавливался."
     }
 
-    Write-Host ("[1/5] Сборка окна GUI ({0})..." -f $Config)
-    & $dotnet build (Join-Path (Join-Path $ForkPath 'gui') 'NetZapret.Gui.sln') -c $Config --nologo -v minimal
+    if ($UiKind -eq 'avalonia') {
+        Write-Host ("[1/5] Сборка окна Avalonia — NetZapret.App ({0})..." -f $Config)
+        & $dotnet build (Join-Path (Join-Path $ForkPath 'gui') 'NetZapret.App.sln') -c $Config --nologo -v minimal
+    }
+    else {
+        Write-Host ("[1/5] Сборка окна GUI ({0})..." -f $Config)
+        & $dotnet build (Join-Path (Join-Path $ForkPath 'gui') 'NetZapret.Gui.sln') -c $Config --nologo -v minimal
+    }
     if ($LASTEXITCODE -ne 0) {
-        throw "Сборка GUI завершилась с ошибкой (код $LASTEXITCODE). Prod не останавливался."
+        throw "Сборка GUI ($UiKind) завершилась с ошибкой (код $LASTEXITCODE). Prod не останавливался."
     }
 }
 
 function Deploy-ForkBinaries {
     param(
         [Parameter(Mandatory = $true)][string]$ForkPath,
-        [Parameter(Mandatory = $true)][string]$Config
+        [Parameter(Mandatory = $true)][string]$Config,
+        [ValidateSet('wpf', 'avalonia')][string]$UiKind = 'wpf'
     )
     $nzOut = Join-Path (Join-Path (Join-Path (Join-Path $ForkPath 'tools') 'nz') 'bin') (Join-Path $Config 'net10.0')
-    $guiOut = Join-Path (Join-Path (Join-Path (Join-Path $ForkPath 'gui') 'NetZapret.Gui') 'bin') (Join-Path $Config 'net10.0-windows')
+    $guiOut = Get-ForkUiOutDir -ForkPath $ForkPath -Config $Config -UiKind $UiKind
     $targetDir = Join-Path $ForkPath 'build'
 
     if (-not (Test-Path -LiteralPath $guiOut)) {
-        throw "Собранный GUI не найден в '$guiOut'. Запустите переключение без -NoBuild."
+        throw "Собранный GUI ($UiKind) не найден в '$guiOut'. Запустите переключение без -NoBuild."
     }
     if (Test-Path -LiteralPath $nzOut) {
         Invoke-RobocopyChecked -Source $nzOut -Destination $targetDir | Out-Null
@@ -218,6 +250,7 @@ function Stop-NetZapretInstance {
     $prodExe = Resolve-ProdExePath -ProdPath $ProdPath
     $prodState = Join-Path (Join-Path $ProdPath 'runtime') 'supervisor.state.json'
     $forkExe = Join-Path (Join-Path $ForkPath 'build') 'NetZapret.exe'
+    $forkAvaloniaExe = Join-Path (Join-Path $ForkPath 'build') 'NetZapret.App.exe'
     $forkState = Join-Path (Join-Path $ForkPath 'runtime') 'supervisor.state.json'
 
     $anyRunning = @(Get-Process -Name $watchNames -ErrorAction SilentlyContinue)
@@ -233,13 +266,18 @@ function Stop-NetZapretInstance {
     $prodActive = Test-SupervisorStateAlive -StateObj (Read-JsonSafe -Path $prodState)
 
     $forkCanon = Get-CanonicalPath $forkExe
+    $forkAvaloniaCanon = Get-CanonicalPath $forkAvaloniaExe
     $prodCanon = Get-CanonicalPath $prodExe
-    foreach ($np in @(Get-Process -Name 'NetZapret' -ErrorAction SilentlyContinue)) {
+    foreach ($np in @(Get-Process -Name 'NetZapret', 'NetZapret.App' -ErrorAction SilentlyContinue)) {
         try {
             if (-not [string]::IsNullOrEmpty($np.Path)) {
                 $npCanon = Get-CanonicalPath $np.Path
                 if ($npCanon.Equals($forkCanon, [System.StringComparison]::OrdinalIgnoreCase)) {
                     $forkActive = $true
+                }
+                elseif ($npCanon.Equals($forkAvaloniaCanon, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $forkActive = $true
+                    $forkExe = $forkAvaloniaExe
                 }
                 elseif ($npCanon.Equals($prodCanon, [System.StringComparison]::OrdinalIgnoreCase)) {
                     $prodActive = $true
@@ -524,7 +562,8 @@ function Start-ForkWatchdog {
         [Parameter(Mandatory = $true)][string]$StatePath,
         [Parameter(Mandatory = $true)][int]$ForkPid,
         [Parameter(Mandatory = $true)][string]$OpIdValue,
-        [int]$Minutes
+        [int]$Minutes,
+        [ValidateSet('wpf', 'avalonia')][string]$UiKind = 'wpf'
     )
     if ($Minutes -eq 0) {
         return 0
@@ -535,6 +574,7 @@ function Start-ForkWatchdog {
         '-WindowStyle', 'Hidden',
         '-File', ('"' + $ScriptPath + '"'),
         '-Target', 'watchdog',
+        '-Ui', $UiKind,
         '-ProdDir', ('"' + $ProdPath + '"'),
         '-ForkRoot', ('"' + $ForkPath + '"'),
         '-StateFile', ('"' + $StatePath + '"'),
@@ -557,12 +597,13 @@ function Invoke-WatchdogLoop {
         [Parameter(Mandatory = $true)][string]$StatePath,
         [Parameter(Mandatory = $true)][int]$ExpectedPid,
         [Parameter(Mandatory = $true)][string]$ExpectedOpId,
-        [int]$Minutes
+        [int]$Minutes,
+        [ValidateSet('wpf', 'avalonia')][string]$UiKind = 'wpf'
     )
     $hasDeadline = ($Minutes -gt 0)
     $deadline = if ($hasDeadline) { (Get-Date).AddMinutes($Minutes) } else { [datetime]::MaxValue }
     $failCount = 0
-    $forkExe = Join-Path (Join-Path $ForkPath 'build') 'NetZapret.exe'
+    $forkExe = Get-ForkExePath -ForkPath $ForkPath -UiKind $UiKind
     $supLog = Join-Path (Join-Path $ForkPath 'runtime') 'supervisor.log'
     $baselineLogLength = 0L
     if (Test-Path -LiteralPath $supLog -PathType Leaf) {
@@ -599,7 +640,7 @@ function Invoke-WatchdogLoop {
 
         # Штатный выход (из трея или --quit) удаляет runtime\supervisor.state.json и закрывает NetZapret.exe.
         # При аварийном падении супервизора файл состояния остаётся на диске с мёртвым PID.
-        $anyNetZapret = @(Get-Process -Name 'NetZapret' -ErrorAction SilentlyContinue).Count -gt 0
+        $anyNetZapret = @(Get-Process -Name 'NetZapret', 'NetZapret.App' -ErrorAction SilentlyContinue).Count -gt 0
         $cleanQuit = ((-not $anyNetZapret) -and (-not $health.StateFileExists))
 
         if (-not $cleanQuit -and (Test-Path -LiteralPath $supLog -PathType Leaf)) {
@@ -703,8 +744,15 @@ function Get-SwitcherSnapshot {
     $wdPid = [int](Get-PropSafe $stateObj 'watchdogPid' 0)
     $wdAlive = Test-WatchdogProcessAlive -ProcessId $wdPid
 
-    $forkExe = Join-Path (Join-Path $ForkPath 'build') 'NetZapret.exe'
-    $forkHealth = Get-InstanceHealth -InstallRoot $ForkPath -ExePath $forkExe -IncludeMcp
+    $forkWpfExe = Get-ForkExePath -ForkPath $ForkPath -UiKind 'wpf'
+    $forkAvaloniaExe = Get-ForkExePath -ForkPath $ForkPath -UiKind 'avalonia'
+    $forkHealth = Get-InstanceHealth -InstallRoot $ForkPath -ExePath $forkWpfExe -IncludeMcp
+    if (-not $forkHealth.GuiAlive -and (Test-Path -LiteralPath $forkAvaloniaExe -PathType Leaf)) {
+        $avHealth = Get-InstanceHealth -InstallRoot $ForkPath -ExePath $forkAvaloniaExe -IncludeMcp
+        if ($avHealth.GuiAlive -or $avHealth.SupervisorAlive) {
+            $forkHealth = $avHealth
+        }
+    }
     $prodHealth = $null
     if ($prodInfo) {
         $prodExe = Resolve-ProdExePath -ProdPath $prodInfo.Path
@@ -721,7 +769,7 @@ function Get-SwitcherSnapshot {
         $activeKind = 'prod'
         $activeHealth = $prodHealth
     }
-    elseif (@(Get-Process -Name 'NetZapret' -ErrorAction SilentlyContinue).Count -gt 0) {
+    elseif (@(Get-Process -Name 'NetZapret', 'NetZapret.App' -ErrorAction SilentlyContinue).Count -gt 0) {
         # Без прав администратора путь чужого процесса может быть скрыт — опираемся на lock-файл.
         $lockActive = [string](Get-PropSafe $stateObj 'active' '')
         if ($lockActive -eq 'fork') {
@@ -852,6 +900,7 @@ function Invoke-SwitchToFork {
         [Parameter(Mandatory = $true)][string]$Config,
         [Parameter(Mandatory = $true)][string]$LaunchMode,
         [int]$WdMinutes,
+        [ValidateSet('wpf', 'avalonia')][string]$UiKind = 'wpf',
         [switch]$SkipBuild,
         [switch]$SkipSyncConfig,
         [switch]$SkipRollback,
@@ -864,6 +913,7 @@ function Invoke-SwitchToFork {
         state     = 'building'
         active    = 'prod'
         target    = 'fork'
+        ui        = $UiKind
         opId      = $newOpId
         branch    = $gitBefore.Branch
         commit    = $gitBefore.Commit
@@ -872,7 +922,7 @@ function Invoke-SwitchToFork {
 
     if (-not $SkipBuild) {
         try {
-            Invoke-ForkBuild -ForkPath $ForkPath -Config $Config
+            Invoke-ForkBuild -ForkPath $ForkPath -Config $Config -UiKind $UiKind
         }
         catch {
             Write-Utf8NoBomJson -Path $StatePath -Data @{
@@ -892,6 +942,7 @@ function Invoke-SwitchToFork {
         state     = 'switching'
         active    = 'transition'
         target    = 'fork'
+        ui        = $UiKind
         opId      = $newOpId
         branch    = $gitBefore.Branch
         commit    = $gitBefore.Commit
@@ -901,17 +952,17 @@ function Invoke-SwitchToFork {
     Write-Host '[2/5] Остановка активного NetZapret...'
     Stop-NetZapretInstance -ProdPath $ProdPath -ForkPath $ForkPath -ForceStop:$ForceStop
 
-    Write-Host '[3/5] Выкладка форка в build\ и синхронизация ассетов/настроек...'
-    $guiOutCheck = Join-Path (Join-Path (Join-Path (Join-Path $ForkPath 'gui') 'NetZapret.Gui') 'bin') (Join-Path $Config 'net10.0-windows')
-    $existingBuildExe = Join-Path (Join-Path $ForkPath 'build') 'NetZapret.exe'
+    Write-Host ("[3/5] Выкладка форка ({0}) в build\ и синхронизация ассетов/настроек..." -f $UiKind)
+    $guiOutCheck = Get-ForkUiOutDir -ForkPath $ForkPath -Config $Config -UiKind $UiKind
+    $existingBuildExe = Get-ForkExePath -ForkPath $ForkPath -UiKind $UiKind
     $buildReset = $false
     if ($SkipBuild -and (-not (Test-Path -LiteralPath $guiOutCheck)) -and (Test-Path -LiteralPath $existingBuildExe)) {
         $bnPath = Join-Path (Join-Path $ForkPath 'build') 'build-number.txt'
         $buildNum = if (Test-Path -LiteralPath $bnPath -PathType Leaf) { ([System.IO.File]::ReadAllText($bnPath, [System.Text.Encoding]::UTF8)).Trim() } else { '0' }
-        Write-Host 'Используется уже собранный build\NetZapret.exe (-NoBuild).'
+        Write-Host ("Используется уже собранный {0} (-NoBuild)." -f $existingBuildExe)
     }
     else {
-        $bnRes = Deploy-ForkBinaries -ForkPath $ForkPath -Config $Config
+        $bnRes = Deploy-ForkBinaries -ForkPath $ForkPath -Config $Config -UiKind $UiKind
         $buildNum = $bnRes.Number
         $buildReset = $bnRes.Reset
     }
@@ -927,8 +978,8 @@ function Invoke-SwitchToFork {
         Write-Warning ('После синхронизации появились неожиданные файлы в git status: ' + ($newDirty -join '; '))
     }
 
-    Write-Host '[4/5] Запуск форка NetZapret (--tray)...'
-    $forkExe = Join-Path (Join-Path $ForkPath 'build') 'NetZapret.exe'
+    Write-Host ("[4/5] Запуск форка NetZapret ({0}, --tray)..." -f $UiKind)
+    $forkExe = Get-ForkExePath -ForkPath $ForkPath -UiKind $UiKind
     $startedAt = Get-Date
     $forkProc = Start-NetZapretInstance -ExePath $forkExe -WorkingDir $ForkPath
 
@@ -955,10 +1006,11 @@ function Invoke-SwitchToFork {
         Show-NetZapretWindow -ExePath $forkExe -WorkingDir $ForkPath
     }
 
-    $wdPid = Start-ForkWatchdog -ScriptPath $ScriptPath -ProdPath $ProdPath -ForkPath $ForkPath -StatePath $StatePath -ForkPid $forkProc.Id -OpIdValue $newOpId -Minutes $WdMinutes
+    $wdPid = Start-ForkWatchdog -ScriptPath $ScriptPath -ProdPath $ProdPath -ForkPath $ForkPath -StatePath $StatePath -ForkPid $forkProc.Id -OpIdValue $newOpId -Minutes $WdMinutes -UiKind $UiKind
     Write-Utf8NoBomJson -Path $StatePath -Data @{
         state           = 'ready'
         active          = 'fork'
+        ui              = $UiKind
         opId            = $newOpId
         pid             = $forkProc.Id
         watchdogPid     = $wdPid
@@ -974,7 +1026,7 @@ function Invoke-SwitchToFork {
     }
 
     $wdDesc = if ($WdMinutes -lt 0) { "активен (PID $wdPid)" } elseif ($WdMinutes -eq 0) { 'выключен' } else { "${WdMinutes} мин (PID $wdPid)" }
-    Write-Host ("[ГОТОВО] Активен FORK v{0} (#{1}, {2}@{3}, {4}) | Режим: {5} | Проверка: {6} | Сторож: {7}" -f $ready.Version, $buildNum, $gitBefore.Branch, $gitBefore.Commit, $Config, $LaunchMode, $ready.HealthSource, $wdDesc) -ForegroundColor Green
+    Write-Host ("[ГОТОВО] Активен FORK ({0}) v{1} (#{2}, {3}@{4}, {5}) | Режим: {6} | Проверка: {7} | Сторож: {8}" -f $UiKind, $ready.Version, $buildNum, $gitBefore.Branch, $gitBefore.Commit, $Config, $LaunchMode, $ready.HealthSource, $wdDesc) -ForegroundColor Green
 }
 
 function Invoke-SwitchToProd {
@@ -1255,14 +1307,21 @@ function Invoke-PrePrCheck {
 
     $coreBuildOk = $false
     $guiBuildOk = $false
+    $appBuildOk = $false
+    $appSlnPath = Join-Path (Join-Path $ForkPath 'gui') 'NetZapret.App.sln'
+    $hasAppSln = Test-Path -LiteralPath $appSlnPath -PathType Leaf
+    $totalSteps = if ($hasAppSln) { 8 } else { 6 }
 
     $buildSteps = @(
         @{ Index = 1; Key = 'core'; Name = 'Сборка ядра (Release -warnaserror)'; Args = @('build', (Join-Path $ForkPath 'NetZapret.sln'), '-c', 'Release', '-warnaserror', '--nologo', '-v', 'minimal') },
-        @{ Index = 2; Key = 'gui';  Name = 'Сборка GUI (Release -warnaserror)';  Args = @('build', (Join-Path (Join-Path (Join-Path $ForkPath 'gui') 'NetZapret.Gui') 'NetZapret.Gui.csproj'), '-c', 'Release', '-warnaserror', '--nologo', '-v', 'minimal') }
+        @{ Index = 2; Key = 'gui';  Name = 'Сборка GUI WPF (Release -warnaserror)';  Args = @('build', (Join-Path (Join-Path (Join-Path $ForkPath 'gui') 'NetZapret.Gui') 'NetZapret.Gui.csproj'), '-c', 'Release', '-warnaserror', '--nologo', '-v', 'minimal') }
     )
+    if ($hasAppSln) {
+        $buildSteps += @{ Index = 3; Key = 'app'; Name = 'Сборка Avalonia App (Release -warnaserror)'; Args = @('build', $appSlnPath, '-c', 'Release', '-warnaserror', '--nologo', '-v', 'minimal') }
+    }
 
     foreach ($step in $buildSteps) {
-        Write-Host ("[{0}/6] {1}..." -f $step.Index, $step.Name) -ForegroundColor Cyan
+        Write-Host ("[{0}/{1}] {2}..." -f $step.Index, $totalSteps, $step.Name) -ForegroundColor Cyan
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         & $dotnet @($step.Args) | Out-Host
         $rc = $LASTEXITCODE
@@ -1270,14 +1329,16 @@ function Invoke-PrePrCheck {
         $ok = ($rc -eq 0)
         if ($step.Key -eq 'core') { $coreBuildOk = $ok }
         if ($step.Key -eq 'gui')  { $guiBuildOk = $ok }
+        if ($step.Key -eq 'app')  { $appBuildOk = $ok }
         $secText = ('{0:N1} с' -f $sw.Elapsed.TotalSeconds)
         $results.Add([pscustomobject]@{ Name = $step.Name; Ok = $ok; Skipped = $false; Detail = if ($ok) { "пройдено ($secText)" } else { "код выхода $rc ($secText)" } })
         Write-Host ''
     }
 
+    $nextIdx = $buildSteps.Count + 1
     $testSteps = @(
         @{
-            Index   = 3
+            Index   = $nextIdx
             Name    = 'Тесты ядра (NetZapret.sln)'
             CanRun  = $coreBuildOk
             SkipMsg = 'пропущено: сборка ядра не прошла'
@@ -1285,25 +1346,35 @@ function Invoke-PrePrCheck {
             Args    = @('test', (Join-Path $ForkPath 'NetZapret.sln'), '-c', 'Release', '--no-build', '--nologo')
         },
         @{
-            Index   = 4
-            Name    = 'Тесты GUI (gui\NetZapret.Gui.sln)'
+            Index   = $nextIdx + 1
+            Name    = 'Тесты GUI WPF (gui\NetZapret.Gui.sln)'
             CanRun  = $guiBuildOk
             SkipMsg = 'пропущено: сборка GUI не прошла'
             LogFile = 'last-check-gui-tests.log'
             Args    = @('test', (Join-Path (Join-Path $ForkPath 'gui') 'NetZapret.Gui.sln'), '-c', 'Release', '--nologo')
-        },
-        @{
-            Index   = 5
-            Name    = 'Веб-установщик (installer\NetZapret.Installer.sln)'
-            CanRun  = $true
-            SkipMsg = ''
-            LogFile = 'last-check-installer-tests.log'
-            Args    = @('test', (Join-Path (Join-Path $ForkPath 'installer') 'NetZapret.Installer.sln'), '-c', 'Release', '-warnaserror', '--nologo')
         }
     )
+    if ($hasAppSln) {
+        $testSteps += @{
+            Index   = $nextIdx + 2
+            Name    = 'Тесты Avalonia App (gui\NetZapret.App.sln)'
+            CanRun  = $appBuildOk
+            SkipMsg = 'пропущено: сборка Avalonia App не прошла'
+            LogFile = 'last-check-app-tests.log'
+            Args    = @('test', $appSlnPath, '-c', 'Release', '--no-build', '--nologo')
+        }
+    }
+    $testSteps += @{
+        Index   = $totalSteps - 1
+        Name    = 'Веб-установщик (installer\NetZapret.Installer.sln)'
+        CanRun  = $true
+        SkipMsg = ''
+        LogFile = 'last-check-installer-tests.log'
+        Args    = @('test', (Join-Path (Join-Path $ForkPath 'installer') 'NetZapret.Installer.sln'), '-c', 'Release', '-warnaserror', '--nologo')
+    }
 
     foreach ($tStep in $testSteps) {
-        Write-Host ("[{0}/6] {1}..." -f $tStep.Index, $tStep.Name) -ForegroundColor Cyan
+        Write-Host ("[{0}/{1}] {2}..." -f $tStep.Index, $totalSteps, $tStep.Name) -ForegroundColor Cyan
         if (-not $tStep.CanRun) {
             Write-Host ("  [ПРОПУСК] {0}" -f $tStep.SkipMsg) -ForegroundColor DarkYellow
             $results.Add([pscustomobject]@{ Name = $tStep.Name; Ok = $false; Skipped = $true; Detail = $tStep.SkipMsg })
@@ -1318,7 +1389,7 @@ function Invoke-PrePrCheck {
         Write-Host ''
     }
 
-    Write-Host '[6/6] Гигиена git (секреты, .cmd) и аудит диффа...' -ForegroundColor Cyan
+    Write-Host ("[{0}/{0}] Гигиена git (секреты, .cmd) и аудит диффа..." -f $totalSteps) -ForegroundColor Cyan
     $hygiene = Test-GitSecretsHygiene -ForkPath $ForkPath
     $audit = Invoke-PrDiffAudit -ForkPath $ForkPath -ProdPath $ProdPath
     $gitProblems = New-Object System.Collections.Generic.List[string]
@@ -1389,6 +1460,7 @@ function Invoke-MenuAction {
             Target        = 'menu'
             InitialAction = $MenuChoice
             Configuration = $Configuration
+            Ui            = $Ui
             ForkRoot      = [string]$ActionParams['ForkRoot']
             StateFile     = [string]$ActionParams['StateFile']
         }
@@ -1422,6 +1494,7 @@ function Invoke-MenuAction {
                 -Config ([string]$ActionParams['Configuration']) `
                 -LaunchMode ([string]$ActionParams['Mode']) `
                 -WdMinutes $WatchdogMinutes `
+                -UiKind $Ui `
                 -SkipBuild:$NoBuild `
                 -SkipSyncConfig:([bool]$ActionParams['NoSyncConfig']) `
                 -SkipRollback:$NoRollback `
@@ -1600,7 +1673,7 @@ if ($Target -eq 'menu') {
 
 if ($Target -eq 'watchdog') {
     $prodInfo = Resolve-ProdRoot -ExplicitProdDir $ProdDir -ForkPath $resolvedFork -LocalConfigPath $localCfgPath
-    Invoke-WatchdogLoop -ProdPath $prodInfo.Path -ForkPath $resolvedFork -StatePath $resolvedState -ExpectedPid $WatchPid -ExpectedOpId $OpId -Minutes $WatchdogMinutes
+    Invoke-WatchdogLoop -ProdPath $prodInfo.Path -ForkPath $resolvedFork -StatePath $resolvedState -ExpectedPid $WatchPid -ExpectedOpId $OpId -Minutes $WatchdogMinutes -UiKind $Ui
     exit 0
 }
 
@@ -1667,9 +1740,10 @@ $prodResolved = Resolve-ProdRoot -ExplicitProdDir $ProdDir -ForkPath $resolvedFo
 Assert-DistinctRoots -ProdPath $prodResolved.Path -ForkPath $resolvedFork
 
 if ($DryRun) {
-    Write-Host ("[ПРОБА] Target={0} Configuration={1} Mode={2} WatchdogMinutes={3}" -f $Target, $Configuration, $Mode, $WatchdogMinutes)
+    Write-Host ("[ПРОБА] Target={0} Ui={1} Configuration={2} Mode={3} WatchdogMinutes={4}" -f $Target, $Ui, $Configuration, $Mode, $WatchdogMinutes)
     Write-Host ("[ПРОБА] Prod={0} ({1})" -f $prodResolved.Path, $prodResolved.Source)
     Write-Host ("[ПРОБА] Fork={0}" -f $resolvedFork)
+    Write-Host ("[ПРОБА] ForkExe={0}" -f (Get-ForkExePath -ForkPath $resolvedFork -UiKind $Ui))
     Write-Host ("[ПРОБА] StateFile={0}" -f $resolvedState)
     if ($Target -eq 'fork') {
         Sync-ProdToFork -ProdPath $prodResolved.Path -ForkPath $resolvedFork -NoSyncConfig:$NoSyncConfig -DryRun | Out-Null
@@ -1694,6 +1768,7 @@ try {
             -Config $Configuration `
             -LaunchMode $Mode `
             -WdMinutes $WatchdogMinutes `
+            -UiKind $Ui `
             -SkipBuild:$NoBuild `
             -SkipSyncConfig:$NoSyncConfig `
             -SkipRollback:$NoRollback `

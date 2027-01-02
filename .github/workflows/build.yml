@@ -1,8 +1,8 @@
 # Сборка и тесты при каждом изменении.
 #
-# Раннер именно windows: проекты нацелены на net10.0-windows, на linux они
-# не соберутся. Это не придирка к платформе — программа обращается к WFP,
-# WinDivert и планировщику задач, которых на другой системе нет.
+# С этапа 1 (v2.0) библиотечное ядро NetZapret.sln (включая NetZapret.Platform.Linux,
+# nz и netzapretd) собирается под чистым net10.0 на обеих ОС — windows-latest и ubuntu-latest.
+# WPF-окно NetZapret.Gui и веб-установщик остаются в джобе windows-latest.
 name: build
 
 on:
@@ -45,8 +45,39 @@ jobs:
       - name: Прогнать тесты окна
         run: dotnet test gui/NetZapret.Gui.sln --configuration Release --verbosity normal
 
+      - name: Собрать окно Avalonia (NetZapret.App)
+        run: dotnet build gui/NetZapret.App.sln --configuration Release -warnaserror
+
+      - name: Прогнать headless-тесты Avalonia
+        run: dotnet test gui/NetZapret.App.sln --no-build --configuration Release --verbosity normal
+
       # Поставляемые правила проверяет тест ShippedRulesTests: прежде это делал
       # отдельный шаг через консольную команду rules, ушедшую 23.09.
 
       - name: Собрать и проверить веб-установщик
         run: dotnet test installer/NetZapret.Installer.sln --configuration Release -warnaserror --verbosity normal
+
+  build-linux:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Восстановить зависимости (Linux)
+        run: dotnet restore NetZapret.sln
+
+      - name: Собрать библиотеки, nz и netzapretd (Linux)
+        run: dotnet build NetZapret.sln --no-restore --configuration Release -warnaserror
+
+      - name: Прогнать кроссплатформенные тесты (Linux)
+        run: dotnet test NetZapret.sln --no-build --configuration Release --verbosity normal
+
+      - name: Собрать окно Avalonia (Linux)
+        run: dotnet build gui/NetZapret.App.sln --configuration Release -warnaserror
+
+      - name: Прогнать headless-тесты Avalonia (Linux)
+        run: dotnet test gui/NetZapret.App.sln --no-build --configuration Release --verbosity normal

@@ -1,0 +1,168 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:NetZapret.App.ViewModels"
+        x:Class="NetZapret.App.Views.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Title="NetZapret"
+        Width="1220"
+        Height="780"
+        MinWidth="920"
+        MinHeight="620"
+        Background="{DynamicResource Backdrop}"
+        Foreground="{DynamicResource Text}"
+        FontFamily="{DynamicResource UiFont}"
+        FontSize="13">
+
+    <Grid ColumnDefinitions="244,*">
+
+        <!-- Левая боковая панель навигации. -->
+        <Border Grid.Column="0"
+                Background="{DynamicResource Backdrop}"
+                BorderBrush="{DynamicResource Border}"
+                BorderThickness="0,0,1.5,0">
+            <DockPanel LastChildFill="True">
+
+                <!-- Фирменная шапка с эмблемой NetZapret и переключателем темы. -->
+                <Grid DockPanel.Dock="Top" Margin="18,20,14,16" ColumnDefinitions="Auto,*,Auto">
+                    <Viewbox Width="38" Height="38" VerticalAlignment="Center" Margin="0,0,12,0">
+                        <Border Width="256" Height="256" CornerRadius="27.62" ClipToBounds="True">
+                            <Canvas Width="256" Height="256">
+                                <Path Data="{StaticResource EmblemBand}" Fill="{DynamicResource LogoBand}" />
+                                <Path Data="{StaticResource EmblemTop}" Fill="{DynamicResource LogoTop}" />
+                                <Path Data="{StaticResource EmblemBottom}" Fill="{DynamicResource LogoBottom}" />
+                            </Canvas>
+                        </Border>
+                    </Viewbox>
+
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock Text="NetZapret" FontSize="18" FontWeight="SemiBold" />
+                        <TextBlock Classes="caption" Text="{Binding VersionText}" Margin="0,2,0,0" />
+                    </StackPanel>
+
+                    <Button Grid.Column="2"
+                            Classes="iconButton"
+                            Command="{Binding ToggleThemeCommand}"
+                            ToolTip.Tip="{Binding ThemeToggleLabel}"
+                            VerticalAlignment="Center">
+                        <PathIcon Data="{Binding ThemeToggleIconKey, Converter={StaticResource IconKeyToGeometry}}"
+                                  Width="15"
+                                  Height="15" />
+                    </Button>
+                </Grid>
+
+                <!-- Плашка неприменённых изменений внизу сайдбара. -->
+                <Border DockPanel.Dock="Bottom"
+                        IsVisible="{Binding HasPendingChanges}"
+                        Margin="10,8,10,12"
+                        Padding="12,10"
+                        CornerRadius="12"
+                        Background="{DynamicResource Surface}"
+                        BorderBrush="{DynamicResource Warn}"
+                        BorderThickness="1.5">
+                    <StackPanel Spacing="8">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <PathIcon Data="{StaticResource IconWarning}"
+                                      Width="14"
+                                      Height="14"
+                                      Foreground="{DynamicResource Warn}" />
+                            <TextBlock Text="{Binding PendingChangesText}"
+                                       FontSize="12"
+                                       FontWeight="SemiBold"
+                                       TextWrapping="Wrap"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                        <Button Classes="primary"
+                                Command="{Binding RestartCommand}"
+                                Padding="10,6"
+                                HorizontalAlignment="Stretch"
+                                Content="Применить и перезапустить" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Список разделов навигации. -->
+                <ScrollViewer HorizontalScrollBarVisibility="Disabled"
+                              VerticalScrollBarVisibility="Auto">
+                    <ItemsControl ItemsSource="{Binding NavigationItems}" Margin="0,2,0,10">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:NavItem">
+                                <StackPanel>
+                                    <Grid IsVisible="{Binding ShowGroupHeader}"
+                                          Margin="20,16,18,6"
+                                          ColumnDefinitions="Auto,*">
+                                        <TextBlock Classes="group" Text="{Binding Group}" />
+                                        <Border Grid.Column="1"
+                                                Height="1"
+                                                Background="{DynamicResource Border}"
+                                                VerticalAlignment="Center"
+                                                Margin="10,1,0,0" />
+                                    </Grid>
+
+                                    <Button Classes="navItem"
+                                            Classes.active="{Binding IsSelected}"
+                                            Command="{Binding SelectCommand}">
+                                        <StackPanel Orientation="Horizontal" Spacing="12">
+                                            <PathIcon Data="{Binding IconKey, Converter={StaticResource IconKeyToGeometry}}"
+                                                      Width="16"
+                                                      Height="16"
+                                                      VerticalAlignment="Center" />
+                                            <TextBlock Text="{Binding Title}"
+                                                       FontSize="13"
+                                                       VerticalAlignment="Center"
+                                                       TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                    </Button>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </DockPanel>
+        </Border>
+
+        <!-- Основная рабочая область и строка состояния внизу. -->
+        <DockPanel Grid.Column="1" LastChildFill="True">
+
+            <!-- Нижняя строка состояния оболочки. -->
+            <Border DockPanel.Dock="Bottom"
+                    Background="{DynamicResource Surface}"
+                    BorderBrush="{DynamicResource Border}"
+                    BorderThickness="0,1,0,0"
+                    Padding="24,9">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                    <Ellipse Classes="statusDot"
+                             Classes.active="{Binding IsRunning}"
+                             Margin="0,0,9,0" />
+                    <TextBlock Grid.Column="1"
+                               Classes="caption"
+                               Text="{Binding StatusLine}"
+                               VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" />
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+                        <Button Classes="ghost"
+                                Command="{Binding StartCommand}"
+                                IsVisible="{Binding !IsRunning}"
+                                Padding="12,5"
+                                Content="Запустить" />
+                        <Button Classes="ghost"
+                                Command="{Binding RestartCommand}"
+                                IsVisible="{Binding IsRunning}"
+                                Padding="12,5"
+                                Content="Перезапустить" />
+                        <Button Classes="ghost"
+                                Command="{Binding StopCommand}"
+                                IsVisible="{Binding IsRunning}"
+                                Padding="12,5"
+                                Content="Остановить" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- Контент текущего раздела. -->
+            <ScrollViewer Padding="30,22,30,22"
+                          HorizontalScrollBarVisibility="Disabled"
+                          VerticalScrollBarVisibility="Auto">
+                <ContentControl Content="{Binding CurrentPage}" />
+            </ScrollViewer>
+        </DockPanel>
+    </Grid>
+</Window>
