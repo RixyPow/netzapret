@@ -43,6 +43,21 @@
       "sha256": "3c669b5b217ff9374c7f6e39fba89ac7b4f05e7b7120d52d8edae656a14d4be9",
       "sourceUrl": "https://github.com/RixyPow/netzapret/tree/master/examples/collector-mod",
       "icon": ""
+    },
+    {
+      "id": "sub-ua-bridge",
+      "name": "Мост подписок (UA Bridge)",
+      "author": "Acler",
+      "trust": "approved",
+      "version": "1.0.0",
+      "apiVersion": 1,
+      "minAppVersion": "1.14.0",
+      "description": "Загружает VPN-подписки с выбранным User-Agent (v2rayN, Kabosu/Mikan, Clash Verge/Mihomo, Happ или свой), нормализует VLESS XHTTP (reuse-settings -> xmux, download-settings) для встроенного sing-box-extended NetZapret без второго VPN-процесса и включает диагностику сравнения выдачи с базовым User-Agent sing-box.",
+      "downloadUrl": "https://github.com/Aclerr/netzapret-sub-ua-bridge/releases/download/v1.0.0/sub-ua-bridge-1.0.0.nzmod",
+      "size": 64898,
+      "sha256": "b0091701d6dfe2569ba0e71ec978ae14d5b95d2ca029f18a3e5edb4031786245",
+      "sourceUrl": "https://github.com/Aclerr/netzapret-sub-ua-bridge",
+      "icon": "\uE71B"
     }
   ]
 }
