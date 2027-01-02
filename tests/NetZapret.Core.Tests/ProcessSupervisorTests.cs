@@ -894,7 +894,10 @@ public sealed class ProcessSupervisorTests : IDisposable
             Assert.Equal(leakedPid, service.StuckProcessId);
             Assert.Equal(EngineErrors.ProcessStuckInKernel, faulted.LastErrorCode);
             Assert.Contains(leakedPid!.Value.ToString(), faulted.LastError);
-            Assert.Contains("Перезагрузка", faulted.LastError);
+            if (OperatingSystem.IsWindows())
+                Assert.Contains("Перезагрузка", faulted.LastError);
+            else
+                Assert.Contains("Kill", faulted.LastError);
             Assert.Equal(ProcessSupervisor.PermanentFailureRetries, faulted.RestartCount);
             Assert.Equal(1, Volatile.Read(ref startCount));
 
