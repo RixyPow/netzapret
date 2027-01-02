@@ -14,7 +14,20 @@ namespace NetZapret.Proxy;
 
 public sealed class SingBoxOptions
 {
+    /// <summary>
+    /// Метка исходящих сокетов <c>sing-box</c> на Linux (<c>route.default_mark</c>),
+    /// чтобы <c>nftables</c> (Kill Switch и защита DNS) пропускал собственный трафик движка.
+    /// </summary>
+    public const uint LinuxDefaultMark = 0x20000000;
+
+    /// <summary>Имя TUN-интерфейса.</summary>
     public string TunInterfaceName { get; init; } = "netzapret0";
+
+    /// <summary>
+    /// Метка <c>SO_MARK</c> в секции <c>route.default_mark</c> (<c>0</c> — не задавать).
+    /// На Linux по умолчанию <see cref="LinuxDefaultMark"/>; на Windows <c>0</c>.
+    /// </summary>
+    public uint DefaultMark { get; init; } = OperatingSystem.IsLinux() ? LinuxDefaultMark : 0;
 
     /// <summary>Адрес TUN-интерфейса.</summary>
     public string TunAddress { get; init; } = "172.19.0.1/30";
@@ -5377,7 +5390,7 @@ public sealed class SingBoxConfigCompiler
             localPrimaryAddress = "127.0.0.1";
         bool localPrimaryNeedsResolve = options.IsLocalDnsUpstream && !IPAddress.TryParse(localPrimaryAddress, out _);
 
-        return new JsonObject
+        var route = new JsonObject
         {
             ["rules"] = rules,
             ["final"] = final,
@@ -5405,6 +5418,11 @@ public sealed class SingBoxConfigCompiler
                 ["strategy"] = options.Ipv6 ? "prefer_ipv4" : "ipv4_only",
             },
         };
+
+        if (options.DefaultMark != 0)
+            route["default_mark"] = options.DefaultMark;
+
+        return route;
     }
 
     /// <summary>

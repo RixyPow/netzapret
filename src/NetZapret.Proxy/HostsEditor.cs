@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using NetZapret.Core.Platform;
 
 namespace NetZapret.Proxy;
 
@@ -1962,6 +1963,9 @@ public static class HostsEditor
     /// </remarks>
     public static bool FlushDns()
     {
+        if (!OperatingSystem.IsWindows())
+            return PlatformServices.Dns?.FlushCache() ?? false;
+
         try
         {
             var ipconfig = Path.Combine(Environment.SystemDirectory, "ipconfig.exe");

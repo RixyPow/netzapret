@@ -111,14 +111,31 @@ public static class WindowsIpv6
             {
                 bool up = nic.OperationalStatus == OperationalStatus.Up;
                 bool hasGateway = false;
+                bool supportsIpv6 = nic.Supports(NetworkInterfaceComponent.IPv6);
 
                 if (up && !IsIgnoredAdapter(nic.Name, nic.Description, nic.NetworkInterfaceType))
                 {
                     try
                     {
-                        hasGateway = nic.GetIPProperties().GatewayAddresses.Any(g =>
+                        var props = nic.GetIPProperties();
+                        hasGateway = props.GatewayAddresses.Any(g =>
                             (g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any))
                             || (g.Address.AddressFamily == AddressFamily.InterNetworkV6 && !g.Address.Equals(IPAddress.IPv6Any)));
+
+                        // На Linux каждый поднятый интерфейс получает link-local fe80::/64, из-за чего
+                        // nic.Supports(IPv6) всегда true даже в сети только с IPv4. Если дать TUN адрес
+                        // global IPv6 (fdfe:…), getaddrinfo начнёт выбирать AAAA и сайты вроде YouTube
+                        // повиснут по таймауту (замер на Ubuntu 24.04, 02.01.2027). Проверяем реальный
+                        // маршрутизируемый IPv6 (глобальный адрес или IPv6-шлюз).
+                        if (OperatingSystem.IsLinux())
+                        {
+                            bool hasV6Gateway = props.GatewayAddresses.Any(g =>
+                                g.Address.AddressFamily == AddressFamily.InterNetworkV6
+                                && !g.Address.Equals(IPAddress.IPv6Any));
+                            bool hasGlobalV6 = props.UnicastAddresses.Any(u =>
+                                IsRoutableLinuxIpv6(u.Address));
+                            supportsIpv6 = hasV6Gateway || hasGlobalV6;
+                        }
                     }
                     catch (NetworkInformationException)
                     {
@@ -130,7 +147,7 @@ public static class WindowsIpv6
                     nic.Description,
                     nic.NetworkInterfaceType,
                     up,
-                    nic.Supports(NetworkInterfaceComponent.IPv6),
+                    supportsIpv6,
                     hasGateway));
             }
 
@@ -165,6 +182,23 @@ public static class WindowsIpv6
         var relevant = withGateway.Count > 0 ? withGateway : active;
 
         return relevant.Any(a => a.SupportsIpv6);
+    }
+
+    /// <summary>Является ли IPv6-адрес на Linux глобально маршрутизируемым (не loopback и не link-local <c>fe80::/10</c>).</summary>
+    public static bool IsRoutableLinuxIpv6(IPAddress address)
+    {
+        if (address.AddressFamily != AddressFamily.InterNetworkV6)
+            return false;
+
+        if (IPAddress.IsLoopback(address) || address.IsIPv6LinkLocal || address.IsIPv6SiteLocal || address.IsIPv6Multicast)
+            return false;
+
+        if (address.Equals(IPAddress.IPv6Any))
+            return false;
+
+        var bytes = address.GetAddressBytes();
+        // ULA (fc00::/7) без IPv6-шлюза не даёт выхода в интернет, но может стоять локально.
+        return (bytes[0] & 0xFE) != 0xFC;
     }
 
     private static bool IsIgnoredAdapter(string name, string description, NetworkInterfaceType type) =>

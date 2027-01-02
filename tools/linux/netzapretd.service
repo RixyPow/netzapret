@@ -17,7 +17,7 @@ Group=netzapret
 RuntimeDirectory=netzapret
 RuntimeDirectoryMode=0750
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_READ_SEARCH
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID
 
 [Install]
 WantedBy=multi-user.target

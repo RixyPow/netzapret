@@ -183,6 +183,12 @@ public sealed class ProcessSupervisor : IDisposable
             {
                 foreach (var proc in Process.GetProcessesByName(name))
                 {
+                    if (SupervisedService.IsLinuxZombie(proc.Id))
+                    {
+                        proc.Dispose();
+                        continue;
+                    }
+
                     if (!ShouldTreatAsOrphan(
                             name,
                             proc.Id,

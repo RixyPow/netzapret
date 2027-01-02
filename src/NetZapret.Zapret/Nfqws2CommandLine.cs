@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using NetZapret.Core;
@@ -41,6 +42,119 @@ public sealed record Nfqws2DesktopHost
 
     /// <summary>Опциональный режим отладки <c>nfqws2</c> (<c>--debug=</c>, например <c>syslog</c> или <c>1</c>).</summary>
     public string? Debug { get; init; }
+
+    /// <summary>
+    /// Формирует параметры запуска <c>nfqws2</c> для текущего Linux-хоста с корректным <c>--uid</c>.
+    /// </summary>
+    /// <remarks>
+    /// Проверено вживую на Ubuntu 24.04 (02.01.2027): при запуске под <c>root</c> без <c>--uid</c>
+    /// <c>nfqws2</c> сбрасывает права на <c>UID=2147483647</c> и снимает <c>CAP_DAC_OVERRIDE</c>,
+    /// из-за чего не может открыть списки внутри домашнего каталога с правами <c>0750</c> (и даже
+    /// <c>--uid=0:0</c> без <c>CAP_DAC_OVERRIDE</c> получает <c>Permission denied</c>).
+    /// Передача владельца каталога (<c>--uid=UID:GID</c>) сохраняет права <c>CAP_NET_ADMIN</c> и
+    /// доступ к файлам, а при непривилегированном запуске (<c>--dry-run</c> без <c>sudo</c>)
+    /// <c>--uid</c> не передаётся, чтобы не вызывать <c>setgroups: Operation not permitted</c>.
+    /// </remarks>
+    public static Nfqws2DesktopHost ForCurrentHost(string? zapretRoot, string? executable)
+    {
+        var (uid, gid) = ResolveDropUidGid(
+            isLinux: OperatingSystem.IsLinux(),
+            isPrivileged: Environment.IsPrivilegedProcess,
+            zapretRoot,
+            AppPaths.RuntimeDirectory);
+
+        return new Nfqws2DesktopHost
+        {
+            ZapretRoot = zapretRoot,
+            Executable = executable,
+            Uid = uid,
+            Gid = gid,
+        };
+    }
+
+    internal static (int? Uid, int? Gid) ResolveDropUidGid(
+        bool isLinux,
+        bool isPrivileged,
+        string? zapretRoot,
+        string? runtimeDirectory,
+        Func<string, (int Uid, int Gid)?>? ownerProbe = null)
+    {
+        if (!isLinux || !isPrivileged)
+            return (null, null);
+
+        var probe = ownerProbe ?? TryReadUnixOwner;
+
+        if (!string.IsNullOrWhiteSpace(zapretRoot) && probe(zapretRoot) is { Uid: > 0 } rootOwner)
+            return (rootOwner.Uid, rootOwner.Gid);
+
+        if (!string.IsNullOrWhiteSpace(runtimeDirectory) && probe(runtimeDirectory) is { } rtOwner)
+        {
+            if (rtOwner.Uid > 0)
+                return (rtOwner.Uid, rtOwner.Gid);
+
+            // Системная FHS-установка (root:netzapret): сбрасываемся на nobody с группой службы.
+            if (rtOwner.Gid > 0)
+                return (65534, rtOwner.Gid);
+        }
+
+        return (null, null);
+    }
+
+    private static (int Uid, int Gid)? TryReadUnixOwner(string path)
+    {
+        if (!OperatingSystem.IsLinux() || string.IsNullOrWhiteSpace(path))
+            return null;
+
+        try
+        {
+            if (!Directory.Exists(path) && !File.Exists(path))
+                return null;
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = "stat",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("-c");
+            psi.ArgumentList.Add("%u:%g");
+            psi.ArgumentList.Add(path);
+
+            using var proc = Process.Start(psi);
+            if (proc is null)
+                return null;
+
+            var output = proc.StandardOutput.ReadToEnd().Trim();
+            if (!proc.WaitForExit(3_000) || proc.ExitCode != 0)
+                return null;
+
+            return TryParseUnixOwner(output);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    internal static (int Uid, int Gid)? TryParseUnixOwner(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return null;
+
+        var parts = text.Trim().Split(':');
+        if (parts.Length != 2)
+            return null;
+
+        if (!int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int uid) || uid < 0)
+            return null;
+
+        if (!int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int gid) || gid < 0)
+            return null;
+
+        return (uid, gid);
+    }
 }
 
 /// <summary>Части фильтра WinDivert пресетов (<c>--wf-raw-part</c>), переводимые в правила netfilter.</summary>
@@ -502,14 +616,19 @@ public static class Nfqws2CommandLine
         return new CaptureBudget(tcpOut, udpOut, tcpIn, udpIn);
     }
 
-    /// <summary>Строка проверки синтаксиса и списков без root: без <c>--uid</c>/<c>--pidfile</c>, с <c>--dry-run</c>.</summary>
-    public static IReadOnlyList<string> DryRun(IReadOnlyList<string> arguments)
+    /// <summary>
+    /// Строка проверки синтаксиса и списков с <c>--dry-run</c>.
+    /// Без <paramref name="keepUid"/> ключ <c>--uid</c> убирается для непривилегированной проверки;
+    /// под <c>root</c> (<paramref name="keepUid"/> = <c>true</c>) <c>--uid</c> сохраняется,
+    /// чтобы <c>nfqws2</c> не сбрасывался на <c>UID=2147483647</c> и мог читать каталоги <c>0750</c>.
+    /// </summary>
+    public static IReadOnlyList<string> DryRun(IReadOnlyList<string> arguments, bool keepUid = false)
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
         return arguments
             .Where(a =>
-                !a.StartsWith("--uid=", StringComparison.OrdinalIgnoreCase)
+                (keepUid || !a.StartsWith("--uid=", StringComparison.OrdinalIgnoreCase))
                 && !a.StartsWith("--pidfile=", StringComparison.OrdinalIgnoreCase)
                 && !a.Equals("--daemon", StringComparison.OrdinalIgnoreCase))
             .Append("--dry-run")

@@ -58,6 +58,9 @@ public interface IPlatformDns
 {
     /// <summary>Возвращает адреса системных DNS-резолверов в порядке предпочтения ОС.</summary>
     IReadOnlyList<string> DiscoverSystemResolvers();
+
+    /// <summary>Сбрасывает системный кэш DNS (например, <c>resolvectl flush-caches</c> на Linux).</summary>
+    bool FlushCache() => false;
 }
 
 /// <summary>

@@ -43,6 +43,61 @@ public sealed class LinuxDns : IPlatformDns
     }
 
     /// <inheritdoc />
+    public bool FlushCache() => TryFlushSystemCaches();
+
+    /// <summary>
+    /// Сбрасывает кэш системного резолвера на Linux (<c>resolvectl</c>, <c>systemd-resolve</c> или <c>nscd</c>).
+    /// </summary>
+    internal static bool TryFlushSystemCaches(Func<string, string[], bool>? runCommand = null)
+    {
+        var runner = runCommand ?? RunSilent;
+
+        if (runner("resolvectl", ["flush-caches"]))
+            return true;
+
+        if (runner("systemd-resolve", ["--flush-caches"]))
+            return true;
+
+        if (runner("nscd", ["-i", "hosts"]))
+            return true;
+
+        return false;
+    }
+
+    private static bool RunSilent(string fileName, string[] args)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = fileName,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            foreach (var arg in args)
+                psi.ArgumentList.Add(arg);
+
+            using var proc = Process.Start(psi);
+            if (proc is null)
+                return false;
+
+            if (!proc.WaitForExit(5_000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+
+            return proc.ExitCode == 0;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <inheritdoc />
     public IReadOnlyList<string> DiscoverSystemResolvers()
     {
         var resolvConf = _readResolvConf();

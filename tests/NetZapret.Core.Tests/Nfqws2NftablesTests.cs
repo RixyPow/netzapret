@@ -291,6 +291,19 @@ public sealed class Nfqws2NftablesTests : IDisposable
         Assert.DoesNotContain(dryRun, a => a.StartsWith("--pidfile=", StringComparison.Ordinal));
         Assert.Equal("--dry-run", dryRun[^1]);
 
+        var dryRunPrivileged = Nfqws2CommandLine.DryRun(full, keepUid: true);
+        Assert.Contains("--uid=998:997", dryRunPrivileged);
+        Assert.DoesNotContain(dryRunPrivileged, a => a.StartsWith("--pidfile=", StringComparison.Ordinal));
+        Assert.Equal("--dry-run", dryRunPrivileged[^1]);
+
+        // Проверка подбора --uid/--gid для root и непривилегированного запуска на Linux.
+        Assert.Equal((null, null), Nfqws2DesktopHost.ResolveDropUidGid(isLinux: true, isPrivileged: false, "/home/u/nz", "/home/u/nz/runtime", _ => (1000, 1000)));
+        Assert.Equal((1000, 1000), Nfqws2DesktopHost.ResolveDropUidGid(isLinux: true, isPrivileged: true, "/home/u/nz", "/home/u/nz/runtime", _ => (1000, 1000)));
+        Assert.Equal((65534, 995), Nfqws2DesktopHost.ResolveDropUidGid(isLinux: true, isPrivileged: true, "/opt/nz", "/var/lib/nz", p => p == "/opt/nz" ? (0, 0) : (0, 995)));
+        Assert.Equal((null, null), Nfqws2DesktopHost.ResolveDropUidGid(isLinux: true, isPrivileged: true, "/opt/nz", "/var/lib/nz", _ => (0, 0)));
+        Assert.Equal((1000, 1000), Nfqws2DesktopHost.TryParseUnixOwner("1000:1000\n"));
+        Assert.Null(Nfqws2DesktopHost.TryParseUnixOwner("bad"));
+
         var luaCheck = Nfqws2CommandLine.LuaCheck(full);
         Assert.Contains("--uid=998:997", luaCheck);
         Assert.DoesNotContain(luaCheck, a => a.StartsWith("--pidfile=", StringComparison.Ordinal));

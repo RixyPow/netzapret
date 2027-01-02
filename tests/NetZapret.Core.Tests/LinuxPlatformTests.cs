@@ -413,4 +413,40 @@ public sealed class LinuxPlatformTests
         Action publicEntryPoint = () => LinuxPlatform.Register();
         Assert.NotNull(publicEntryPoint);
     }
+
+    [Fact]
+    public void Linux_Ipv6_detection_DnsFlush_and_SingBoxDefaultMark_behave_safely()
+    {
+        Assert.False(NetZapret.Core.Diagnostics.WindowsIpv6.IsRoutableLinuxIpv6(IPAddress.Parse("fe80::a00:27ff:fe26:4d8")));
+        Assert.False(NetZapret.Core.Diagnostics.WindowsIpv6.IsRoutableLinuxIpv6(IPAddress.IPv6Loopback));
+        Assert.False(NetZapret.Core.Diagnostics.WindowsIpv6.IsRoutableLinuxIpv6(IPAddress.Parse("fdfe:dcba:9876::1")));
+        Assert.False(NetZapret.Core.Diagnostics.WindowsIpv6.IsRoutableLinuxIpv6(IPAddress.Parse("172.26.31.49")));
+        Assert.True(NetZapret.Core.Diagnostics.WindowsIpv6.IsRoutableLinuxIpv6(IPAddress.Parse("2001:4860:4860::8888")));
+
+        var defaultMarks = new NftablesFirewallOptions().AllowedMarks;
+        Assert.Contains(NetZapret.Zapret.Nfqws2CommandLine.DefaultMark, defaultMarks);
+        Assert.Contains(NetZapret.Proxy.SingBoxOptions.LinuxDefaultMark, defaultMarks);
+
+        var called = new List<string>();
+        Assert.True(LinuxDns.TryFlushSystemCaches((exe, args) =>
+        {
+            called.Add(exe + " " + string.Join(' ', args));
+            return exe == "resolvectl";
+        }));
+        Assert.Equal(["resolvectl flush-caches"], called);
+
+        called.Clear();
+        Assert.True(LinuxDns.TryFlushSystemCaches((exe, args) =>
+        {
+            called.Add(exe);
+            return exe == "nscd";
+        }));
+        Assert.Equal(["resolvectl", "systemd-resolve", "nscd"], called);
+
+        // Зомби-процессы Linux (/proc/<pid>/stat с состоянием Z/X) не считаются живыми/зависшими.
+        Assert.True(NetZapret.Supervisor.SupervisedService.IsZombieStatLine("18021 (sing-box) Z 18019 18019 0 0 -1 4194304"));
+        Assert.True(NetZapret.Supervisor.SupervisedService.IsZombieStatLine("99 (my (weird) proc) X 1 1 0 0"));
+        Assert.False(NetZapret.Supervisor.SupervisedService.IsZombieStatLine("18021 (sing-box) S 18019 18019 0 0"));
+        Assert.False(NetZapret.Supervisor.SupervisedService.IsZombieStatLine("18021 (sing-box) R 18019 18019 0 0"));
+    }
 }

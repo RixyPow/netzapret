@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using NetZapret.Core.Platform;
+using NetZapret.Proxy;
 using NetZapret.Zapret;
 
 namespace NetZapret.Platform.Linux;
@@ -150,8 +151,8 @@ public sealed record NftablesFirewallOptions
     /// <summary>Уровень вложенности для <c>socket cgroupv2 level N</c>; при <c>null</c> вычисляется по числу сегментов пути.</summary>
     public int? AllowedCgroupV2Level { get; init; }
 
-    /// <summary>Метки <c>fwmark</c>, пакеты с которыми проходят мимо блокировки (по умолчанию — метка десинка).</summary>
-    public IReadOnlyList<uint> AllowedMarks { get; init; } = [Nfqws2CommandLine.DefaultMark];
+    /// <summary>Метки <c>fwmark</c>, пакеты с которыми проходят мимо блокировки (по умолчанию — десинк и <c>sing-box</c>).</summary>
+    public IReadOnlyList<uint> AllowedMarks { get; init; } = [Nfqws2CommandLine.DefaultMark, SingBoxOptions.LinuxDefaultMark];
 
     /// <summary>Шаблоны интерфейсов туннеля, через которые трафик всегда разрешён.</summary>
     public IReadOnlyList<string> TunnelInterfaces { get; init; } = ["tun*", "netzapret*"];

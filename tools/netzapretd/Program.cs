@@ -387,11 +387,7 @@ static async Task<int> RunLinuxSelfCheckAsync(string? presetName)
     else
     {
         var preset = new PresetReader().Load(presetPath);
-        var host = new Nfqws2DesktopHost
-        {
-            ZapretRoot = zapret?.Root,
-            Executable = nfqws2,
-        };
+        var host = Nfqws2DesktopHost.ForCurrentHost(zapret?.Root, nfqws2);
 
         var launch = Nfqws2CommandLine.Build(preset, host, gameFilter: settings.GameFilter, zapretRoot: zapret?.Root);
         Console.WriteLine($"  [OK]   Пресет «{preset.Name}» переведён для nfqws2: {launch.Arguments.Count} аргументов, "
@@ -430,7 +426,7 @@ static async Task<int> RunLinuxSelfCheckAsync(string? presetName)
         // 4. Прогон nfqws2 --dry-run, если движок и корень Zapret на месте
         if (OperatingSystem.IsLinux() && zapret is not null && !string.IsNullOrWhiteSpace(nfqws2) && File.Exists(nfqws2))
         {
-            var dryArgs = Nfqws2CommandLine.DryRun(launch.Arguments);
+            var dryArgs = Nfqws2CommandLine.DryRun(launch.Arguments, keepUid: Environment.IsPrivilegedProcess);
             var (ok, detail) = await RunDryCheckAsync(nfqws2, dryArgs, zapret.Root);
             Console.WriteLine($"  {(ok ? "[OK]  " : "[FAIL]")} nfqws2 --dry-run ({preset.Name}): {detail}");
             if (!ok)
@@ -572,11 +568,24 @@ static async Task<(bool Ok, string Detail)> RunDryCheckAsync(string executable, 
         var stdout = (await outTask).Trim();
         var stderr = (await errTask).Trim();
 
-        var firstLine = (stdout.Length > 0 ? stdout : stderr)
-            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
-            .FirstOrDefault() ?? $"код {proc.ExitCode}";
+        string detail;
+        if (proc.ExitCode == 0)
+        {
+            detail = (stdout.Length > 0 ? stdout : stderr)
+                .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+                .FirstOrDefault() ?? "ok";
+        }
+        else
+        {
+            // При ошибке nfqws2 печатает баннер версии в stdout, а причину — в stderr.
+            var errLines = stderr.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+            var outLines = stdout.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+            detail = errLines.Length > 0
+                ? string.Join(" | ", errLines.TakeLast(2))
+                : (outLines.LastOrDefault() ?? $"код {proc.ExitCode}");
+        }
 
-        return (proc.ExitCode == 0, firstLine);
+        return (proc.ExitCode == 0, detail);
     }
     catch (Exception ex)
     {

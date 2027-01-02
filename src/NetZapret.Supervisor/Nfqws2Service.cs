@@ -33,6 +33,18 @@ public sealed class Nfqws2Service : SupervisedService
     /// <summary>Сколько ждать после старта процесса, прежде чем считать живой <c>nfqws2</c> готовым.</summary>
     public static readonly TimeSpan CaptureGrace = TimeSpan.FromSeconds(2);
 
+    /// <summary>
+    /// Порог перехода на файл ответов <c>@file</c> для Linux <c>nfqws2</c>.
+    /// </summary>
+    /// <remarks>
+    /// Проверено вживую на Ubuntu 24.04 (02.01.2027, <c>nfqws2 v1.0.9</c>):
+    /// парсер <c>@file</c> в <c>nfqws2</c> молча обрывает разбор на длинной строке
+    /// (<c>--ipset-ip=…</c> 10 202 байт после <see cref="WinwsOptimizer"/> → загрузилось 16 профилей из 62).
+    /// При этом на Linux лимит <c>execve</c> <c>ARG_MAX</c> составляет 2 МБ (в 64 раза больше
+    /// 32 КБ Windows), поэтому передача напрямую через <c>ArgumentList</c> грузит все 62 профиля целиком.
+    /// </remarks>
+    public const int ResponseFileThreshold = 1_000_000;
+
     /// <summary>Явный путь файла ответов <c>@file</c> (для тестов); по умолчанию — в <c>runtime/</c>.</summary>
     internal string? ResponseFilePath { get; init; }
 
@@ -102,7 +114,7 @@ public sealed class Nfqws2Service : SupervisedService
         bool alreadyResponseFile = args.Count == 1
             && (args[0].StartsWith('@') || args[0].StartsWith('$'));
 
-        if (!alreadyResponseFile && WinwsOptimizer.EstimateCommandLineLength(args) > WinwsService.ResponseFileThreshold)
+        if (!alreadyResponseFile && WinwsOptimizer.EstimateCommandLineLength(args) > ResponseFileThreshold)
         {
             var responsePath = ResolveResponseFilePath();
             AtomicFile.WriteAllText(responsePath, WinwsService.FormatResponseFile(args));

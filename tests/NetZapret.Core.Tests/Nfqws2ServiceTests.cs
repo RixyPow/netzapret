@@ -172,6 +172,32 @@ public sealed class Nfqws2ServiceTests : IDisposable
         Assert.Contains("delete table inet netzapret_dnsguard", executed[2]);
     }
 
+    [Fact]
+    public void BuildStartInfo_Passes40KbArgumentsDirectlyWithoutTruncatingResponseFile()
+    {
+        var exe = CreateDummyBinary();
+        var longIpset = "--ipset-ip=" + string.Join(',', Enumerable.Range(0, 800).Select(i => $"198.51.{i / 256}.{i % 256}/32"));
+        var rawArgs = new List<string> { "--wf-tcp-out=80,443", "--filter-tcp=443", longIpset, "--lua-desync=multisplit" };
+        // Добираем свыше Windows-порога 30 КБ (как в реальном Universal V15 Lite после WinwsOptimizer).
+        for (int i = 0; i < 40; i++)
+        {
+            rawArgs.Add("--new");
+            rawArgs.Add("--filter-tcp=443");
+            rawArgs.Add($"--hostlist-domains=example{i}.com," + new string('a', 600) + ".test");
+            rawArgs.Add("--lua-desync=multisplit");
+        }
+
+        var launch = Nfqws2CommandLine.Build(rawArgs, new Nfqws2DesktopHost());
+        Assert.True(WinwsOptimizer.EstimateCommandLineLength(launch.Arguments) > WinwsService.ResponseFileThreshold);
+
+        using var service = new Nfqws2Service(exe, launch, _tempDir, desyncFirewall: new FakeDesyncFirewall());
+        var psi = service.BuildStartInfoForTest();
+
+        Assert.True(psi.ArgumentList.Count > 100);
+        Assert.DoesNotContain(psi.ArgumentList, a => a.StartsWith('@') && a.EndsWith("nfqws2-launch.args", StringComparison.Ordinal));
+        Assert.Contains(longIpset, psi.ArgumentList);
+    }
+
     private sealed class CapturingNftExecutor(List<string> scripts) : INftExecutor
     {
         public bool IsAvailable => true;

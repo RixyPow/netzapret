@@ -717,9 +717,9 @@ public static class SupervisorHost
                         orphanName = orphan.ProcessName;
                         Console.WriteLine($"  {orphanName} (PID {orphanPid})");
                         orphan.Kill(entireProcessTree: true);
-                        if (!orphan.WaitForExit(5000) && !orphan.HasExited)
+                        if (!orphan.WaitForExit(5000) && !orphan.HasExited && !SupervisedService.IsLinuxZombie(orphanPid))
                         {
-                            Console.WriteLine($"  [{EngineErrors.ProcessStuckInKernel}] {orphanName} (PID {orphanPid}) пережил принудительное завершение (Kill) — застрял в драйвере ядра Windows, поможет полная перезагрузка компьютера");
+                            Console.WriteLine($"  [{EngineErrors.ProcessStuckInKernel}] {orphanName} (PID {orphanPid}) пережил принудительное завершение (Kill)");
                             stuckOrphans.Add((orphanName, orphanPid));
                         }
                     }
@@ -1748,11 +1748,7 @@ public static class SupervisorHost
         IReadOnlyList<string> udpOff,
         IReadOnlyList<string> lans)
     {
-        var host = new Nfqws2DesktopHost
-        {
-            ZapretRoot = paths.Root,
-            Executable = paths.Nfqws2ExecutablePath,
-        };
+        var host = Nfqws2DesktopHost.ForCurrentHost(paths.Root, paths.Nfqws2ExecutablePath);
 
         var launch = Nfqws2CommandLine.Build(winwsArguments, host);
         var exclusions = new FirewallExclusions
