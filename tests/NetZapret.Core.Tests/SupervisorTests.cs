@@ -248,6 +248,7 @@ public sealed class WinwsCommandLineTests : IDisposable
         var paths = ZapretPaths.Discover(_root);
 
         Assert.NotNull(paths);
-        Assert.Equal(Path.Combine(_root, "exe", "winws2.exe"), paths!.ExecutablePath);
+        var expectedExe = OperatingSystem.IsLinux() ? "nfqws2" : "winws2.exe";
+        Assert.Equal(Path.Combine(_root, "exe", expectedExe), paths!.ExecutablePath);
     }
 }

@@ -51,10 +51,18 @@ public sealed class SupervisorLock : IDisposable
 
             try
             {
-                var number = Encoding.ASCII.GetBytes(Environment.ProcessId.ToString());
+                var pidText = Environment.ProcessId.ToString();
+                var number = Encoding.ASCII.GetBytes(pidText);
                 file.SetLength(0);
                 file.Write(number);
                 file.Flush(flushToDisk: true);
+
+                // На Unix .NET ставит flock(LOCK_SH) даже при FileShare.ReadWrite, поэтому
+                // читать заблокированный FileShare.None файл напрямую нельзя: дублируем PID
+                // в незаблокированный sidecar-файл <lock>.pid, который читается только пока
+                // сам <lock> удерживается ядром.
+                if (!OperatingSystem.IsWindows())
+                    AtomicFile.WriteAllText(PidSidecarPath(target), pidText);
             }
             catch
             {
@@ -69,6 +77,8 @@ public sealed class SupervisorLock : IDisposable
             return null;
         }
     }
+
+    private static string PidSidecarPath(string lockPath) => lockPath + ".pid";
 
     /// <summary>Номер процесса, держащего замок; никто не держит — <c>null</c>.</summary>
     public static int? Holder(string? path = null)
@@ -93,11 +103,19 @@ public sealed class SupervisorLock : IDisposable
 
         // Между SetLength(0) и Write/Flush в TryAcquire файл на мгновение пуст (0 байт):
         // делаем до 4 коротких повторов, чтобы не вернуть null при живом держателе.
+        var pidSource = OperatingSystem.IsWindows() ? target : PidSidecarPath(target);
         for (int attempt = 0; attempt < 4; attempt++)
         {
             try
             {
-                using var read = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                if (!File.Exists(pidSource))
+                {
+                    if (attempt < 3)
+                        Thread.Sleep(25);
+                    continue;
+                }
+
+                using var read = new FileStream(pidSource, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 using var reader = new StreamReader(read, Encoding.ASCII);
 
                 var text = reader.ReadToEnd().Trim();
