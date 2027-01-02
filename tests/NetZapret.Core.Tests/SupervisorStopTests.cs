@@ -11,6 +11,10 @@ public sealed class SupervisorStopTests
     [Fact]
     public void An_asked_supervisor_hears_it_and_a_silent_one_says_no()
     {
+        // Именованный EventWaitHandle (SupervisorStop.Ask) поддерживается только в Windows; на Unix используются POSIX-сигналы.
+        if (!OperatingSystem.IsWindows())
+            return;
+
         var stop = SupervisorStop.Listen();
 
         Assert.False(stop.IsCancellationRequested);

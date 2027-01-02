@@ -83,6 +83,10 @@ public sealed class AuditWave3BinariesCrossTests : IDisposable
 
     private static string? FindWinws2Exe()
     {
+        // winws2.exe — бинарник Windows PE, на Linux/macOS его запускать нельзя.
+        if (!OperatingSystem.IsWindows())
+            return null;
+
         var env = Environment.GetEnvironmentVariable("NETZAPRET_TEST_WINWS2");
         if (!string.IsNullOrWhiteSpace(env) && File.Exists(env))
             return env;

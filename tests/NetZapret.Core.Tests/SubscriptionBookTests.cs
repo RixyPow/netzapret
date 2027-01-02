@@ -1,9 +1,8 @@
-using NetZapret.Subscriptions;
-using System.IO;
 using NetZapret.Core;
+using NetZapret.Subscriptions;
 using Xunit;
 
-namespace NetZapret.Gui.Tests;
+namespace NetZapret.Core.Tests;
 
 /// <summary>
 /// Список подписок: чтение, перенос старых настроек, выбор действующей.
@@ -19,22 +18,23 @@ public sealed class SubscriptionBookTests : IDisposable
     private readonly string _root = Path.Combine(
         Path.GetTempPath(), $"netzapret-book-{Guid.NewGuid():N}");
 
-    private readonly string _was = Directory.GetCurrentDirectory();
+    private readonly IDisposable _pathsScope;
 
     public SubscriptionBookTests()
     {
-        Directory.CreateDirectory(_root);
+        Directory.CreateDirectory(Path.Combine(_root, "config"));
+        Directory.CreateDirectory(Path.Combine(_root, "runtime"));
 
-        // Load читает и настройки по пути по умолчанию — значит текущий
-        // каталог должен быть своим, иначе тест прочтёт настройки хозяина
-        // машины и, того хуже, перепишет их.
-        Directory.SetCurrentDirectory(_root);
+        // Изолируем пути через AppPaths.UseScope, не трогая глобальный CurrentDirectory
+        // (безопасно для параллельного прогона Core.Tests и на Windows, и на Linux).
+        _pathsScope = AppPaths.UseScope(
+            configDirectory: Path.Combine(_root, "config"),
+            runtimeDirectory: Path.Combine(_root, "runtime"));
     }
 
     public void Dispose()
     {
-        Directory.SetCurrentDirectory(_was);
-
+        _pathsScope.Dispose();
         try { Directory.Delete(_root, recursive: true); } catch (Exception) { }
     }
 
@@ -43,11 +43,6 @@ public sealed class SubscriptionBookTests : IDisposable
     /// <summary>
     /// Ссылка из настроек подтягивается в список.
     /// </summary>
-    /// <remarks>
-    /// У тех, кто настроился до появления этого файла, подписка живёт только
-    /// в <c>netzapret.json</c>. Без переноса раздел VPN показал бы пустоту
-    /// человеку с работающим туннелем.
-    /// </remarks>
     [Fact]
     public void The_active_url_from_settings_appears_in_the_list()
     {
@@ -78,10 +73,6 @@ public sealed class SubscriptionBookTests : IDisposable
     }
 
     /// <summary>Строки без ссылки выбрасываются при чтении.</summary>
-    /// <remarks>
-    /// Появиться такая может от правки файла руками или от прерванного
-    /// добавления. Оставшись, она выглядит подпиской, которая не работает.
-    /// </remarks>
     [Fact]
     public void An_entry_without_an_url_is_dropped()
     {
@@ -102,13 +93,6 @@ public sealed class SubscriptionBookTests : IDisposable
     /// <summary>
     /// WARP уходит из списка; выключатель не включается, если действующей была подписка.
     /// </summary>
-    /// <remarks>
-    /// Отдельной строкой он оказался вреден: конфиг собирается по одной
-    /// ссылке, и выбор его выхода делал действующим его, отключая рабочую
-    /// подписку целиком. С 01.10 включённый WARP ставит подписки на паузу,
-    /// поэтому лишняя строка WARP рядом с действующей подпиской его
-    /// не включает: человек ходил через подписку.
-    /// </remarks>
     [Fact]
     public void A_warp_entry_becomes_the_switch()
     {
@@ -132,10 +116,6 @@ public sealed class SubscriptionBookTests : IDisposable
     /// <summary>
     /// Если действующим был WARP, указатель переезжает на живую подписку.
     /// </summary>
-    /// <remarks>
-    /// Иначе он повис бы на ссылке, которой больше нет, и раздел показал бы
-    /// «ни одна не действует» при живых подписках.
-    /// </remarks>
     [Fact]
     public void An_active_warp_hands_the_baton_over()
     {
@@ -159,20 +139,11 @@ public sealed class SubscriptionBookTests : IDisposable
     }
 
     /// <summary>
-    /// Смена подписки сбрасывает выбранный сервер.
+    /// Включение второй подписки сохраняет первую и выбранный сервер.
     /// </summary>
-    /// <remarks>
-    /// Прежний выбор принадлежал прошлой подписке, и в новой такого тега
-    /// может не быть вовсе. Оставленный, он превращается в ссылку в никуда:
-    /// конфиг собирается без выбранного выхода, а окно уверяет, что выход
-    /// выбран.
-    /// </remarks>
     [Fact]
     public void Putting_a_second_subscription_to_work_keeps_the_first_and_the_choice()
     {
-        // До 0.9.0 было наоборот: подписка «становилась действующей» вместо
-        // прежней, и выбор сервера сбрасывался. В пуле прежняя остаётся
-        // в работе, её серверы никуда не деваются — и выбор тоже.
         Settings(new AppSettings
         {
             SubscriptionUrl = "https://old.example/sub",
@@ -189,8 +160,6 @@ public sealed class SubscriptionBookTests : IDisposable
         var pool = SubscriptionBook.Load().Pool.Select(e => e.Url).ToList();
 
         Assert.Equal(["https://old.example/sub", "https://new.example/sub"], pool);
-
-        // Указатель для консоли — первая в работе, а не последняя включённая.
         Assert.Equal("https://old.example/sub", settings.SubscriptionUrl);
         Assert.Equal("USA-1", settings.PreferredServer);
     }
@@ -201,7 +170,6 @@ public sealed class SubscriptionBookTests : IDisposable
     {
         Settings(new AppSettings { SubscriptionUrl = "https://b.example/sub" });
 
-        Directory.CreateDirectory("config");
         File.WriteAllText(SubscriptionBook.DefaultPath, """
             { "Entries": [
                 { "Name": "A", "Url": "https://a.example/sub" },
@@ -243,17 +211,12 @@ public sealed class SubscriptionBookTests : IDisposable
     {
         Settings(new AppSettings { SubscriptionUrl = "https://panel.example/sub" });
 
-        Directory.CreateDirectory("config");
         File.WriteAllText(SubscriptionBook.DefaultPath, "{ это не список }");
 
         Assert.Single(SubscriptionBook.Load().Entries);
     }
 
     /// <summary>Счёт для показа ссылок не разглашает.</summary>
-    /// <remarks>
-    /// В том и смысл: ссылка на подписку — это доступ, и показывать её
-    /// в сводке на виду незачем.
-    /// </remarks>
     [Fact]
     public void The_summary_never_shows_an_url()
     {

@@ -1864,6 +1864,33 @@ public static class NetworkSnapshot
         if (string.IsNullOrWhiteSpace(installRoot))
             return false;
 
+        if (!OperatingSystem.IsWindows() && Doctor.LooksLikeWindowsPath(installRoot))
+        {
+            // На Linux Path.GetFullPath приклеивает к C:\... текущий рабочий каталог,
+            // поэтому Windows-пути исключений Defender сравниваем нормализованно по '/'.
+            var winTarget = Doctor.NormalizeWindowsPath(installRoot).TrimEnd('/');
+            if (winTarget.Length == 0)
+                return false;
+
+            foreach (var raw in exclusionPaths)
+            {
+                if (string.IsNullOrWhiteSpace(raw))
+                    continue;
+
+                var item = Doctor.NormalizeWindowsPath(raw).TrimEnd('/');
+                if (item.Length == 0)
+                    continue;
+
+                if (string.Equals(winTarget, item, StringComparison.OrdinalIgnoreCase))
+                    return true;
+
+                if (winTarget.StartsWith(item + "/", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+
+            return false;
+        }
+
         string target;
         try
         {
@@ -1889,7 +1916,7 @@ public static class NetworkSnapshot
             if (string.Equals(target, item, StringComparison.OrdinalIgnoreCase))
                 return true;
 
-            if (target.StartsWith(item + "\\", StringComparison.OrdinalIgnoreCase))
+            if (target.StartsWith(item + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                 return true;
         }
 

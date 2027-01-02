@@ -69,11 +69,21 @@ public sealed class EngineLoadTests
     [Fact]
     public void AnExitedProcessIsNotMeasured()
     {
-        using var gone = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c exit")
-        {
-            CreateNoWindow = true,
-            UseShellExecute = false,
-        })!;
+        // На Windows запускаем cmd.exe, на Unix — /bin/sh с немедленным выходом.
+        var startInfo = OperatingSystem.IsWindows()
+            ? new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c exit")
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+            }
+            : new System.Diagnostics.ProcessStartInfo("/bin/sh")
+            {
+                ArgumentList = { "-c", "exit 0" },
+                CreateNoWindow = true,
+                UseShellExecute = false,
+            };
+
+        using var gone = System.Diagnostics.Process.Start(startInfo)!;
 
         gone.WaitForExit();
 

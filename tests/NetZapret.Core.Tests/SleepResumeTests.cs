@@ -1284,14 +1284,23 @@ public sealed class SleepResumeTests : IDisposable
 
         public override void OnNetworkReturned() => Interlocked.Increment(ref NetworkReturnedCalls);
 
-        protected override ProcessStartInfo BuildStartInfo() => new("ping.exe")
-        {
-            ArgumentList = { "-n", "600", "127.0.0.1" },
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
+        protected override ProcessStartInfo BuildStartInfo() => OperatingSystem.IsWindows()
+            ? new("ping.exe")
+            {
+                ArgumentList = { "-n", "600", "127.0.0.1" },
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            }
+            : new("/bin/sleep")
+            {
+                ArgumentList = { "600" },
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
     }
 
     private sealed class MockHttpServer : IAsyncDisposable

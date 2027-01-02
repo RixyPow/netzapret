@@ -22,9 +22,11 @@ public sealed class ZapretGuiCopyTests : IDisposable
             Directory.Delete(_root, recursive: true);
     }
 
+    private static string Rel(string path) => path.Replace('\\', Path.DirectorySeparatorChar);
+
     private void Put(string root, string path, string content)
     {
-        var full = Path.Combine(root, path);
+        var full = Path.Combine(root, Rel(path));
         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
         File.WriteAllText(full, content);
     }
@@ -56,19 +58,19 @@ public sealed class ZapretGuiCopyTests : IDisposable
 
         Assert.Equal(
             [
-                @"bin\stun.bin",
-                @"exe\Monkey64.sys",
-                @"exe\WinDivert.dll",
-                @"lists\base\claude.txt",
-                @"lists\ipset-all.txt",
-                @"lua\zapret-lib.lua",
-                @"system\hosts_catalog.sqlite3",
-                @"windivert.filter\windivert.all.txt",
+                Rel(@"bin\stun.bin"),
+                Rel(@"exe\Monkey64.sys"),
+                Rel(@"exe\WinDivert.dll"),
+                Rel(@"lists\base\claude.txt"),
+                Rel(@"lists\ipset-all.txt"),
+                Rel(@"lua\zapret-lib.lua"),
+                Rel(@"system\hosts_catalog.sqlite3"),
+                Rel(@"windivert.filter\windivert.all.txt"),
             ],
             ZapretGuiCopy.Managed(Copy));
 
         // Свои списки человека в Zapret GUI не уезжают никуда.
-        Assert.False(Directory.Exists(Path.Combine(Copy, @"lists\user")));
+        Assert.False(Directory.Exists(Path.Combine(Copy, Rel(@"lists\user"))));
         Assert.StartsWith("Zapret GUI ", ZapretGuiCopy.CopyVersion(Copy));
     }
 
@@ -82,9 +84,9 @@ public sealed class ZapretGuiCopyTests : IDisposable
         ZapretGuiCopy.Take(Install, Copy, DateTime.Now);
 
         Assert.Equal(
-            File.ReadAllBytes(Path.Combine(Install, @"lists\ipset-all.txt")),
-            File.ReadAllBytes(Path.Combine(Copy, @"lists\ipset-all.txt")));
-        Assert.Equal("tcp", File.ReadAllText(Path.Combine(Copy, @"windivert.filter\windivert.all.txt")));
+            File.ReadAllBytes(Path.Combine(Install, Rel(@"lists\ipset-all.txt"))),
+            File.ReadAllBytes(Path.Combine(Copy, Rel(@"lists\ipset-all.txt"))));
+        Assert.Equal("tcp", File.ReadAllText(Path.Combine(Copy, Rel(@"windivert.filter\windivert.all.txt"))));
     }
 
     [Fact]
@@ -95,23 +97,23 @@ public sealed class ZapretGuiCopyTests : IDisposable
 
         Put(Install, @"lists\ipset-all.txt", "1.1.1.0/24\r\n3.3.3.0/24\r\n4.4.4.0/24\r\n");
         Put(Install, @"lists\new.txt", "new.example\r\n");
-        File.Delete(Path.Combine(Install, @"lua\zapret-lib.lua"));
+        File.Delete(Path.Combine(Install, Rel(@"lua\zapret-lib.lua")));
         Put(Install, @"exe\Monkey64.sys", "\0driver v2");
 
         var diff = ZapretGuiCopy.Compare(Install, Copy);
 
-        Assert.Equal([@"lists\new.txt"], diff.Added);
-        Assert.Equal([@"lua\zapret-lib.lua"], diff.Removed);
+        Assert.Equal([Rel(@"lists\new.txt")], diff.Added);
+        Assert.Equal([Rel(@"lua\zapret-lib.lua")], diff.Removed);
         Assert.Equal(
             [
-                new ZapretGuiChange(@"exe\Monkey64.sys", Binary: true, 0, 0),
-                new ZapretGuiChange(@"lists\ipset-all.txt", Binary: false, LinesAdded: 2, LinesRemoved: 1),
+                new ZapretGuiChange(Rel(@"exe\Monkey64.sys"), Binary: true, 0, 0),
+                new ZapretGuiChange(Rel(@"lists\ipset-all.txt"), Binary: false, LinesAdded: 2, LinesRemoved: 1),
             ],
             diff.Changed);
 
         // Сверка ничего не трогает: копия прежняя, пока её не сняли.
-        Assert.True(File.Exists(Path.Combine(Copy, @"lua\zapret-lib.lua")));
-        Assert.False(File.Exists(Path.Combine(Copy, @"lists\new.txt")));
+        Assert.True(File.Exists(Path.Combine(Copy, Rel(@"lua\zapret-lib.lua"))));
+        Assert.False(File.Exists(Path.Combine(Copy, Rel(@"lists\new.txt"))));
     }
 
     [Fact]
@@ -120,7 +122,7 @@ public sealed class ZapretGuiCopyTests : IDisposable
         FakeInstall();
         ZapretGuiCopy.Take(Install, Copy, DateTime.Now);
 
-        File.Delete(Path.Combine(Install, @"lua\zapret-lib.lua"));
+        File.Delete(Path.Combine(Install, Rel(@"lua\zapret-lib.lua")));
         Put(Install, @"lists\new.txt", "new.example\r\n");
 
         ZapretGuiCopy.Take(Install, Copy, DateTime.Now);

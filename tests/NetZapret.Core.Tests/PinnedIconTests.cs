@@ -22,6 +22,10 @@ public sealed class PinnedIconTests : IDisposable
     [Fact]
     public void OnlyOurPinGetsTheThemeIcon()
     {
+        // Создание и чтение ярлыков панели задач (.lnk) опираются на Windows COM (IShellLinkW).
+        if (!OperatingSystem.IsWindows())
+            return;
+
         var pinned = Path.Combine(_root, "pinned");
         var icons = Path.Combine(_root, "runtime");
         var exe = Path.Combine(_root, "NetZapret.exe");

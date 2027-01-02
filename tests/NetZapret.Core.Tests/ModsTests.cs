@@ -1121,15 +1121,23 @@ public sealed class ModsTests : IDisposable
             """{"id":"junc-mod","name":"Junc","version":"1.0.0","author":"X","apiVersion":1}""");
 
         var juncPath = Path.Combine(modDir, "lists");
-        using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{juncPath}\" \"{secretDir}\"")
+        if (OperatingSystem.IsWindows())
         {
-            CreateNoWindow = true,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        })!;
-        proc.WaitForExit();
-        Assert.Equal(0, proc.ExitCode);
+            using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{juncPath}\" \"{secretDir}\"")
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            })!;
+            proc.WaitForExit();
+            Assert.Equal(0, proc.ExitCode);
+        }
+        else
+        {
+            // На Unix эквивалентом NTFS junction выступает символическая ссылка на каталог.
+            Directory.CreateSymbolicLink(juncPath, secretDir);
+        }
 
         var inspected = ModDiscovery.InspectFolder(modDir, "junc-mod");
         Assert.NotNull(inspected.Problem);
@@ -1412,6 +1420,11 @@ public sealed class ModsTests : IDisposable
     [Fact]
     public void LockedModFilesAreNotPartiallyDestroyedOnUninstallOrUpdateAndCleanUpOnceReleased()
     {
+        // На POSIX переименование и удаление не блокируются открытым дескриптором FileShare.Read;
+        // защита от частичного разрушения занятой папки мода проверяется только в Windows.
+        if (!OperatingSystem.IsWindows())
+            return;
+
         var modsDir = Path.Combine(_root, "mods");
         var statePath = Path.Combine(_root, "config", "mods.json");
         var staging = Path.Combine(_root, "runtime", "staging");

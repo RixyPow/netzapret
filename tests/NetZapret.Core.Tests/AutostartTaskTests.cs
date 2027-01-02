@@ -107,6 +107,10 @@ public class AutostartTaskTests
     [Fact]
     public void Task_runs_as_the_user_sid_not_a_bare_name()
     {
+        // WindowsIdentity и SID формата S-1-... существуют только в Windows.
+        if (!OperatingSystem.IsWindows())
+            return;
+
         // 29.09: голое имя «kirihomu» планировщик не принял — (10,26):UserId.
         Assert.StartsWith("S-1-", NetZapret.Supervisor.AutostartTask.CurrentUserId());
     }}

@@ -769,14 +769,15 @@ public sealed class AuditWave2NetWinwsTests : IDisposable
         Assert.Empty(removed);
         Assert.Single(stripped.Sections);
 
-        // PrepareWritable: регистронезависимый --WRITABLE=, хвостовой слеш и корень диска C:\.
+        // PrepareWritable: регистронезависимый --WRITABLE=, хвостовой слеш и корень файловой системы.
         var writableRoot = PathIn("wr-root");
         Directory.CreateDirectory(writableRoot);
         WinwsCommandLine.PrepareWritable(["--WRITABLE=sub/leaf/"], writableRoot);
         Assert.True(Directory.Exists(Path.Combine(writableRoot, "sub")));
         Assert.False(Directory.Exists(Path.Combine(writableRoot, "sub", "leaf")));
-        Assert.Equal(@"C:\sub", WinwsCommandLine.ResolveWritableParent("sub/leaf/", @"C:\"));
-        Assert.Null(WinwsCommandLine.ResolveWritableParent(@"..\escape\leaf", writableRoot));
+        var fsRoot = OperatingSystem.IsWindows() ? @"C:\" : "/";
+        Assert.Equal(Path.Combine(fsRoot, "sub"), WinwsCommandLine.ResolveWritableParent("sub/leaf/", fsRoot));
+        Assert.Null(WinwsCommandLine.ResolveWritableParent(Path.Combine("..", "escape", "leaf"), writableRoot));
 
         // GameFilter: Covers, EnsureTcpPorts и WidenPorts корректно снимают/расщепляют отрицания (~) и идемпотентны.
         Assert.False(GameFilter.Covers("*,~5000"));

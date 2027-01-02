@@ -1689,8 +1689,9 @@ public static class WinwsCommandLine
         if (trimmed.Length == 0)
             return null;
 
+        // Приводим '\' к '/', чтобы Windows-пути процессов (C:\Apps\app.exe) разбирались и на Linux.
         var name = trimmed.IndexOfAny(['\\', '/']) >= 0
-            ? Path.GetFileName(trimmed)
+            ? Path.GetFileName(trimmed.Replace('\\', '/'))
             : trimmed;
 
         return string.IsNullOrWhiteSpace(name) || name.StartsWith('#') || name.Any(char.IsControl) ? null : name;

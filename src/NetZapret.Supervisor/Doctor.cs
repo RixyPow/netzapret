@@ -2151,9 +2151,23 @@ public static class Doctor
 
         try
         {
-            var fullConfig = Path.IsPathRooted(configArg)
-                ? Path.GetFullPath(configArg)
-                : Path.GetFullPath(Path.Combine(installRoot, configArg));
+            string fullConfig;
+            if (!OperatingSystem.IsWindows() && (IsWindowsRooted(configArg) || LooksLikeWindowsPath(installRoot)))
+            {
+                // На Linux Path.IsPathRooted/GetFullPath не распознают Windows-пути вида C:\...,
+                // поэтому нормализуем их вручную со свёрткой «..».
+                fullConfig = IsWindowsRooted(configArg)
+                    ? NormalizeWindowsPath(configArg)
+                    : Path.IsPathRooted(configArg)
+                        ? Path.GetFullPath(configArg)
+                        : NormalizeWindowsPath(installRoot.TrimEnd('\\', '/') + "/" + configArg);
+            }
+            else
+            {
+                fullConfig = Path.IsPathRooted(configArg)
+                    ? Path.GetFullPath(configArg)
+                    : Path.GetFullPath(Path.Combine(installRoot, configArg));
+            }
 
             if (!fullConfig.EndsWith(requiredExtension, StringComparison.OrdinalIgnoreCase))
                 return false;
@@ -2278,6 +2292,17 @@ public static class Doctor
     {
         try
         {
+            if (!OperatingSystem.IsWindows() && (LooksLikeWindowsPath(executablePath) || LooksLikeWindowsPath(directory)))
+            {
+                var normExe = NormalizeWindowsPath(executablePath);
+                var normDir = NormalizeWindowsPath(directory);
+                if (normDir.Length == 0)
+                    return false;
+
+                var rootPrefix = normDir.EndsWith('/') ? normDir : normDir + "/";
+                return normExe.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase);
+            }
+
             var fullExe = Path.GetFullPath(executablePath);
             var fullRoot = Path.GetFullPath(directory)
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
@@ -2288,6 +2313,82 @@ public static class Doctor
         {
             return false;
         }
+    }
+
+    internal static bool LooksLikeWindowsPath(string path)
+    {
+        var trimmed = path.Trim();
+        return (trimmed.Length >= 2 && char.IsAsciiLetter(trimmed[0]) && trimmed[1] == ':')
+            || trimmed.Contains('\\');
+    }
+
+    private static bool IsWindowsRooted(string path)
+    {
+        var trimmed = path.Trim();
+        return (trimmed.Length >= 2 && char.IsAsciiLetter(trimmed[0]) && trimmed[1] == ':')
+            || trimmed.StartsWith('\\');
+    }
+
+    internal static string NormalizeWindowsPath(string path)
+    {
+        var normalized = path.Trim().Replace('\\', '/');
+        string prefix;
+        string rest;
+        bool rooted;
+
+        if (normalized.Length >= 2 && char.IsAsciiLetter(normalized[0]) && normalized[1] == ':')
+        {
+            if (normalized.Length >= 3 && normalized[2] == '/')
+            {
+                prefix = normalized[..3];
+                rest = normalized[3..];
+                rooted = true;
+            }
+            else
+            {
+                prefix = normalized[..2];
+                rest = normalized[2..];
+                rooted = false;
+            }
+        }
+        else if (normalized.StartsWith("//", StringComparison.Ordinal))
+        {
+            prefix = "//";
+            rest = normalized[2..];
+            rooted = true;
+        }
+        else if (normalized.StartsWith('/'))
+        {
+            prefix = "/";
+            rest = normalized[1..];
+            rooted = true;
+        }
+        else
+        {
+            prefix = string.Empty;
+            rest = normalized;
+            rooted = false;
+        }
+
+        var parts = new List<string>();
+        foreach (var part in rest.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (part == ".")
+                continue;
+
+            if (part == "..")
+            {
+                if (parts.Count > 0 && parts[^1] != "..")
+                    parts.RemoveAt(parts.Count - 1);
+                else if (!rooted)
+                    parts.Add("..");
+                continue;
+            }
+
+            parts.Add(part);
+        }
+
+        return prefix + string.Join('/', parts);
     }
 
     /// <summary>

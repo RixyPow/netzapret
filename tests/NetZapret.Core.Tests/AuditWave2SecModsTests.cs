@@ -45,6 +45,11 @@ public sealed class AuditWave2SecModsTests : IDisposable
     [Fact]
     public async Task UpdateApplier_RollBack_retains_failed_files_for_retry_and_clears_restored_ones()
     {
+        // На POSIX File.Move и File.Delete свободно работают с файлами, открытыми с FileShare.Read;
+        // частичный отказ отката из-за файловой блокировки воспроизводится только в Windows.
+        if (!OperatingSystem.IsWindows())
+            return;
+
         var source = Path.Combine(_root, "applier-src");
         var target = Path.Combine(_root, "applier-dst");
         var backup = Path.Combine(_root, "applier-bak");
@@ -722,6 +727,13 @@ public sealed class AuditWave2SecModsTests : IDisposable
 
     private static void CreateJunction(string linkPath, string targetPath)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            // На Unix эквивалентом NTFS junction выступает символическая ссылка на каталог.
+            Directory.CreateSymbolicLink(linkPath, targetPath);
+            return;
+        }
+
         using var proc = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{linkPath}\" \"{targetPath}\"")
         {
             CreateNoWindow = true,

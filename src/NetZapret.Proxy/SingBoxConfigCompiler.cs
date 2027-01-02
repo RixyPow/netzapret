@@ -5217,7 +5217,8 @@ public sealed class SingBoxConfigCompiler
                 continue;
 
             var key = rule.Value.Trim().Trim('"');
-            var fileName = Path.GetFileName(key);
+            // Приводим '\' к '/', чтобы Windows-пути процессов (C:\Games\game.exe) выделяли имя файла и на Linux.
+            var fileName = Path.GetFileName(key.Replace('\\', '/'));
             if (!seenProcessDecision.Add(key))
                 continue;
 

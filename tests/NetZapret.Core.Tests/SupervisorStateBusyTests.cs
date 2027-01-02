@@ -36,6 +36,11 @@ public sealed class SupervisorStateBusyTests : IDisposable
     [Fact]
     public void Held_for_long_it_fails_as_busy()
     {
+        // На POSIX File.Move (rename) свободно подменяет файл, открытый с FileShare.Read;
+        // отказ по занятости при длительном чтении проверяется только в Windows.
+        if (!OperatingSystem.IsWindows())
+            return;
+
         // Держат дольше, чем ждёт повтор. Замена обязана провалиться
         // именно тем, что вызывающий ловит, — а не чем-то, что уронит его.
         State().Save(_path);

@@ -153,18 +153,7 @@ public static class OtherVpnScan
             return false;
         }
 
-        try
-        {
-            var fullExe = Path.GetFullPath(executablePath);
-            var fullRoot = Path.GetFullPath(installRoot)
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                + Path.DirectorySeparatorChar;
-            return fullExe.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase);
-        }
-        catch (Exception)
-        {
-            return false;
-        }
+        return OtherBypassScan.IsPathInsideDirectory(executablePath, installRoot);
     }
 
     /// <summary>Поднятые туннели, кроме нашего.</summary>

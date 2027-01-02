@@ -36,29 +36,29 @@ public static class BrowserDns
 {
     private static readonly (string Name, string[] Folders, string? PolicyKey)[] Chromium =
     [
-        ("Chrome", [@"Google\Chrome\User Data"], @"SOFTWARE\Policies\Google\Chrome"),
-        ("Edge", [@"Microsoft\Edge\User Data"], @"SOFTWARE\Policies\Microsoft\Edge"),
-        ("Яндекс Браузер", [@"Yandex\YandexBrowser\User Data"], @"SOFTWARE\Policies\YandexBrowser"),
-        ("Brave", [@"BraveSoftware\Brave-Browser\User Data"], @"SOFTWARE\Policies\BraveSoftware\Brave"),
-        ("Vivaldi", [@"Vivaldi\User Data"], @"SOFTWARE\Policies\Vivaldi"),
-        ("Opera", [@"Opera Software\Opera Stable"], @"SOFTWARE\Policies\Opera Software\Opera"),
-        ("Opera GX", [@"Opera Software\Opera GX Stable"], @"SOFTWARE\Policies\Opera Software\Opera GX"),
+        ("Chrome", [Path.Combine("Google", "Chrome", "User Data")], @"SOFTWARE\Policies\Google\Chrome"),
+        ("Edge", [Path.Combine("Microsoft", "Edge", "User Data")], @"SOFTWARE\Policies\Microsoft\Edge"),
+        ("Яндекс Браузер", [Path.Combine("Yandex", "YandexBrowser", "User Data")], @"SOFTWARE\Policies\YandexBrowser"),
+        ("Brave", [Path.Combine("BraveSoftware", "Brave-Browser", "User Data")], @"SOFTWARE\Policies\BraveSoftware\Brave"),
+        ("Vivaldi", [Path.Combine("Vivaldi", "User Data")], @"SOFTWARE\Policies\Vivaldi"),
+        ("Opera", [Path.Combine("Opera Software", "Opera Stable")], @"SOFTWARE\Policies\Opera Software\Opera"),
+        ("Opera GX", [Path.Combine("Opera Software", "Opera GX Stable")], @"SOFTWARE\Policies\Opera Software\Opera GX"),
         // Helium (imputnet/helium) на Windows хранит профиль в %LOCALAPPDATA%\imput\Helium\User Data
         // (в отдельных сборках — Helium\User Data); найден по отчёту #116 (25.12).
-        ("Helium", [@"imput\Helium\User Data", @"Helium\User Data"], @"SOFTWARE\Policies\imput\Helium"),
-        ("Chromium", [@"Chromium\User Data"], @"SOFTWARE\Policies\Chromium"),
-        ("Thorium", [@"Thorium\User Data"], @"SOFTWARE\Policies\Thorium"),
+        ("Helium", [Path.Combine("imput", "Helium", "User Data"), Path.Combine("Helium", "User Data")], @"SOFTWARE\Policies\imput\Helium"),
+        ("Chromium", [Path.Combine("Chromium", "User Data")], @"SOFTWARE\Policies\Chromium"),
+        ("Thorium", [Path.Combine("Thorium", "User Data")], @"SOFTWARE\Policies\Thorium"),
     ];
 
     private static readonly (string Name, string ProfilesFolder)[] Gecko =
     [
-        ("Firefox", @"Mozilla\Firefox\Profiles"),
+        ("Firefox", Path.Combine("Mozilla", "Firefox", "Profiles")),
         // Форки Firefox (Zen и Waterfox пойманы в отчёте #116, 25.12): каждый хранит
         // prefs.js в своей папке Profiles под %APPDATA%.
-        ("Zen", @"zen\Profiles"),
-        ("Waterfox", @"Waterfox\Profiles"),
-        ("LibreWolf", @"librewolf\Profiles"),
-        ("Floorp", @"Floorp\Profiles"),
+        ("Zen", Path.Combine("zen", "Profiles")),
+        ("Waterfox", Path.Combine("Waterfox", "Profiles")),
+        ("LibreWolf", Path.Combine("librewolf", "Profiles")),
+        ("Floorp", Path.Combine("Floorp", "Profiles")),
     ];
 
     /// <summary>Браузеры, у которых сейчас включён свой DNS.</summary>

@@ -1419,6 +1419,20 @@ public sealed class AuditWave2ProxyAutofixTests : IDisposable
 
         protected override ProcessStartInfo BuildStartInfo()
         {
+            // На Windows ждём через ping.exe, на Unix — через нативный /bin/sleep.
+            if (!OperatingSystem.IsWindows())
+            {
+                var unix = new ProcessStartInfo("/bin/sleep")
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                unix.ArgumentList.Add("60");
+                return unix;
+            }
+
             var psi = new ProcessStartInfo("ping.exe")
             {
                 RedirectStandardOutput = true,

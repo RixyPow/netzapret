@@ -83,22 +83,22 @@ public sealed class BrowserDnsTests
                 File.WriteAllText(path, content);
             }
 
-            Write(Path.Combine(local, @"imput\Helium\User Data\Local State"),
+            Write(Path.Combine(local, "imput", "Helium", "User Data", "Local State"),
                 """{"dns_over_https":{"mode":"secure","templates":"https://cloudflare-dns.com/dns-query"}}""");
-            Write(Path.Combine(roaming, @"Opera Software\Opera GX Stable\Local State"),
+            Write(Path.Combine(roaming, "Opera Software", "Opera GX Stable", "Local State"),
                 """{"dns_over_https":{"mode":"secure","templates":"https://dns.google/dns-query"}}""");
-            Write(Path.Combine(local, @"Chromium\User Data\Local State"),
+            Write(Path.Combine(local, "Chromium", "User Data", "Local State"),
                 """{"dns_over_https":{"mode":"automatic"}}""");
-            Write(Path.Combine(roaming, @"zen\Profiles\abc.default\prefs.js"),
+            Write(Path.Combine(roaming, "zen", "Profiles", "abc.default", "prefs.js"),
                 """
                 user_pref("network.trr.mode", 3);
                 user_pref("network.trr.custom_uri", "https://dns.google/dns-query");
                 """);
-            Write(Path.Combine(roaming, @"Waterfox\Profiles\wf.default\prefs.js"),
+            Write(Path.Combine(roaming, "Waterfox", "Profiles", "wf.default", "prefs.js"),
                 """user_pref("network.trr.use_ohttp", true);""");
-            Write(Path.Combine(roaming, @"librewolf\Profiles\lw.default\prefs.js"),
+            Write(Path.Combine(roaming, "librewolf", "Profiles", "lw.default", "prefs.js"),
                 """user_pref("network.trr.mode", 2); user_pref("network.trr.uri", "https://dns.quad9.net/dns-query");""");
-            Write(Path.Combine(roaming, @"Floorp\Profiles\fl.default\prefs.js"),
+            Write(Path.Combine(roaming, "Floorp", "Profiles", "fl.default", "prefs.js"),
                 """user_pref("network.trr.mode", 5);""");
 
             var found = BrowserDns.Scan(local, roaming, _ => null);

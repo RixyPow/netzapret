@@ -82,6 +82,11 @@ public sealed class UpdateStagingTests : IDisposable
     [Fact]
     public async Task An_archive_that_cannot_be_deleted_is_left_behind()
     {
+        // На POSIX File.Delete (unlink) свободно удаляет файл, открытый с FileShare.Read;
+        // сохранение неудаляемого архива проверяется только в Windows.
+        if (!OperatingSystem.IsWindows())
+            return;
+
         var archive = Archive();
 
         // Так держит антивирус: читать даёт, удалить — нет.

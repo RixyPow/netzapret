@@ -85,6 +85,10 @@ public sealed class UpdateApplierTests : IDisposable
     [Fact]
     public async Task LockedFileNamesItsHolderAndRetryResumes()
     {
+        // Блокировка перезаписи открытого файла и определение держателя через Win32 Restart Manager (rstrtmgr.dll) работают только в Windows.
+        if (!OperatingSystem.IsWindows())
+            return;
+
         var applier = new UpdateApplier(Source, Target, Backup);
         ApplyFailure? failure;
 
@@ -108,7 +112,12 @@ public sealed class UpdateApplierTests : IDisposable
     [Fact]
     public async Task AnExitedProcessIsNotWaitedFor()
     {
-        using var finished = Process.Start(new ProcessStartInfo("cmd.exe", "/c exit 0") { CreateNoWindow = true, UseShellExecute = false })!;
+        // На Windows запускаем cmd.exe, на Unix — /bin/sh с немедленным выходом.
+        var startInfo = OperatingSystem.IsWindows()
+            ? new ProcessStartInfo("cmd.exe", "/c exit 0") { CreateNoWindow = true, UseShellExecute = false }
+            : new ProcessStartInfo("/bin/sh") { ArgumentList = { "-c", "exit 0" }, CreateNoWindow = true, UseShellExecute = false };
+
+        using var finished = Process.Start(startInfo)!;
         finished.WaitForExit();
 
         Assert.True(await UpdateApplier.WaitForExitAsync(finished.Id, TimeSpan.FromSeconds(2), CancellationToken.None));

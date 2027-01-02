@@ -107,7 +107,9 @@ public sealed class SharedLogWriterTests : IDisposable
     [Fact]
     public void AnImpossiblePathIsNotAnError()
     {
-        // Отказ вести журнал не должен мешать запуску движков.
-        Assert.Null(SharedLogWriter.TryOpen("Z:\\нет-такого-диска\\журнал.log"));
+        // Отказ вести журнал не должен мешать запуску движков: путь внутри
+        // существующего обычного файла невозможен и на Windows, и на Linux.
+        File.WriteAllText(_path, "file");
+        Assert.Null(SharedLogWriter.TryOpen(Path.Combine(_path, "journal.log")));
     }
 }

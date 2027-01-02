@@ -656,11 +656,24 @@ public static class WinDivertDriver
     /// <summary>Лежит ли драйвер службы в нашей папке движков.</summary>
     public static bool IsOurs(string? imagePath, string engines)
     {
-        if (DriverFile(imagePath) is not { } file)
+        if (DriverFile(imagePath) is not { } file || string.IsNullOrWhiteSpace(engines))
             return false;
 
         try
         {
+            if (!OperatingSystem.IsWindows() && (LooksLikeWindowsPath(file) || LooksLikeWindowsPath(engines)))
+            {
+                // На Linux Path.GetFullPath приклеивает к C:\... текущий рабочий каталог,
+                // поэтому Windows-пути драйверов сравниваем нормализованно по '/'.
+                var normFile = NormalizeWindowsPath(file);
+                var normRoot = NormalizeWindowsPath(engines);
+                if (normRoot.Length == 0)
+                    return false;
+
+                var prefix = normRoot.EndsWith('/') ? normRoot : normRoot + "/";
+                return normFile.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+            }
+
             var root = Path.GetFullPath(engines).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
             return Path.GetFullPath(file).StartsWith(root, StringComparison.OrdinalIgnoreCase);
         }
@@ -668,6 +681,75 @@ public static class WinDivertDriver
         {
             return false;
         }
+    }
+
+    private static bool LooksLikeWindowsPath(string path)
+    {
+        var trimmed = path.Trim();
+        return (trimmed.Length >= 2 && char.IsAsciiLetter(trimmed[0]) && trimmed[1] == ':')
+            || trimmed.Contains('\\');
+    }
+
+    private static string NormalizeWindowsPath(string path)
+    {
+        var normalized = path.Trim().Replace('\\', '/');
+        string prefix;
+        string rest;
+        bool rooted;
+
+        if (normalized.Length >= 2 && char.IsAsciiLetter(normalized[0]) && normalized[1] == ':')
+        {
+            if (normalized.Length >= 3 && normalized[2] == '/')
+            {
+                prefix = normalized[..3];
+                rest = normalized[3..];
+                rooted = true;
+            }
+            else
+            {
+                prefix = normalized[..2];
+                rest = normalized[2..];
+                rooted = false;
+            }
+        }
+        else if (normalized.StartsWith("//", StringComparison.Ordinal))
+        {
+            prefix = "//";
+            rest = normalized[2..];
+            rooted = true;
+        }
+        else if (normalized.StartsWith('/'))
+        {
+            prefix = "/";
+            rest = normalized[1..];
+            rooted = true;
+        }
+        else
+        {
+            prefix = string.Empty;
+            rest = normalized;
+            rooted = false;
+        }
+
+        var parts = new List<string>();
+        foreach (var part in rest.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (part == ".")
+                continue;
+
+            if (part == "..")
+            {
+                if (parts.Count > 0 && parts[^1] != "..")
+                    parts.RemoveAt(parts.Count - 1);
+                else if (!rooted)
+                    parts.Add("..");
+                continue;
+            }
+
+            parts.Add(part);
+        }
+
+        return prefix + string.Join('/', parts);
     }
 
     /// <summary>

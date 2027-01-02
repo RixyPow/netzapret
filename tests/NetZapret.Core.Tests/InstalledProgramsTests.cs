@@ -131,6 +131,10 @@ public sealed class InstalledProgramsTests
     [Fact]
     public void Live_discovery_methods_return_valid_executables_without_throwing()
     {
+        // Живой перебор процессов и установленных программ рассчитан на исполняемые файлы Windows (*.exe) и реестр Windows.
+        if (!OperatingSystem.IsWindows())
+            return;
+
         var running = InstalledPrograms.ListRunning();
         var games = InstalledPrograms.ListGames();
         var installed = InstalledPrograms.ListInstalled();

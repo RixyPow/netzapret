@@ -131,6 +131,11 @@ public sealed class SupervisorLockTests : IDisposable
     [Fact]
     public void HeldOnceAndHolderIsKnown()
     {
+        // SupervisorLock опирается на блокировку второго открывающего на запись при FileShare.Read в Windows
+        // (на POSIX flock разделяет только FileShare.None и разделяемый замок).
+        if (!OperatingSystem.IsWindows())
+            return;
+
         Assert.Null(SupervisorLock.Holder(_path));
 
         using (var held = SupervisorLock.TryAcquire(_path))

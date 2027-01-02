@@ -46,7 +46,8 @@ public static class ProgramRoutes
         if (string.IsNullOrWhiteSpace(text))
             return null;
 
-        var name = Path.GetFileName(text.Trim().Trim('"'));
+        // Приводим '\' к '/', чтобы Windows-пути (C:\Games\app.exe) разбирались и на Linux.
+        var name = Path.GetFileName(text.Trim().Trim('"').Replace('\\', '/'));
 
         return name.Length > 4
             && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)

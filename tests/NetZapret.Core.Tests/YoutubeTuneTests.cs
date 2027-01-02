@@ -710,6 +710,10 @@ public sealed class YoutubeTuneTests
     [Fact]
     public void WinwsDryRunAcceptsAllYoutubeAddonModesWhenBinaryExists()
     {
+        // winws2.exe — бинарник Windows PE, на Linux/macOS его запускать нельзя.
+        if (!OperatingSystem.IsWindows())
+            return;
+
         var repo = Repository();
         if (repo is null)
             return;

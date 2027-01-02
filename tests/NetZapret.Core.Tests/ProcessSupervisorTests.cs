@@ -85,6 +85,20 @@ public sealed class ProcessSupervisorTests : IDisposable
 
         protected override ProcessStartInfo BuildStartInfo()
         {
+            // На Windows держим процесс через ping.exe, на Unix — через нативный /bin/sleep.
+            if (!OperatingSystem.IsWindows())
+            {
+                var unix = new ProcessStartInfo("/bin/sleep")
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                unix.ArgumentList.Add("600");
+                return unix;
+            }
+
             var info = new ProcessStartInfo("ping.exe")
             {
                 RedirectStandardOutput = true,
@@ -128,13 +142,14 @@ public sealed class ProcessSupervisorTests : IDisposable
         throw new TimeoutException($"не дождались: {what}");
     }
 
-    /// <summary>Жив ли ещё наш ping — по номеру, объект процесса надзор уже освободил.</summary>
+    /// <summary>Жив ли ещё наш процесс-заглушка — по номеру, объект процесса надзор уже освободил.</summary>
     private static bool IsPingAlive(int pid)
     {
         try
         {
             using var process = Process.GetProcessById(pid);
-            return !process.HasExited && process.ProcessName.Equals("PING", StringComparison.OrdinalIgnoreCase);
+            var expectedName = OperatingSystem.IsWindows() ? "PING" : "sleep";
+            return !process.HasExited && process.ProcessName.Equals(expectedName, StringComparison.OrdinalIgnoreCase);
         }
         catch (ArgumentException)
         {
@@ -462,13 +477,22 @@ public sealed class ProcessSupervisorTests : IDisposable
 
         protected override string? Advice(int exitCode, string? fatal) => "нужна полная перезагрузка компьютера";
 
-        protected override ProcessStartInfo BuildStartInfo() => new("cmd.exe", "/c exit 2")
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
+        protected override ProcessStartInfo BuildStartInfo() => OperatingSystem.IsWindows()
+            ? new("cmd.exe", "/c exit 2")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            }
+            : new("/bin/sh")
+            {
+                ArgumentList = { "-c", "exit 2" },
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
     }
 
     /// <summary>

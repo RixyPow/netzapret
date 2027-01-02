@@ -363,6 +363,20 @@ public sealed class SingBoxHealthCheckTests : IDisposable
 
         protected override ProcessStartInfo BuildStartInfo()
         {
+            // На Windows держим процесс через ping.exe, на Unix — через нативный /bin/sleep.
+            if (!OperatingSystem.IsWindows())
+            {
+                var unix = new ProcessStartInfo("/bin/sleep")
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                unix.ArgumentList.Add("600");
+                return unix;
+            }
+
             var info = new ProcessStartInfo("ping.exe")
             {
                 RedirectStandardOutput = true,

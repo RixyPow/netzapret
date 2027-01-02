@@ -104,6 +104,10 @@ public sealed class AuditBatch3Tests : IDisposable
     [Fact]
     public void ProcessImageResolver_resolves_current_process_image_path()
     {
+        // ProcessImageResolver вызывает Win32 OpenProcess и QueryFullProcessImageNameW (kernel32.dll).
+        if (!OperatingSystem.IsWindows())
+            return;
+
         var resolver = new ProcessImageResolver();
         var resolved = resolver.Resolve(Environment.ProcessId);
 

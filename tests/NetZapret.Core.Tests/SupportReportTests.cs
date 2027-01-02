@@ -342,17 +342,26 @@ public sealed class SupportReportTests : IDisposable
             return;
 
         var forward = profile.Replace('\\', '/');
-        var cygwin = "/cygdrive/" + char.ToLowerInvariant(profile[0]) + profile[2..].Replace('\\', '/');
-        var log = string.Join('\n',
+        var lines = new List<string>
+        {
             $"Loading hostlist {profile}\\nz\\runtime\\desync-keep.txt",
             $"Loading hostlist {forward}/nz/runtime/desync-keep.txt",
-            $"Loading hostlist {cygwin}/nz/runtime/desync-keep.txt");
+        };
+
+        // Вариант /cygdrive/<диск>/... существует только для Windows-путей с буквой диска.
+        if (profile.Length >= 3 && profile[1] == ':')
+        {
+            var cygwin = "/cygdrive/" + char.ToLowerInvariant(profile[0]) + profile[2..].Replace('\\', '/');
+            lines.Add($"Loading hostlist {cygwin}/nz/runtime/desync-keep.txt");
+        }
+
+        var log = string.Join('\n', lines);
 
         var redacted = SupportReport.Redact(log, []);
         var user = Path.GetFileName(profile);
 
         Assert.DoesNotContain(user, redacted, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(3, redacted.Split("%USERPROFILE%").Length - 1);
+        Assert.Equal(lines.Count, redacted.Split("%USERPROFILE%").Length - 1);
     }
 
     /// <summary>

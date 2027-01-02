@@ -44,7 +44,8 @@ public sealed class DeviceIdentityTests
         var request = handler.Request!;
 
         Assert.Equal(DeviceIdentity.Id, Assert.Single(request.Headers.GetValues("x-hwid")));
-        Assert.Equal("Windows", Assert.Single(request.Headers.GetValues("x-device-os")));
+        var expectedOs = OperatingSystem.IsWindows() ? "Windows" : OperatingSystem.IsLinux() ? "Linux" : "macOS";
+        Assert.Equal(expectedOs, Assert.Single(request.Headers.GetValues("x-device-os")));
         Assert.True(request.Headers.Contains("x-ver-os"));
         Assert.True(request.Headers.Contains("x-device-model"));
 

@@ -1,41 +1,26 @@
-using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using NetZapret.Core;
 using NetZapret.Core.Rules;
-using Xunit;
 using NetZapret.Supervisor;
+using Xunit;
 
-namespace NetZapret.Gui.Tests;
+namespace NetZapret.Core.Tests;
 
 /// <summary>
 /// Командная строка супервизора: собранная и прочитанная обратно.
 /// </summary>
-/// <remarks>
-/// <para>
-/// Проверяется не половина, а шов. <c>BuildArguments</c> отдаёт <b>строку</b>,
-/// а <c>Parse</c> принимает <b>массив</b>, и между ними строку расщепляет
-/// система — по пробелам, с учётом кавычек. Ошибка живёт ровно там: и пресет
-/// «Universal V8», и путь вида <c>C:\Users\Имя\Проекты</c> содержат пробелы
-/// и кириллицу, и обе беды этого рода уже случались.
-/// </para>
-/// <para>
-/// Окно запускает супервизор этой самой строкой, поэтому расхождение здесь
-/// означает движки, поднятые не с тем пресетом или не с тем конфигом, —
-/// и тишину вместо жалобы, потому что при автозапуске окна нет.
-/// </para>
-/// </remarks>
 public sealed class SupervisorArgumentsTests
 {
     /// <summary>
-    /// Расщепляет строку так же, как это сделает Windows при запуске.
+    /// На Windows расщепляет строку через <c>CommandLineToArgvW</c> — ту же функцию,
+    /// которой пользуется ОС; на Linux/macOS использует совместимый разборщик кавычек.
     /// </summary>
-    /// <remarks>
-    /// Через <c>CommandLineToArgvW</c> — ту самую функцию, которой
-    /// пользуется сама система. Свой разборщик кавычек здесь был бы
-    /// третьей реализацией правил, и проверял бы он себя.
-    /// </remarks>
-    private static string[] SplitLikeWindows(string commandLine)
+    private static string[] SplitLikeOs(string commandLine)
     {
+        if (!OperatingSystem.IsWindows())
+            return SplitQuotedPortable(commandLine);
+
         var handle = CommandLineToArgvW("nz.exe " + commandLine, out int count);
 
         Assert.NotEqual(IntPtr.Zero, handle);
@@ -56,26 +41,55 @@ public sealed class SupervisorArgumentsTests
         }
     }
 
+    private static string[] SplitQuotedPortable(string commandLine)
+    {
+        var result = new List<string>();
+        var current = new StringBuilder();
+        bool inQuotes = false;
+        bool hasToken = false;
+
+        for (int i = 0; i < commandLine.Length; i++)
+        {
+            char c = commandLine[i];
+            if (c == '"')
+            {
+                inQuotes = !inQuotes;
+                hasToken = true;
+            }
+            else if (char.IsWhiteSpace(c) && !inQuotes)
+            {
+                if (hasToken)
+                {
+                    result.Add(current.ToString());
+                    current.Clear();
+                    hasToken = false;
+                }
+            }
+            else
+            {
+                current.Append(c);
+                hasToken = true;
+            }
+        }
+
+        if (hasToken)
+            result.Add(current.ToString());
+
+        return result.ToArray();
+    }
+
     [DllImport("shell32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern IntPtr CommandLineToArgvW(
         [MarshalAs(UnmanagedType.LPWStr)] string commandLine, out int count);
 
     [DllImport("kernel32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern IntPtr LocalFree(IntPtr handle);
 
     private static SupervisorHost.Options RoundTrip(AppSettings settings) =>
-        SupervisorHost.Parse(SplitLikeWindows(SupervisorHost.BuildArguments(settings)));
+        SupervisorHost.Parse(SplitLikeOs(SupervisorHost.BuildArguments(settings)));
 
-    /// <summary>
-    /// Имя пресета с пробелом доезжает целиком.
-    /// </summary>
-    /// <remarks>
-    /// Пресет по умолчанию зовётся «Universal V8», то есть пробел здесь —
-    /// не редкий случай, а обычный. Потеряй его кавычки — супервизор получил бы
-    /// «Universal», не нашёл такого пресета и поднялся бы без десинка. Сверху
-    /// это выглядит как работающая программа, у которой просто ничего
-    /// не открывается.
-    /// </remarks>
     [Fact]
     public void A_preset_name_with_a_space_survives()
     {
@@ -84,19 +98,9 @@ public sealed class SupervisorArgumentsTests
         Assert.Equal("Universal V8", read.Preset);
     }
 
-    /// <summary>Путь с пробелами и кириллицей — тоже.</summary>
-    /// <remarks>
-    /// У владельца программа лежит в <c>C:\Users\rogfa\Projects\netzapret</c>,
-    /// но у кого-то она окажется в «Мои документы», и кириллица в пути уже
-    /// однажды ломала разбор аргументов — тогда у Cygwin внутри winws2.
-    /// </remarks>
     [Fact]
     public void A_path_with_spaces_and_cyrillic_survives()
     {
-        // Подписка задана: с 20.09 без неё выборочный режим туннеля
-        // не просит, и в строку ушло бы --no-proxy вместо пути к конфигу.
-        // Здесь мерится, переживает ли путь расщепление, а не решение
-        // о туннеле — его проверяет NoSubscriptionTests.
         var settings = new AppSettings
         {
             SubscriptionUrl = "https://panel.example/sub",
@@ -109,13 +113,6 @@ public sealed class SupervisorArgumentsTests
         Assert.True(Path.IsPathFullyQualified(read.ProxyConfig));
     }
 
-    /// <summary>
-    /// Выключенный десинк не передаёт пресета вовсе.
-    /// </summary>
-    /// <remarks>
-    /// Передай его при выключенном — супервизор поднял бы winws2 там,
-    /// где человек его выключил, и обход делал бы то, чего не просили.
-    /// </remarks>
     [Fact]
     public void Desync_turned_off_sends_no_preset()
     {
@@ -124,11 +121,6 @@ public sealed class SupervisorArgumentsTests
         Assert.Null(read.Preset);
     }
 
-    /// <summary>Без туннеля уходит <c>--no-proxy</c>, а не путь к конфигу.</summary>
-    /// <remarks>
-    /// Разница не косметическая: с путём супервизор поднял бы sing-box
-    /// и забрал TUN, а человек просил обойтись десинком.
-    /// </remarks>
     [Fact]
     public void Without_a_tunnel_no_proxy_is_sent()
     {
@@ -137,14 +129,6 @@ public sealed class SupervisorArgumentsTests
         Assert.True(read.NoProxy);
     }
 
-    /// <summary>
-    /// Проверка прохода трафика передаётся ровно по настройке.
-    /// </summary>
-    /// <remarks>
-    /// Тот же флаг решает, поднимется ли служебный вход в конфиге движка.
-    /// Разойдись эти два решения — проверка вечно стучалась бы туда,
-    /// где никого нет.
-    /// </remarks>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -153,7 +137,6 @@ public sealed class SupervisorArgumentsTests
         Assert.Equal(asked, RoundTrip(new AppSettings { VerifyTraffic = asked }).VerifyTraffic);
     }
 
-    /// <summary>Журнал: путь передаётся, когда журналы включены.</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -164,13 +147,6 @@ public sealed class SupervisorArgumentsTests
         Assert.Equal(enabled, read.LogPath is { Length: > 0 });
     }
 
-    /// <summary>
-    /// Обычная настройка доезжает целиком, всеми полями разом.
-    /// </summary>
-    /// <remarks>
-    /// Отдельные проверки выше ловят по одному полю; эта — что они
-    /// не мешают друг другу, когда стоят в одной строке.
-    /// </remarks>
     [Fact]
     public void A_whole_realistic_setting_survives_the_round_trip()
     {
@@ -193,9 +169,6 @@ public sealed class SupervisorArgumentsTests
         Assert.EndsWith("supervisor.log", read.LogPath);
     }
 
-    /// <summary>
-    /// Один десинк с DNS «через туннель» — движок ради DNS доезжает до надзора (03.10).
-    /// </summary>
     [Fact]
     public void Desync_alone_with_DNS_through_the_tunnel_asks_for_the_DNS_engine()
     {
@@ -214,22 +187,18 @@ public sealed class SupervisorArgumentsTests
         Assert.Equal("Universal V10", read.Preset);
     }
 
-    /// <summary>
-    /// Конфиг движка ради DNS не собрался — надзор поднимает один десинк, как до 03.10.
-    /// </summary>
     [Fact]
     public void A_DNS_config_that_did_not_build_leaves_desync_alone()
     {
         var settings = new AppSettings { PresetName = "Universal V10", DnsVia = DnsRoute.Tunnel }
             .With(new EngineChoice { Desync = true, Tunnel = false });
 
-        var read = SupervisorHost.Parse(SplitLikeWindows(SupervisorHost.BuildArguments(settings, dnsEngine: false)));
+        var read = SupervisorHost.Parse(SplitLikeOs(SupervisorHost.BuildArguments(settings, dnsEngine: false)));
 
         Assert.True(read.NoProxy);
         Assert.False(read.DnsOnly);
     }
 
-    /// <summary>DNS «авто» доходит до надзора ключом — только когда есть туннель.</summary>
     [Theory]
     [InlineData(DnsRoute.Auto, true)]
     [InlineData(DnsRoute.Direct, false)]
@@ -246,10 +215,6 @@ public sealed class SupervisorArgumentsTests
         Assert.Equal(expected, RoundTrip(settings).DnsViaAuto);
     }
 
-    /// <summary>
-    /// Шифрованный DNS (04.11): режим доезжает до надзора, а «авто» снимается —
-    /// до dnscrypt-proxy на петле через туннель не добраться.
-    /// </summary>
     [Fact]
     public void Encrypted_DNS_reaches_the_supervisor_and_drops_auto()
     {
@@ -267,7 +232,6 @@ public sealed class SupervisorArgumentsTests
         Assert.False(read.DnsViaAuto);
     }
 
-    /// <summary>Без туннеля шифрованный DNS поднимает движок ради DNS и сам прокси.</summary>
     [Fact]
     public void Encrypted_DNS_without_a_tunnel_runs_the_DNS_engine()
     {
@@ -298,13 +262,6 @@ public sealed class SupervisorArgumentsTests
         Assert.False(RoundTrip(settings).DnsViaAuto);
     }
 
-    /// <summary>
-    /// Прокси Telegram доезжает до надзора ключом, а секрет — нет.
-    /// </summary>
-    /// <remarks>
-    /// Командную строку надзора пишут журналы и показывает диспетчер задач;
-    /// секрет надзор читает из настроек сам (TgWsProxyService, 07.10).
-    /// </remarks>
     [Fact]
     public void Telegram_proxy_travels_as_a_switch_without_its_secret()
     {
@@ -318,10 +275,6 @@ public sealed class SupervisorArgumentsTests
         Assert.False(RoundTrip(new AppSettings()).TelegramProxy);
     }
 
-    /// <summary>
-    /// Прокси «без движков» держит окно (TgWsProxyKeeper, 12.10) — надзору ключа нет,
-    /// иначе два прокси дрались бы за один порт.
-    /// </summary>
     [Fact]
     public void Telegram_proxy_kept_by_the_window_is_not_given_to_the_engines()
     {

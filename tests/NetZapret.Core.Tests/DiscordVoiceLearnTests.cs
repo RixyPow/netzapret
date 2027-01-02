@@ -88,11 +88,12 @@ public sealed class DiscordVoiceLearnTests : IDisposable
     [Fact]
     public void Logs_of_all_three_clients_are_watched()
     {
-        var paths = DiscordVoiceLearn.LogPaths(@"C:\Users\x\AppData\Roaming");
+        const string appData = @"C:\Users\x\AppData\Roaming";
+        var paths = DiscordVoiceLearn.LogPaths(appData);
 
-        Assert.Contains(@"C:\Users\x\AppData\Roaming\discord\logs\renderer_js.log", paths);
-        Assert.Contains(@"C:\Users\x\AppData\Roaming\discordptb\logs\renderer_js.log", paths);
-        Assert.Contains(@"C:\Users\x\AppData\Roaming\discordcanary\logs\renderer_js.log", paths);
+        Assert.Contains(Path.Combine(appData, "discord", "logs", "renderer_js.log"), paths);
+        Assert.Contains(Path.Combine(appData, "discordptb", "logs", "renderer_js.log"), paths);
+        Assert.Contains(Path.Combine(appData, "discordcanary", "logs", "renderer_js.log"), paths);
     }
 
     [Fact]

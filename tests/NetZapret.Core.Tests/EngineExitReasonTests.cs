@@ -119,6 +119,10 @@ public sealed class EngineExitReasonTests
     [Fact]
     public async Task WinwsServiceUnloadsDriverAndRecoversOnFilterInUse()
     {
+        // Тест запускает cmd.exe и проверяет 32-битный код выхода Win32/WFP (на POSIX код выхода обрезается до 8 бит).
+        if (!OperatingSystem.IsWindows())
+            return;
+
         var dir = Path.Combine(Path.GetTempPath(), $"nz-winws-reset-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
         var marker = Path.Combine(dir, "unloaded.flag");
@@ -165,6 +169,10 @@ public sealed class EngineExitReasonTests
     [Fact]
     public async Task WinwsServiceDoesNotRetryWhenDriverUnloadFails()
     {
+        // Тест запускает cmd.exe и проверяет 32-битный код выхода Win32/WFP (на POSIX код выхода обрезается до 8 бит).
+        if (!OperatingSystem.IsWindows())
+            return;
+
         var dir = Path.Combine(Path.GetTempPath(), $"nz-winws-nounload-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
         var script = Path.Combine(dir, "fake-winws.cmd");
@@ -497,6 +505,10 @@ public sealed class EngineExitReasonTests
     [Fact]
     public async Task WinwsServiceMarksWfpInUsePermanentWhenFilterRemainsBusyAfterUnload()
     {
+        // Тест запускает cmd.exe и проверяет 32-битный код выхода Win32/WFP (на POSIX код выхода обрезается до 8 бит).
+        if (!OperatingSystem.IsWindows())
+            return;
+
         var diag = NetZapret.Zapret.WinDivertDriver.Diagnose(
             NetZapret.Zapret.WinDivertDriver.FilterInUse,
             afterDriverReset: true);
@@ -574,6 +586,10 @@ public sealed class EngineExitReasonTests
     [Fact]
     public async Task WinwsServiceRetriesOnceWhenDriverAlreadyStoppedOnWfpExists()
     {
+        // Тест запускает cmd.exe и проверяет 32-битный код выхода Win32/WFP (на POSIX код выхода обрезается до 8 бит).
+        if (!OperatingSystem.IsWindows())
+            return;
+
         var dir = Path.Combine(Path.GetTempPath(), $"nz-winws-already-stopped-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
         var marker = Path.Combine(dir, "ok.flag");
@@ -628,6 +644,10 @@ public sealed class EngineExitReasonTests
     [Fact]
     public async Task WinwsServiceAlreadyStoppedRetryFailureKeepsNonPermanent()
     {
+        // Тест запускает cmd.exe и проверяет 32-битный код выхода Win32/WFP (на POSIX код выхода обрезается до 8 бит).
+        if (!OperatingSystem.IsWindows())
+            return;
+
         var dir = Path.Combine(Path.GetTempPath(), $"nz-winws-already-stopped-fail-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
         var script = Path.Combine(dir, "fake-winws.cmd");
@@ -910,6 +930,10 @@ public sealed class EngineExitReasonTests
     [Fact]
     public async Task WinwsServiceIncludesNearbyBypassInWfpInUseErrorAfterUnload()
     {
+        // Тест запускает cmd.exe и проверяет 32-битный код выхода Win32/WFP (на POSIX код выхода обрезается до 8 бит).
+        if (!OperatingSystem.IsWindows())
+            return;
+
         var dir = Path.Combine(Path.GetTempPath(), $"nz-winws-nearby-wfp-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
         var script = Path.Combine(dir, "fake-winws.cmd");
@@ -998,6 +1022,10 @@ public sealed class EngineExitReasonTests
     [Fact]
     public async Task WinwsServiceStopsImmediatelyWhenForeignWinDivertDriverIsRunning()
     {
+        // Тест запускает cmd.exe и проверяет 32-битный код выхода Win32/WFP (на POSIX код выхода обрезается до 8 бит).
+        if (!OperatingSystem.IsWindows())
+            return;
+
         var dir = Path.Combine(Path.GetTempPath(), $"nz-winws-foreign-drv-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
         var script = Path.Combine(dir, "fake-winws.cmd");
@@ -1094,6 +1122,10 @@ public sealed class EngineExitReasonTests
     [Fact]
     public async Task WinwsServiceMarks433PermanentWhenMonkeyIsStopPending()
     {
+        // Тест запускает cmd.exe и проверяет код выхода Win32 433 (на POSIX код выхода обрезается до 8 бит).
+        if (!OperatingSystem.IsWindows())
+            return;
+
         var dir = Path.Combine(Path.GetTempPath(), $"nz-winws-stop-pending-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
         var script = Path.Combine(dir, "fake-winws-433.cmd");

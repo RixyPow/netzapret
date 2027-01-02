@@ -11,6 +11,10 @@ public sealed class RunningProgramsTests
     [Fact]
     public void The_running_test_process_is_listed_with_its_path()
     {
+        // RunningPrograms отбирает только маршрутизируемые исполняемые файлы Windows (*.exe).
+        if (!OperatingSystem.IsWindows())
+            return;
+
         using var self = Process.GetCurrentProcess();
         var path = self.MainModule!.FileName;
 

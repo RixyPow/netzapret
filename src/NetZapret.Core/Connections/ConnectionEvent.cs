@@ -38,7 +38,8 @@ public sealed record ConnectionEvent
         init
         {
             _executablePath = value;
-            _executableName = value is null ? null : Path.GetFileName(value).ToLowerInvariant();
+            // Приводим '\' к '/', чтобы DOS-пути (C:\Games\game.exe) разбирались и на Linux.
+            _executableName = value is null ? null : Path.GetFileName(value.Replace('\\', '/')).ToLowerInvariant();
         }
     }
 

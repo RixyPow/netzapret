@@ -100,10 +100,30 @@ public static class OtherBypassScan
             return false;
         }
 
+        return IsPathInsideDirectory(executablePath, installRoot);
+    }
+
+    /// <summary>
+    /// Проверяет, лежит ли <paramref name="path"/> строго внутри каталога <paramref name="directory"/>.
+    /// На Linux корректно сравнивает Windows-пути (с буквой диска или «\»), не приклеивая к ним рабочий каталог.
+    /// </summary>
+    internal static bool IsPathInsideDirectory(string path, string directory)
+    {
         try
         {
-            var fullExe = Path.GetFullPath(executablePath);
-            var fullRoot = Path.GetFullPath(installRoot)
+            if (!OperatingSystem.IsWindows() && (LooksLikeWindowsPath(path) || LooksLikeWindowsPath(directory)))
+            {
+                var normPath = NormalizeWindowsPath(path);
+                var normDir = NormalizeWindowsPath(directory);
+                if (normDir.Length == 0)
+                    return false;
+
+                var prefix = normDir.EndsWith('/') ? normDir : normDir + "/";
+                return normPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+            }
+
+            var fullExe = Path.GetFullPath(path);
+            var fullRoot = Path.GetFullPath(directory)
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                 + Path.DirectorySeparatorChar;
             return fullExe.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase);
@@ -112,6 +132,75 @@ public static class OtherBypassScan
         {
             return false;
         }
+    }
+
+    private static bool LooksLikeWindowsPath(string path)
+    {
+        var trimmed = path.Trim();
+        return (trimmed.Length >= 2 && char.IsAsciiLetter(trimmed[0]) && trimmed[1] == ':')
+            || trimmed.Contains('\\');
+    }
+
+    private static string NormalizeWindowsPath(string path)
+    {
+        var normalized = path.Trim().Replace('\\', '/');
+        string prefix;
+        string rest;
+        bool rooted;
+
+        if (normalized.Length >= 2 && char.IsAsciiLetter(normalized[0]) && normalized[1] == ':')
+        {
+            if (normalized.Length >= 3 && normalized[2] == '/')
+            {
+                prefix = normalized[..3];
+                rest = normalized[3..];
+                rooted = true;
+            }
+            else
+            {
+                prefix = normalized[..2];
+                rest = normalized[2..];
+                rooted = false;
+            }
+        }
+        else if (normalized.StartsWith("//", StringComparison.Ordinal))
+        {
+            prefix = "//";
+            rest = normalized[2..];
+            rooted = true;
+        }
+        else if (normalized.StartsWith('/'))
+        {
+            prefix = "/";
+            rest = normalized[1..];
+            rooted = true;
+        }
+        else
+        {
+            prefix = string.Empty;
+            rest = normalized;
+            rooted = false;
+        }
+
+        var parts = new List<string>();
+        foreach (var part in rest.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (part == ".")
+                continue;
+
+            if (part == "..")
+            {
+                if (parts.Count > 0 && parts[^1] != "..")
+                    parts.RemoveAt(parts.Count - 1);
+                else if (!rooted)
+                    parts.Add("..");
+                continue;
+            }
+
+            parts.Add(part);
+        }
+
+        return prefix + string.Join('/', parts);
     }
 
     /// <summary>Чей обход запускает служба — по её исполняемому файлу.</summary>
@@ -133,7 +222,8 @@ public static class OtherBypassScan
             exe = end > 0 ? text[..(end + 4)] : text.Split(' ')[0];
         }
 
-        var file = Path.GetFileNameWithoutExtension(exe);
+        // Приводим '\' к '/', чтобы Windows-пути служб разбирались и на Linux.
+        var file = Path.GetFileNameWithoutExtension(exe.Replace('\\', '/'));
 
         foreach (var (process, name) in Known)
         {

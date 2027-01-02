@@ -718,7 +718,9 @@ public static class UpdateInstaller
         // как «обновление сломало всё».
         var executable = Launch(relaunch);
 
-        var logPath = Path.IsPathRooted(LogFile) ? LogFile : $"%TARGET%\\{LogFile}";
+        // Сценарий apply.cmd всегда исполняется под Windows cmd.exe, поэтому разделители пути — '\'.
+        var windowsLogFile = LogFile.Replace('/', '\\');
+        var logPath = Path.IsPathRooted(LogFile) ? windowsLogFile : $"%TARGET%\\{windowsLogFile}";
 
         var lines = new List<string>
         {
