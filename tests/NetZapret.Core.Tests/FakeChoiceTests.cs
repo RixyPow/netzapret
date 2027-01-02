@@ -243,6 +243,40 @@ public sealed class FakeChoiceTests
         Assert.Contains("Запасной путь по адресам", ipFallbackReason, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Порт Flowseal general (ALT11) 2.0.0: все 7 рабочих секций видны в <see cref="FakeChoice.Slots"/>,
+    /// многополезные TCP-секции (<c>Domain TLS</c>, <c>IP TLS</c>) помечают <see cref="FakeSlot.Payload"/>,
+    /// а <see cref="DiscordAddon.PresetVoiceBlob"/> узнаёт <c>ACTIVE_DISCORD_UDP.bin</c>.
+    /// </summary>
+    [Fact]
+    public void Flowseal_alt11_exposes_voice_and_multipayload_slots_cleanly()
+    {
+        var preset = new PresetReader().Load(Path.Combine(RepoRoot(), "presets", "Flowseal ALT11.txt"));
+        var slots = FakeChoice.Slots(preset);
+
+        Assert.Equal("Flowseal ALT11", preset.Name);
+        Assert.Equal("2.0.0", preset.BuiltinVersion);
+        Assert.Equal(7, preset.Sections.Count);
+
+        var voice = Assert.Single(slots, s => s.Section == "Discord Voice");
+        Assert.True(voice.Udp);
+        Assert.Equal("ACTIVE_DISCORD_UDP.bin", voice.BlobFile);
+        Assert.Equal("ACTIVE_DISCORD_UDP.bin", DiscordAddon.PresetVoiceBlob(preset));
+
+        var domainQuic = slots.Where(s => s.Section == "Domain Quic").ToList();
+        Assert.Equal(2, domainQuic.Count);
+        Assert.All(domainQuic, s => Assert.True(s.Udp));
+
+        var domainTls = slots.Where(s => s.Section == "Domain TLS").ToList();
+        Assert.Equal(3, domainTls.Count);
+        Assert.Equal(["tls_client_hello", "tls_client_hello", "http_req"], domainTls.Select(s => s.Payload));
+        Assert.StartsWith("TCP (http_req) · ", domainTls[2].StepLabel);
+
+        var ipTls = slots.Where(s => s.Section == "IP TLS").ToList();
+        Assert.Equal(3, ipTls.Count);
+        Assert.Equal(["tls_client_hello", "tls_client_hello", "http_req"], ipTls.Select(s => s.Payload));
+    }
+
     private static ZapretPreset V12Lite() =>
         new PresetReader().Load(Path.Combine(RepoRoot(), "presets", "Universal V12 Lite.txt"));
 

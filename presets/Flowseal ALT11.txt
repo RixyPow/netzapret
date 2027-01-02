@@ -1,0 +1,139 @@
+# Preset: Flowseal ALT11
+# BuiltinVersion: 2.0.0
+# IconColor: #58a6ff
+# Description: Порт стратегии general (ALT11) из Flowseal/zapret-discord-youtube 2.0.0 (MIT, IPSet loaded): Discord Voice без --out-range и ip_autottl с ACTIVE_DISCORD_UDP (6 повторов), без лишних адресных UDP-секций при выключенном Game Filter; TCP через stun2 + sferum + multisplit. Для игр и широкого UDP включается штатный переключатель «Game filter» выше.
+
+# Порт general (ALT11).bat из Flowseal/zapret-discord-youtube 2.0.0 (коммит 5c5e0ca,
+# MIT, © 2016–2026 bol-van, © 2024–2026 Flowseal; лицензия — docs/licenses/flowseal-MIT.txt).
+# Перенесено 02.01.2027 (по разбору обсуждения Flowseal #17531: браузерный Discord на ТТК
+# упирался в DTLS на Universal V15 Lite и Default v1, но подключался на general (ALT11)).
+#
+# Отличия от оригинала .bat (осознанные, под архитектуру NetZapret):
+# 1. Шаблоны --template/--import развёрнуты в явные --hostlist-exclude/--ipset-exclude,
+#    чтобы работал WinwsOptimizer (он пропускает слияние при --template/--import).
+# 2. Вместо двух последних секций GameFilter с портом-пустышкой 12 здесь работает штатный
+#    переключатель «Game filter» NetZapret (GameFilter.cs — тот же рецепт Flowseal ALT11 2.0.0).
+# 3. В Domain Quic добавлен lists/googlevideo.txt: в list-general.txt из Flowseal 2.0.0
+#    домен googlevideo.com есть, а в копии vendor/zapret-gui/lists/list-general.txt — нет.
+# 4. Добавлены --wf-raw-part для discord_media и stun, чтобы голос Discord не ломался при
+#    выборе «Перехват → Только сайты» (--wf-udp-out=443); секция Discord Voice по-прежнему
+#    ограничена портами 19294-19344,50000-50100.
+# 5. В шапке дополнительно объявлены образцы каталога рецептов (tls_4pda, V3nilla),
+#    чтобы правила из config/rules.yaml и ручные рецепты в «Маршрутах» были доступны;
+#    неиспользуемые --blob= при запуске вырезает WinwsOptimizer.
+# 6. Проверено winws2.exe --dry-run --debug=1 и компиляцией фильтра WinDivert (02.01.2027);
+#    вживую на сети с блокировкой DTLS и в браузерном Discord на ТТК у разработчика не замерялось.
+
+--lua-init=@lua/zapret-lib.lua
+--lua-init=@lua/zapret-antidpi.lua
+
+--ctrack-disable=0
+--ipcache-hostname=0
+
+--wf-tcp-out=80,443,2053,2083,2087,2096,8443
+--wf-udp-out=443,19294-19344,50000-50100
+--wf-raw-part=@windivert.filter/windivert_part.discord_media.txt
+--wf-raw-part=@windivert.filter/windivert_part.stun.txt
+
+--blob=zero4:0x00000000
+--blob=ACTIVE_DISCORD:@bin/ACTIVE_DISCORD_UDP.bin
+--blob=stun2:@bin/stun2.bin
+--blob=tls_google:@bin/tls_clienthello_www_google_com.bin
+--blob=tls_google3:@bin/nz-tls_clienthello_www_google_com_3.bin
+--blob=tls_sferum:@bin/tls_clienthello_www_sferum_ru.bin
+--blob=quic_google:@bin/quic_initial_www_google_com.bin
+--blob=quic_google2:@bin/nz-quic_initial_www_google_com_2.bin
+--blob=quic_google3:@bin/nz-quic_initial_www_google_com_3.bin
+--blob=tls_4pda:@bin/tls_clienthello_4pda_to.bin
+--blob=tls_awswaf:@bin/nz-tls_clienthello_awswaf_com.bin
+--blob=tls_steam_chat:@bin/nz-tls_clienthello_steam_chat_com.bin
+--blob=tls_steamstatic:@bin/nz-tls_clienthello_steamstatic_com.bin
+--blob=tls_teamspeak:@bin/nz-tls_clienthello_teamspeak_com.bin
+
+# Служебный первый профиль до первого --new (только RFC1918/локальные адреса, pass):
+# все семь рабочих секций ALT11 идут после --new, поэтому их видят FakeChoice,
+# автонастройки и обзор секций, а при запуске без щита не появляется пустой профиль #1.
+--name=Исключения (локальные сети)
+--filter-tcp=80,443,2053,2083,2087,2096,8443
+--ipset=lists/ipset-exclude.txt
+--lua-desync=pass
+
+--new
+
+--name=Domain Quic
+--filter-udp=443
+--hostlist=lists/list-general.txt
+--hostlist=lists/googlevideo.txt
+--hostlist-exclude=lists/list-exclude.txt
+--ipset-exclude=lists/ipset-exclude.txt
+--payload=quic_initial
+--lua-desync=fake:blob=quic_google2:repeats=4
+--lua-desync=fake:blob=quic_google3:repeats=1
+--lua-desync=udplen:increment=32:min=1200:max=1300
+
+--new
+
+--name=Discord Voice
+--filter-udp=19294-19344,50000-50100
+--filter-l7=discord,stun
+--payload=discord_ip_discovery,stun
+--lua-desync=fake:blob=ACTIVE_DISCORD:repeats=6
+
+--new
+
+--name=Discord Media
+--filter-tcp=2053,2083,2087,2096,8443
+--hostlist-domains=discord.media
+--payload=tls_client_hello
+--lua-desync=fake:blob=tls_google:tcp_ts=-600000:repeats=8
+--lua-desync=multisplit:pos=1:seqovl=681:seqovl_pattern=tls_google
+
+--new
+
+--name=Youtube
+--filter-tcp=443
+--hostlist=lists/list-google.txt
+--payload=tls_client_hello
+--lua-desync=fake:blob=zero4:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=7
+--lua-desync=fake:blob=fake_default_tls:tls_mod=rnd,dupsid,sni=www.google.com:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=6
+--lua-desync=multisplit:pos=sld,sld+3,endhost-1:seqovl=600:seqovl_pattern=tls_google3:ip_id=zero
+
+--new
+
+--name=Domain TLS
+--filter-tcp=80,443
+--hostlist=lists/list-general.txt
+--hostlist-exclude=lists/list-exclude.txt
+--ipset-exclude=lists/ipset-exclude.txt
+--payload=tls_client_hello
+--lua-desync=fake:blob=stun2:tcp_ts=-600000:repeats=8
+--lua-desync=fake:blob=tls_sferum:tcp_ts=-600000:repeats=8
+--lua-desync=multisplit:pos=1:seqovl=661:seqovl_pattern=tls_sferum
+--payload=http_req
+--lua-desync=fake:blob=tls_sferum:tcp_ts=-600000:repeats=8
+--lua-desync=multisplit:pos=1:seqovl=661:seqovl_pattern=tls_sferum
+
+--new
+
+--name=IP Quic
+--filter-udp=443
+--ipset=lists/ipset-all.txt
+--hostlist-exclude=lists/list-exclude.txt
+--ipset-exclude=lists/ipset-exclude.txt
+--payload=quic_initial
+--lua-desync=fake:blob=quic_google:repeats=11
+
+--new
+
+--name=IP TLS
+--filter-tcp=80,443,8443
+--ipset=lists/ipset-all.txt
+--hostlist-exclude=lists/list-exclude.txt
+--ipset-exclude=lists/ipset-exclude.txt
+--payload=tls_client_hello
+--lua-desync=fake:blob=stun2:tcp_ts=-600000:repeats=8
+--lua-desync=fake:blob=tls_sferum:tcp_ts=-600000:repeats=8
+--lua-desync=multisplit:pos=1:seqovl=661:seqovl_pattern=tls_sferum
+--payload=http_req
+--lua-desync=fake:blob=tls_sferum:tcp_ts=-600000:repeats=8
+--lua-desync=multisplit:pos=1:seqovl=661:seqovl_pattern=tls_sferum

@@ -768,6 +768,7 @@ public sealed class AuditWave3BinariesCrossTests : IDisposable
             "Universal V13 Lite.txt",
             "Universal V13 YT FIX.txt",
             "Default v1 (game filter).txt",
+            "Flowseal ALT11.txt",
         };
 
         int runs = 0;

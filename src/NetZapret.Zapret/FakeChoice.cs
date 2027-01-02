@@ -285,14 +285,29 @@ public static class FakeChoice
                 .Where(a => a.StartsWith("--hostlist", StringComparison.Ordinal) || a.StartsWith("--ipset", StringComparison.Ordinal)
                             || a.StartsWith("--filter-l7=", StringComparison.Ordinal))
                 .Select(a => a.Split('=', 2).Last()));
+            bool multiPayload = section.RawArguments.Count(a => a.StartsWith("--payload=", StringComparison.Ordinal)) > 1;
+            string? payload = null;
             int slot = 0;
 
-            foreach (var step in section.DesyncRecipes)
+            foreach (var arg in section.RawArguments)
             {
+                if (arg.StartsWith("--payload=", StringComparison.Ordinal))
+                {
+                    payload = arg["--payload=".Length..];
+                    continue;
+                }
+
+                if (!arg.StartsWith("--lua-desync=", StringComparison.Ordinal))
+                    continue;
+
+                var step = arg["--lua-desync=".Length..];
+
                 if (BlobOf(step) is not { } blob)
                     continue;
 
-                result.Add(new FakeSlot(section.Name, slot++, step, blob, declared.GetValueOrDefault(blob), udp, hints));
+                result.Add(new FakeSlot(
+                    section.Name, slot++, step, blob, declared.GetValueOrDefault(blob), udp, hints,
+                    multiPayload ? payload : null));
             }
         }
 
