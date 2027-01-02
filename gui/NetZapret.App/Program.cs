@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using Avalonia;
 using NetZapret.Core;
+using NetZapret.Core.Ipc;
 using NetZapret.Platform.Linux;
 using NetZapret.Supervisor;
 
@@ -137,14 +138,35 @@ internal static class Program
 
     private static int RunStop(string label, bool quitGui)
     {
-        var message = SupervisorHost.StopAsync(CancellationToken.None, unloadDriver: true)
-            .GetAwaiter()
-            .GetResult();
-        SupervisorJournal.Write("движки", $"остановка ({label}): {message}");
-
         if (quitGui)
-            SingleInstance.RequestQuit(TimeSpan.FromSeconds(10));
+            SingleInstance.RequestQuit(TimeSpan.FromSeconds(5));
 
+        string message;
+        if (OperatingSystem.IsLinux() && !Environment.IsPrivilegedProcess)
+        {
+            // На Linux окно и --stop/--quit запускаются от обычного пользователя:
+            // остановка привилегированных движков идёт по Unix-сокету демона netzapretd.
+            try
+            {
+                var client = new DaemonIpcClient(DaemonProtocol.DefaultSocketPath);
+                var result = client.StopAsync(label, unloadDriver: true, timeout: TimeSpan.FromSeconds(15))
+                    .GetAwaiter()
+                    .GetResult();
+                message = result.Message;
+            }
+            catch (Exception ex)
+            {
+                message = $"демон netzapretd недоступен: {ex.GetBaseException().Message}";
+            }
+        }
+        else
+        {
+            message = SupervisorHost.StopAsync(CancellationToken.None, unloadDriver: true)
+                .GetAwaiter()
+                .GetResult();
+        }
+
+        SupervisorJournal.Write("движки", $"остановка ({label}): {message}");
         return 0;
     }
 }

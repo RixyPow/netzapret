@@ -240,6 +240,9 @@ public static class Nfqws2CommandLine
     /// <summary>Метка пакетов, отправленных самим <c>nfqws2</c> — защищает от повторного перехвата.</summary>
     public const uint DefaultMark = 0x40000000;
 
+    /// <summary>Метка исходящих пакетов <c>sing-box</c> на Linux (<c>route.default_mark</c>) для <c>--filter-mark</c>.</summary>
+    public const uint SingBoxLinuxMark = 0x20000000;
+
     /// <summary>Потолок бюджета пакетов на одно соединение в conntrack.</summary>
     public const int BudgetCeiling = 64;
 
@@ -322,12 +325,20 @@ public static class Nfqws2CommandLine
 
     /// <summary>
     /// Переводит аргументы <c>winws2</c> в аргументы <c>nfqws2</c>: убирает Windows-only ключи
-    /// (<c>--wf-*</c>, <c>--ssid-filter*</c>, <c>--nlm-*</c>) и собирает <see cref="CapturePlan"/>.
+    /// (<c>--wf-*</c>, <c>--ssid-filter*</c>, <c>--nlm-*</c>, <c>--applist*</c>) и собирает <see cref="CapturePlan"/>.
     /// </summary>
     /// <remarks>
-    /// Все прочие ключи (<c>--applist</c>, <c>--lua-init</c>, <c>--blob</c>, <c>--hostlist*</c>,
-    /// <c>--ipset*</c>, <c>--filter-*</c>, <c>--payload</c>, <c>--out-range</c>, <c>--in-range</c>,
-    /// <c>--lua-desync</c>, <c>--new</c>, <c>--ctrack-*</c>) сохраняются без изменений и в исходном порядке.
+    /// <para>
+    /// Проверено вживую на Ubuntu 24.04 с <c>bol-van/zapret2 v1.0.9</c> (02.01.2027):
+    /// апстримный Linux <c>nfqws2</c> не поддерживает ключи <c>--applist=</c> / <c>--filter-applist=</c>
+    /// (это расширение Windows-сборки <c>winws2</c> и без очистки <c>nfqws2</c> падает с кодом 1).
+    /// </para>
+    /// <para>
+    /// Профиль <c>TunnelServerDesync</c> (<c>--filter-applist=nz_app_tunnel</c>) переводится в
+    /// нативный <c>--filter-mark=0x20000000</c> (метка <c>route.default_mark</c> у <c>sing-box</c>),
+    /// а пользовательские профили <c>--filter-applist</c> удаляются целиком, чтобы снятие фильтра
+    /// не превратило <c>pass</c>-профиль в безусловное отключение десинка для всех сайтов.
+    /// </para>
     /// </remarks>
     public static (List<string> Arguments, CapturePlan Plan) Translate(IReadOnlyList<string> winwsArguments)
     {
@@ -438,11 +449,19 @@ public static class Nfqws2CommandLine
                     // На Linux netfilter не отбрасывает пустые TCP ACK сам по себе и не использует отладочные ключи WinDivert.
                     break;
 
+                case "--applist":
+                    // Глобальные списки процессов winws2 (--applist=name:@file) в апстримном Linux nfqws2 отсутствуют.
+                    break;
+
                 default:
                     dropped.Add($"{key} на Linux не переводится");
                     break;
             }
         }
+
+        // Убираем неподдерживаемые профили --filter-applist (а профиль серверов VPN nz_app_tunnel
+        // переводим на нативный --filter-mark=0x20000000 по метке sing-box).
+        arguments = TranslateOrDropAppListProfiles(arguments, dropped);
 
         // Полный фильтр без портов — переводим в ширину «всё» (CaptureWidth.All).
         if (sawRaw && !sawPorts && PresetCapture.PortsOf(CaptureWidth.All) is { } all)
@@ -482,11 +501,7 @@ public static class Nfqws2CommandLine
         return (arguments, plan);
     }
 
-    /// <summary>Ключ только для Windows: <c>--wf-*</c> и глобальные фильтры сетей Windows (<c>--ssid-filter*</c>, <c>--nlm-*</c>).</summary>
-    /// <remarks>
-    /// Профильный ключ <c>--filter-ssid</c> и ключи <c>--applist</c>/<c>--filter-applist</c>
-    /// здесь намеренно не затрагиваются и передаются в <c>nfqws2</c> как есть.
-    /// </remarks>
+    /// <summary>Ключ только для Windows: <c>--wf-*</c>, глобальные фильтры сетей Windows (<c>--ssid-filter*</c>, <c>--nlm-*</c>) и <c>--applist</c>.</summary>
     public static bool IsWindowsOnly(string argument)
     {
         if (string.IsNullOrWhiteSpace(argument))
@@ -498,7 +513,124 @@ public static class Nfqws2CommandLine
         var (key, _) = Split(argument);
 
         return key.ToLowerInvariant() is "--ssid-filter" or "--ssid-filter-neg"
-            or "--nlm-filter" or "--nlm-filter-neg" or "--nlm-list";
+            or "--nlm-filter" or "--nlm-filter-neg" or "--nlm-list"
+            or "--applist";
+    }
+
+    private static List<string> TranslateOrDropAppListProfiles(List<string> arguments, List<string> dropped)
+    {
+        if (!arguments.Any(IsAppListFilterArg))
+            return arguments;
+
+        // Разделяем вход на ведущие глобальные ключи и профили (каждый профиль разделён --new).
+        var globals = new List<string>();
+        var profiles = new List<List<string>>();
+        List<string>? currentProfile = null;
+
+        foreach (var arg in arguments)
+        {
+            if (arg.Equals("--new", StringComparison.OrdinalIgnoreCase))
+            {
+                if (currentProfile is not null)
+                    profiles.Add(currentProfile);
+
+                currentProfile = [];
+                continue;
+            }
+
+            if (currentProfile is null)
+            {
+                if (IsProfileScopedArgument(arg))
+                {
+                    currentProfile = [arg];
+                }
+                else
+                {
+                    globals.Add(arg);
+                }
+            }
+            else
+            {
+                currentProfile.Add(arg);
+            }
+        }
+
+        if (currentProfile is not null)
+            profiles.Add(currentProfile);
+
+        var keptProfiles = new List<List<string>>(profiles.Count);
+        int droppedAppProfiles = 0;
+
+        foreach (var profile in profiles)
+        {
+            var appFilters = profile.Where(IsAppListFilterArg).ToList();
+            if (appFilters.Count == 0)
+            {
+                if (profile.Count > 0)
+                    keptProfiles.Add(profile);
+                continue;
+            }
+
+            // Профиль десинка серверов VPN (nz_app_tunnel) на Linux привязываем к fwmark sing-box (0x20000000).
+            bool onlyTunnelMark = appFilters.All(a =>
+            {
+                var (k, v) = Split(a);
+                return k.Equals("--filter-applist", StringComparison.OrdinalIgnoreCase)
+                    && v.Trim().Equals(TunnelServerDesync.AppListName, StringComparison.OrdinalIgnoreCase);
+            });
+
+            if (onlyTunnelMark)
+            {
+                var rewritten = new List<string>(profile.Count);
+                foreach (var arg in profile)
+                {
+                    rewritten.Add(IsAppListFilterArg(arg)
+                        ? $"--filter-mark={Mark(SingBoxLinuxMark)}"
+                        : arg);
+                }
+
+                keptProfiles.Add(rewritten);
+                continue;
+            }
+
+            // Пользовательские профили по процессам удаляем целиком, иначе без --filter-applist
+            // профиль pass превратился бы в безусловный пропуск всего трафика мимо десинка.
+            droppedAppProfiles++;
+        }
+
+        if (droppedAppProfiles > 0)
+        {
+            dropped.Add($"профили десинка по процессам (--applist, шт.: {droppedAppProfiles}) не поддерживаются в nfqws2 на Linux и пропущены");
+        }
+
+        var rebuilt = new List<string>(arguments.Count);
+        rebuilt.AddRange(globals);
+        for (int i = 0; i < keptProfiles.Count; i++)
+        {
+            if (i > 0)
+                rebuilt.Add("--new");
+
+            rebuilt.AddRange(keptProfiles[i]);
+        }
+
+        return rebuilt;
+    }
+
+    private static bool IsAppListFilterArg(string argument)
+    {
+        var (key, _) = Split(argument);
+        return key.Equals("--filter-applist", StringComparison.OrdinalIgnoreCase)
+            || key.Equals("--filter-app-status", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsProfileScopedArgument(string argument)
+    {
+        var (key, _) = Split(argument);
+        var lower = key.ToLowerInvariant();
+        return lower is "--name" or "--cookie" or "--payload" or "--out-range" or "--in-range" or "--lua-desync"
+            || lower.StartsWith("--filter-", StringComparison.Ordinal)
+            || lower.StartsWith("--hostlist", StringComparison.Ordinal)
+            || lower.StartsWith("--ipset", StringComparison.Ordinal);
     }
 
     /// <summary>Глобальные ключи Linux для <c>nfqws2</c>: очередь, метка, сброс прав, PID-файл, bind-fix.</summary>

@@ -465,11 +465,21 @@ public static class ProcessSnapshot
 
                 try
                 {
-                    // /proc/<pid>/comm хранит имя процесса до 15 байт с переводом строки
-                    // и читается быстрее и мягче по правам, чем разрешение симлинка /exe.
-                    var comm = File.ReadAllText(Path.Combine(dir, "comm"), Encoding.UTF8).TrimEnd('\r', '\n');
-                    if (comm.Length > 0)
-                        result.Add(new ProcessEntry(pid, comm));
+                    // Читаем /proc/<pid>/stat одним вызовом: сразу получаем имя процесса (в скобках)
+                    // и состояние, чтобы не возвращать мёртвых зомби (<defunct>, Z/X) в списки
+                    // живых процессов (поймано вживую на Ubuntu 24.04 02.01.2027).
+                    var stat = File.ReadAllText(Path.Combine(dir, "stat"), Encoding.UTF8);
+                    if (TryParseProcStatEntry(stat, out var comm, out bool isZombie))
+                    {
+                        if (!isZombie && comm.Length > 0)
+                            result.Add(new ProcessEntry(pid, comm));
+                        continue;
+                    }
+
+                    // Запасной путь — /proc/<pid>/comm, если формат stat нестандартный.
+                    var commFallback = File.ReadAllText(Path.Combine(dir, "comm"), Encoding.UTF8).TrimEnd('\r', '\n');
+                    if (commFallback.Length > 0)
+                        result.Add(new ProcessEntry(pid, commFallback));
                 }
                 catch (Exception)
                 {
@@ -485,6 +495,37 @@ public static class ProcessSnapshot
             entries = [];
             return false;
         }
+    }
+
+    /// <summary>
+    /// Извлекает имя процесса (<c>comm</c>) и признак зомби (<c>Z</c>/<c>X</c>) из строки <c>/proc/&lt;pid&gt;/stat</c>.
+    /// </summary>
+    internal static bool TryParseProcStatEntry(string? statLine, out string comm, out bool isZombie)
+    {
+        comm = string.Empty;
+        isZombie = false;
+
+        if (string.IsNullOrEmpty(statLine))
+            return false;
+
+        int open = statLine.IndexOf('(');
+        int close = statLine.LastIndexOf(')');
+        if (open < 0 || close <= open + 1)
+            return false;
+
+        comm = statLine[(open + 1)..close];
+
+        for (int i = close + 1; i < statLine.Length; i++)
+        {
+            char c = statLine[i];
+            if (char.IsWhiteSpace(c))
+                continue;
+
+            isZombie = c is 'Z' or 'X';
+            return true;
+        }
+
+        return false;
     }
 
     private static List<ProcessEntry> FromManagedProcesses()

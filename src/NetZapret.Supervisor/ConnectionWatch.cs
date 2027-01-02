@@ -42,7 +42,9 @@ public sealed class ConnectionWatch : IAsyncDisposable
     /// </remarks>
     private const long JournalBytes = 4 * 1024 * 1024;
 
-    private readonly EtwConnectionSource _source;
+    private readonly IConnectionEventSource _source;
+    private readonly EtwConnectionSource? _etw;
+    private readonly LinuxConnectionSource? _linux;
     private readonly RuleEngine _engine;
     private readonly RollingLog? _journal;
 
@@ -64,7 +66,7 @@ public sealed class ConnectionWatch : IAsyncDisposable
     public event Action<ProgramLearned>? Learned;
 
     private ConnectionWatch(
-        EtwConnectionSource source,
+        IConnectionEventSource source,
         RuleEngine engine,
         RollingLog? journal,
         string mode,
@@ -74,6 +76,8 @@ public sealed class ConnectionWatch : IAsyncDisposable
     {
         _learner = learner;
         _source = source;
+        _etw = source as EtwConnectionSource;
+        _linux = source as LinuxConnectionSource;
         _engine = engine;
         _journal = journal;
         _context = context;
@@ -128,11 +132,11 @@ public sealed class ConnectionWatch : IAsyncDisposable
 
     public long Matched => Interlocked.Read(ref _matched);
 
-    /// <summary>Сколько пар «адрес — имя» узнано из DNS.</summary>
-    public int NamesKnown => _source.DnsNames.Count;
+    /// <summary>Сколько пар «адрес — имя» узнано из DNS / Clash API.</summary>
+    public int NamesKnown => _etw?.DnsNames.Count ?? _linux?.NamesKnown ?? 0;
 
     /// <summary>Сколько событий потеряно при переполнении очереди.</summary>
-    public long Dropped => _source.DroppedCount;
+    public long Dropped => _etw?.DroppedCount ?? 0;
 
     /// <summary>
     /// Начинает наблюдение по тем же правилам, по которым собирается конфиг.
@@ -157,23 +161,33 @@ public sealed class ConnectionWatch : IAsyncDisposable
 
         RuleSetExpander.Expand(engine.RuleSet, ZapretPaths.Discover()?.Root);
 
-        var source = new EtwConnectionSource(new EtwConnectionSourceOptions
+        IConnectionEventSource source;
+        if (OperatingSystem.IsWindows())
         {
-            SkipLoopback = true,
-            ObserveDns = true,
-        });
+            var etw = new EtwConnectionSource(new EtwConnectionSourceOptions
+            {
+                SkipLoopback = true,
+                ObserveDns = true,
+            });
+            source = etw;
+        }
+        else
+        {
+            source = new LinuxConnectionSource(skipLoopback: true);
+        }
 
         RollingLog? log = null;
 
         try
         {
-            source.Start();
+            if (source is EtwConnectionSource etwSource)
+                etwSource.Start();
 
             log = journal is null ? null : new RollingLog(journal, JournalBytes, generations: 1);
             var watch = new ConnectionWatch(source, engine, log, settings.DescribeMode(), Context(settings), learner, includeActiveConnections);
 
             log?.AppendLine(WatchEntry.Session(DateTimeOffset.Now,
-                $"{WatchEntry.Started}: режим «{watch.Mode}», правил {watch.RuleCount}"));
+                $"{WatchEntry.Started}: режим «{watch.Mode}», правил {watch.RuleCount}, источник {source.Name}"));
 
             return watch;
         }
@@ -193,7 +207,13 @@ public sealed class ConnectionWatch : IAsyncDisposable
         if (_includeActiveConnections && !cancellationToken.IsCancellationRequested)
         {
             snapshotKeys = [];
-            foreach (var active in ActiveTcpConnections.Snapshot(_source.DnsNames, skipLoopback: true))
+            IReadOnlyList<ConnectionEvent> activeList = _etw is not null
+                ? ActiveTcpConnections.Snapshot(_etw.DnsNames, skipLoopback: true)
+                : _linux is not null
+                    ? await _linux.SnapshotAsync(cancellationToken).ConfigureAwait(false)
+                    : [];
+
+            foreach (var active in activeList)
             {
                 if (cancellationToken.IsCancellationRequested)
                     yield break;

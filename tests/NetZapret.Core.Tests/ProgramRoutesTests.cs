@@ -40,7 +40,21 @@ public sealed class ProgramRoutesTests : IDisposable
     [InlineData(".exe", null)]
     [InlineData("", null)]
     public void ProgramIsItsFileName(string input, string? expected) =>
-        Assert.Equal(expected, ProgramRoutes.Normalize(input));
+        Assert.Equal(expected, ProgramRoutes.Normalize(input, requireExeExtension: true));
+
+    [Theory]
+    [InlineData("/usr/bin/firefox", "firefox")]
+    [InlineData("curl", "curl")]
+    [InlineData("telegram-desktop", "telegram-desktop")]
+    [InlineData("Discord.exe", "Discord.exe")]
+    [InlineData(@"C:\Games\REPO.exe", "REPO.exe")]
+    [InlineData(@"C:\ProgramData\GitHub\hosted-compute-agent", null)]
+    [InlineData(".exe", null)]
+    [InlineData("..", null)]
+    [InlineData("#comment", null)]
+    [InlineData("", null)]
+    public void LinuxProcessNamesAreNormalizedWithoutExe(string input, string? expected) =>
+        Assert.Equal(expected, ProgramRoutes.Normalize(input, requireExeExtension: false));
 
     [Fact]
     public void ANewProgramIsTwoEmptyListsSwitchedOffAtTheTop()

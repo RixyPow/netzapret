@@ -1,0 +1,70 @@
+# Конфигурация nfpm для сборки пакетов .deb и .rpm из каталога dist/NetZapret-linux-x64.
+# Использование (после ./tools/linux/pack-linux.sh):
+#   nfpm package -f tools/linux/nfpm.yaml -p deb -t dist/
+#   nfpm package -f tools/linux/nfpm.yaml -p rpm -t dist/
+name: netzapret
+arch: amd64
+platform: linux
+version: ${NETZAPRET_VERSION:-2.0.0}
+section: net
+priority: optional
+maintainer: "NetZapret <https://github.com/RixyPow/netzapret>"
+description: |
+  NetZapret — диспетчер трафика (десинк nfqws2 + туннель sing-box)
+  с системным демоном netzapretd и графическим окном на Avalonia 12.
+homepage: https://github.com/RixyPow/netzapret
+license: MIT
+
+depends:
+  - nftables
+recommends:
+  - libmsquic
+
+contents:
+  - src: ../../dist/NetZapret-linux-x64/netzapretd
+    dst: /opt/netzapret/netzapretd
+    file_info:
+      mode: 0755
+  - src: ../../dist/NetZapret-linux-x64/nz
+    dst: /opt/netzapret/nz
+    file_info:
+      mode: 0755
+  - src: ../../dist/NetZapret-linux-x64/NetZapret.App
+    dst: /opt/netzapret/NetZapret.App
+    file_info:
+      mode: 0755
+  - src: ../../dist/NetZapret-linux-x64/engines/
+    dst: /opt/netzapret/engines/
+  - src: ../../dist/NetZapret-linux-x64/presets/
+    dst: /opt/netzapret/presets/
+  - src: ../../dist/NetZapret-linux-x64/themes/
+    dst: /opt/netzapret/themes/
+  - src: ../../dist/NetZapret-linux-x64/mods/
+    dst: /opt/netzapret/mods/
+  - src: ../../dist/NetZapret-linux-x64/licenses/
+    dst: /opt/netzapret/licenses/
+  - src: ../../dist/NetZapret-linux-x64/config/
+    dst: /etc/netzapret/
+    type: config|noreplace
+  - src: netzapretd.service
+    dst: /etc/systemd/system/netzapretd.service
+    file_info:
+      mode: 0644
+  - src: netzapret.desktop
+    dst: /usr/share/applications/netzapret.desktop
+    file_info:
+      mode: 0644
+  - dst: /usr/local/bin/nz
+    src: /opt/netzapret/nz
+    type: symlink
+  - dst: /usr/local/bin/netzapret
+    src: /opt/netzapret/NetZapret.App
+    type: symlink
+  - dst: /var/log/netzapret
+    type: dir
+    file_info:
+      mode: 0775
+  - dst: /var/lib/netzapret/mods
+    type: dir
+    file_info:
+      mode: 0775

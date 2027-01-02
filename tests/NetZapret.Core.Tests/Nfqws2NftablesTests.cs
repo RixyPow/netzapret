@@ -75,17 +75,20 @@ public sealed class Nfqws2NftablesTests : IDisposable
 
         var (args, plan) = Nfqws2CommandLine.Translate(winws);
 
-        // Windows-only ключи удалены полностью.
+        // Windows-only ключи удалены полностью, включая --applist и профиль --filter-applist.
         Assert.DoesNotContain(args, a => a.StartsWith("--wf-", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(args, a => a.StartsWith("--ssid-filter", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(args, a => a.StartsWith("--nlm-", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(args, a => a.StartsWith("--applist", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(args, a => a.StartsWith("--filter-applist", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain("--name=NetZapret: программы напрямую", args);
+        Assert.DoesNotContain("--new", args);
 
         // Актуальные ключи WinwsCommandLine и WinwsOptimizer сохранены.
         Assert.Contains("--lua-init=@lua/zapret-lib.lua", args);
         Assert.Contains("--blob=tls_google:@bin/tls_clienthello_www_google_com.bin", args);
         Assert.Contains("--ctrack-timeouts=60:43200:60:300", args);
-        Assert.Contains("--applist=nz_app_direct:@/etc/netzapret/direct.txt", args);
-        Assert.Contains("--filter-applist=nz_app_direct", args);
+        Assert.Contains("--name=Site", args);
         Assert.Contains("--filter-ssid=HomeWifi", args);
         Assert.Contains("--hostlist=lists/youtube.txt", args);
         Assert.Contains("--hostlist-domains=example.com,test.org", args);
@@ -96,7 +99,6 @@ public sealed class Nfqws2NftablesTests : IDisposable
         Assert.Contains("--out-range=-d10", args);
         Assert.Contains("--in-range=-n6", args);
         Assert.Contains("--lua-desync=multidisorder:pos=1,host+2", args);
-        Assert.Contains("--new", args);
 
         Assert.Equal([(80, 80), (443, 65535)], plan.TcpOut);
         Assert.Equal([(443, 443), (19294, 19344)], plan.UdpOut);
@@ -238,10 +240,11 @@ public sealed class Nfqws2NftablesTests : IDisposable
         Assert.Contains("--bind-fix4", liteLaunch.Arguments);
         Assert.Contains("--bind-fix6", liteLaunch.Arguments);
         Assert.Contains($"--ctrack-timeouts={WinwsOptimizer.DefaultConntrackTimeouts}", liteLaunch.Arguments);
-        Assert.Contains(liteLaunch.Arguments, a => a.StartsWith("--applist=nz_app_direct:@", StringComparison.Ordinal));
-        Assert.Contains("--filter-applist=nz_app_direct", liteLaunch.Arguments);
-        Assert.Contains(liteLaunch.Arguments, a => a.StartsWith("--applist=nz_app_r0:@", StringComparison.Ordinal));
-        Assert.Contains("--filter-applist=nz_app_r0", liteLaunch.Arguments);
+        // Апстримный Linux nfqws2 v1.0.9 не поддерживает --applist: профили по процессам вырезаны целиком
+        // и отмечены в CapturePlan.Dropped, чтобы nfqws2 не падал с unrecognized option.
+        Assert.DoesNotContain(liteLaunch.Arguments, a => a.StartsWith("--applist=", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(liteLaunch.Arguments, a => a.StartsWith("--filter-applist=", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(liteLaunch.Capture.Dropped, d => d.Contains("--applist", StringComparison.Ordinal));
         Assert.Contains("--lua-init=@lua/nz-video.lua", liteLaunch.Arguments);
         Assert.Equal([(80, 80), (443, 65535)], liteLaunch.Capture.TcpOut);
         Assert.Equal([(443, 443), (6568, 6568), (19294, 19344), (50000, 51000)], liteLaunch.Capture.UdpOut);
@@ -256,10 +259,25 @@ public sealed class Nfqws2NftablesTests : IDisposable
         var fullLaunch = Nfqws2CommandLine.Build(v15, host, processDesync: processDesync, optimize: true);
 
         Assert.DoesNotContain(fullLaunch.Arguments, a => a.StartsWith("--wf-", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(fullLaunch.Arguments, a => a.StartsWith("--applist=", StringComparison.OrdinalIgnoreCase));
         Assert.Equal([(80, 80), (443, 65535)], fullLaunch.Capture.TcpOut);
         Assert.Equal([(443, 65535)], fullLaunch.Capture.UdpOut);
         Assert.Equal([(ProbePorts.First, ProbePorts.Last)], fullLaunch.Capture.ExcludedProbePorts);
-        Assert.Contains(fullLaunch.Arguments, a => a.StartsWith("--applist=nz_app_direct:@", StringComparison.Ordinal));
+
+        // Профиль TunnelServerDesync (nz_app_tunnel) переводится на нативный --filter-mark=0x20000000 (метка sing-box).
+        var tunnelTranslated = Nfqws2CommandLine.Translate([
+            "--lua-init=@lua/zapret-lib.lua",
+            "--applist=nz_app_tunnel:@/tmp/tunnel-singbox.txt",
+            "--wf-tcp-out=443",
+            "--name=NetZapret: серверы VPN",
+            "--filter-tcp=443",
+            "--filter-applist=nz_app_tunnel",
+            "--ipset=/tmp/servers.txt",
+            "--lua-desync=multisplit",
+        ]);
+        Assert.DoesNotContain(tunnelTranslated.Arguments, a => a.Contains("applist", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains($"--filter-mark={Nfqws2CommandLine.Mark(Nfqws2CommandLine.SingBoxLinuxMark)}", tunnelTranslated.Arguments);
+        Assert.Contains("--name=NetZapret: серверы VPN", tunnelTranslated.Arguments);
     }
 
     [Fact]

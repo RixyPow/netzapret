@@ -216,6 +216,10 @@ public static class OtherVpnScan
         return description.Contains("tun", StringComparison.OrdinalIgnoreCase)
             || description.Contains("TAP", StringComparison.Ordinal)
             || description.Contains("WireGuard", StringComparison.OrdinalIgnoreCase)
+            || description.Contains("tailscale", StringComparison.OrdinalIgnoreCase)
+            || (description.Length >= 3
+                && description.StartsWith("wg", StringComparison.OrdinalIgnoreCase)
+                && char.IsAsciiDigit(description[2]))
             || type == NetworkInterfaceType.Tunnel;
     }
 }

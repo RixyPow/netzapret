@@ -333,6 +333,7 @@ public sealed class LinuxPlatformTests
         Assert.Contains("KillMode=control-group\n", unit, StringComparison.Ordinal);
         Assert.Contains("Restart=on-failure\n", unit, StringComparison.Ordinal);
         Assert.Contains("AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_READ_SEARCH\n", unit, StringComparison.Ordinal);
+        Assert.Contains("CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID\n", unit, StringComparison.Ordinal);
         Assert.Contains("RuntimeDirectory=netzapret\n", unit, StringComparison.Ordinal);
         Assert.Contains("RuntimeDirectoryMode=0750\n", unit, StringComparison.Ordinal);
         Assert.Contains("Group=netzapret\n", unit, StringComparison.Ordinal);
@@ -448,5 +449,125 @@ public sealed class LinuxPlatformTests
         Assert.True(NetZapret.Supervisor.SupervisedService.IsZombieStatLine("99 (my (weird) proc) X 1 1 0 0"));
         Assert.False(NetZapret.Supervisor.SupervisedService.IsZombieStatLine("18021 (sing-box) S 18019 18019 0 0"));
         Assert.False(NetZapret.Supervisor.SupervisedService.IsZombieStatLine("18021 (sing-box) R 18019 18019 0 0"));
+
+        Assert.True(NetZapret.Core.ProcessSnapshot.TryParseProcStatEntry("18021 (sing-box) Z 18019 18019", out var zComm, out var zFlag));
+        Assert.Equal("sing-box", zComm);
+        Assert.True(zFlag);
+        Assert.True(NetZapret.Core.ProcessSnapshot.TryParseProcStatEntry("42 (my (app)) S 1 1", out var sComm, out var sFlag));
+        Assert.Equal("my (app)", sComm);
+        Assert.False(sFlag);
+    }
+
+    [Fact]
+    public void Linux_PhysicalNetwork_PowerResume_DesktopApps_Watch_and_Doctor_work_cross_platform()
+    {
+        // 1. Виртуальные туннели Linux (tun0, wg0, tailscale0) не попадают в физические адаптеры.
+        Assert.True(NetZapret.Core.PhysicalNetwork.IsLinuxVirtualTunnelName("tun0"));
+        Assert.True(NetZapret.Core.PhysicalNetwork.IsLinuxVirtualTunnelName("wg0"));
+        Assert.True(NetZapret.Core.PhysicalNetwork.IsLinuxVirtualTunnelName("tailscale0"));
+        Assert.False(NetZapret.Core.PhysicalNetwork.IsLinuxVirtualTunnelName("enp0s3"));
+        Assert.False(NetZapret.Core.PhysicalNetwork.IsLinuxVirtualTunnelName("wlp2s0"));
+
+        // 2. Разбор сигналов D-Bus PrepareForSleep (gdbus monitor и dbus-monitor).
+        bool awaiting = false;
+        Assert.Equal(
+            NetZapret.Supervisor.PowerResumeWatcher.PbtApmSuspend,
+            NetZapret.Supervisor.PowerResumeWatcher.ParseLinuxDbusLine(
+                "/org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep (true,)",
+                ref awaiting));
+        Assert.Equal(
+            NetZapret.Supervisor.PowerResumeWatcher.PbtApmResumeAutomatic,
+            NetZapret.Supervisor.PowerResumeWatcher.ParseLinuxDbusLine(
+                "/org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep (false,)",
+                ref awaiting));
+
+        Assert.Null(NetZapret.Supervisor.PowerResumeWatcher.ParseLinuxDbusLine(
+            "signal time=1700.1 sender=:1.3 -> destination=(null destination) path=/org/freedesktop/login1; interface=org.freedesktop.login1.Manager; member=PrepareForSleep",
+            ref awaiting));
+        Assert.True(awaiting);
+        Assert.Equal(
+            NetZapret.Supervisor.PowerResumeWatcher.PbtApmSuspend,
+            NetZapret.Supervisor.PowerResumeWatcher.ParseLinuxDbusLine("   boolean true", ref awaiting));
+        Assert.False(awaiting);
+
+        // 3. Парсер .desktop приложений (включая env и flatpak run).
+        var firefox = NetZapret.Core.Programs.InstalledPrograms.ParseLinuxDesktopEntry(
+            "[Desktop Entry]\nType=Application\nName=Firefox\nName[ru]=Браузер Firefox\nExec=env MOZ_ENABLE_WAYLAND=1 /usr/bin/firefox %u\n",
+            "Система");
+        Assert.NotNull(firefox);
+        Assert.Equal("Браузер Firefox", firefox!.DisplayName);
+        Assert.Equal("firefox", firefox.ExeName);
+        Assert.Equal("/usr/bin/firefox", firefox.Path);
+
+        var flatpakTg = NetZapret.Core.Programs.InstalledPrograms.ParseLinuxDesktopEntry(
+            "[Desktop Entry]\nType=Application\nName=Telegram\nExec=/usr/bin/flatpak run --branch=stable org.telegram.desktop -- %u\n",
+            "Flatpak");
+        Assert.NotNull(flatpakTg);
+        Assert.Equal("desktop", flatpakTg!.ExeName);
+
+        Assert.Null(NetZapret.Core.Programs.InstalledPrograms.ParseLinuxDesktopEntry(
+            "[Desktop Entry]\nType=Application\nName=Hidden\nNoDisplay=true\nExec=/usr/bin/foo\n"));
+
+        // 4. Разбор Clash API /connections и /proc/net/tcp для наблюдения на Linux.
+        const string clashJson = """
+            {
+              "connections": [
+                {
+                  "id": "conn-1",
+                  "start": "2027-01-02T12:00:00Z",
+                  "metadata": {
+                    "network": "tcp",
+                    "sourceIP": "172.19.0.1",
+                    "sourcePort": "54321",
+                    "destinationIP": "198.18.0.5",
+                    "destinationPort": "443",
+                    "host": "chatgpt.com.",
+                    "processPath": "/usr/bin/firefox"
+                  }
+                },
+                {
+                  "id": "conn-loop",
+                  "metadata": {
+                    "network": "tcp",
+                    "destinationIP": "127.0.0.1",
+                    "destinationPort": "9090"
+                  }
+                }
+              ]
+            }
+            """;
+        var parsedClash = NetZapret.Supervisor.LinuxConnectionSource.ParseClashConnectionsJson(clashJson, skipLoopback: true);
+        var clashItem = Assert.Single(parsedClash);
+        Assert.Equal("conn-1", clashItem.Id);
+        Assert.Equal("chatgpt.com", clashItem.Event.Hostname);
+        Assert.Equal(IPAddress.Parse("198.18.0.5"), clashItem.Event.RemoteAddress);
+        Assert.Equal((ushort)443, clashItem.Event.RemotePort);
+        Assert.Equal("firefox", clashItem.Event.ExecutableName);
+
+        const string procTcp =
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n" +
+            "   0: 311F1AAC:C100 01010101:01BB 01 00000000:00000000 00:00000000 00000000  1000        0 54321\n";
+        var procRows = NetZapret.Supervisor.LinuxConnectionSource.ParseProcNetTcp(procTcp, ipv6: false);
+        var procRow = Assert.Single(procRows);
+        Assert.Equal(IPAddress.Parse("172.26.31.49"), procRow.LocalAddress);
+        Assert.Equal((ushort)0xC100, procRow.LocalPort);
+        Assert.Equal(IPAddress.Parse("1.1.1.1"), procRow.RemoteAddress);
+        Assert.Equal((ushort)443, procRow.RemotePort);
+        Assert.Equal(NetZapret.Supervisor.LinuxConnectionSource.ProcTcpEstablished, procRow.State);
+        Assert.Equal(54321, procRow.Inode);
+
+        // 5. Doctor на Linux: доступный netzapretd без root — Ok; без демона и без root — UserBad.
+        var okDaemon = Assert.Single(NetZapret.Supervisor.Doctor.FormatLinuxElevation(isRoot: false, daemonReachable: true, "/run/netzapret/netzapretd.sock"));
+        Assert.Equal(NetZapret.Supervisor.DoctorLevel.Ok, okDaemon.Level);
+
+        var badNoDaemon = Assert.Single(NetZapret.Supervisor.Doctor.FormatLinuxElevation(isRoot: false, daemonReachable: false, "/run/netzapret/netzapretd.sock"));
+        Assert.Equal(NetZapret.Supervisor.DoctorLevel.Bad, badNoDaemon.Level);
+        Assert.False(badNoDaemon.OfferReport);
+
+        // 6. OtherBypassScan и OtherVpnScan распознают Linux-обходы и wg0/tailscale0.
+        Assert.True(NetZapret.Core.Diagnostics.OtherBypassScan.IsOwnWinws("nfqws2", "/opt/netzapret/engines/zapret/exe/nfqws2", "/opt/netzapret"));
+        Assert.False(NetZapret.Core.Diagnostics.OtherBypassScan.IsOwnWinws("nfqws2", "/usr/local/bin/nfqws2", "/opt/netzapret"));
+        Assert.True(NetZapret.Core.Diagnostics.OtherVpnScan.IsTunnel("wg0", System.Net.NetworkInformation.NetworkInterfaceType.Unknown));
+        Assert.True(NetZapret.Core.Diagnostics.OtherVpnScan.IsTunnel("tailscale0", System.Net.NetworkInformation.NetworkInterfaceType.Unknown));
     }
 }

@@ -217,10 +217,24 @@ public static class InstalledPrograms
             .ToList();
     }
 
-    /// <summary>Установленные программы из меню «Пуск» и реестра Uninstall.</summary>
+    /// <summary>Установленные программы: на Windows из меню «Пуск» и реестра Uninstall, на Linux из <c>.desktop</c>-файлов (система, пользователь, Flatpak, Snap).</summary>
     public static IReadOnlyList<DiscoveredProgram> ListInstalled()
     {
         var byExe = new Dictionary<string, DiscoveredProgram>(StringComparer.OrdinalIgnoreCase);
+
+        if (OperatingSystem.IsLinux())
+        {
+            foreach (var (dir, source) in LinuxDesktopApplicationDirectories())
+            {
+                foreach (var app in ScanLinuxDesktopFiles(dir, source))
+                    byExe.TryAdd(app.ExeName, app);
+            }
+
+            return byExe.Values
+                .OrderBy(p => p.DisplayName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(p => p.ExeName, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
 
         // Сначала ярлыки «Пуска»: у них обычно самые аккуратные названия и главные .exe.
         var startMenuDirs = new[]
@@ -251,6 +265,259 @@ public static class InstalledPrograms
             .ThenBy(p => p.ExeName, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
+
+    private static IReadOnlyList<(string Directory, string Source)> LinuxDesktopApplicationDirectories()
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var list = new List<(string, string)>();
+
+        if (!string.IsNullOrWhiteSpace(home))
+        {
+            list.Add((Path.Combine(home, ".local", "share", "applications"), "Пользователь"));
+            list.Add((Path.Combine(home, ".local", "share", "flatpak", "exports", "share", "applications"), "Flatpak"));
+        }
+
+        list.Add(("/usr/local/share/applications", "Система"));
+        list.Add(("/usr/share/applications", "Система"));
+        list.Add(("/var/lib/flatpak/exports/share/applications", "Flatpak"));
+        list.Add(("/var/lib/snapd/desktop/applications", "Snap"));
+        return list;
+    }
+
+    /// <summary>Читает ярлыки приложений Linux (<c>*.desktop</c>) из указанного каталога.</summary>
+    internal static IReadOnlyList<DiscoveredProgram> ScanLinuxDesktopFiles(string directory, string source)
+    {
+        var results = new List<DiscoveredProgram>();
+        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+            return results;
+
+        IEnumerable<string> files;
+        try
+        {
+            files = Directory.EnumerateFiles(directory, "*.desktop", SearchOption.TopDirectoryOnly);
+        }
+        catch (Exception)
+        {
+            return results;
+        }
+
+        foreach (var file in files)
+        {
+            try
+            {
+                var content = File.ReadAllText(file, Encoding.UTF8);
+                if (ParseLinuxDesktopEntry(content, source) is { } app)
+                    results.Add(app);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        return results;
+    }
+
+    /// <summary>Разбирает содержимое одного <c>.desktop</c>-файла FreeDesktop (секция <c>[Desktop Entry]</c>).</summary>
+    internal static DiscoveredProgram? ParseLinuxDesktopEntry(string content, string source = "Система")
+    {
+        if (string.IsNullOrWhiteSpace(content))
+            return null;
+
+        bool inDesktopEntry = false;
+        string? type = null;
+        string? name = null;
+        string? nameRu = null;
+        string? exec = null;
+        string? tryExec = null;
+        bool hidden = false;
+        bool noDisplay = false;
+
+        foreach (var rawLine in content.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0 || line.StartsWith('#'))
+                continue;
+
+            if (line.StartsWith('[') && line.EndsWith(']'))
+            {
+                if (inDesktopEntry)
+                    break;
+
+                inDesktopEntry = line.Equals("[Desktop Entry]", StringComparison.Ordinal);
+                continue;
+            }
+
+            if (!inDesktopEntry)
+                continue;
+
+            int eq = line.IndexOf('=');
+            if (eq <= 0)
+                continue;
+
+            var key = line[..eq].Trim();
+            var value = line[(eq + 1)..].Trim();
+
+            switch (key)
+            {
+                case "Type":
+                    type = value;
+                    break;
+                case "Name":
+                    name = value;
+                    break;
+                case "Name[ru]":
+                    nameRu = value;
+                    break;
+                case "Exec":
+                    exec = value;
+                    break;
+                case "TryExec":
+                    tryExec = value;
+                    break;
+                case "Hidden":
+                    hidden = value.Equals("true", StringComparison.OrdinalIgnoreCase);
+                    break;
+                case "NoDisplay":
+                    noDisplay = value.Equals("true", StringComparison.OrdinalIgnoreCase);
+                    break;
+            }
+        }
+
+        if (hidden || noDisplay || !string.Equals(type, "Application", StringComparison.Ordinal))
+            return null;
+
+        var displayName = !string.IsNullOrWhiteSpace(nameRu) ? nameRu : name;
+        if (string.IsNullOrWhiteSpace(displayName) || IsJunkLinkName(displayName))
+            return null;
+
+        var execPath = ExtractDesktopExecTarget(exec) ?? ExtractDesktopExecTarget(tryExec);
+        if (string.IsNullOrWhiteSpace(execPath))
+            return null;
+
+        var exeName = Path.GetFileName(execPath.Replace('\\', '/'));
+        if (string.IsNullOrWhiteSpace(exeName) || IsLinuxSystemWrapper(exeName) || IsJunkExecutable(exeName))
+            return null;
+
+        return new DiscoveredProgram(
+            DisplayName: displayName,
+            ExeName: exeName,
+            Path: execPath,
+            Category: ProgramCategory.Installed,
+            Source: source);
+    }
+
+    /// <summary>Извлекает исполняемый файл из строки <c>Exec=</c> файла <c>.desktop</c> (пропуская <c>env VAR=val</c>).</summary>
+    internal static string? ExtractDesktopExecTarget(string? execLine)
+    {
+        if (string.IsNullOrWhiteSpace(execLine))
+            return null;
+
+        var tokens = SplitDesktopCommand(execLine);
+        int i = 0;
+
+        while (i < tokens.Count)
+        {
+            var token = tokens[i];
+            if (token.Length == 0 || token.StartsWith('%'))
+            {
+                i++;
+                continue;
+            }
+
+            var baseName = Path.GetFileName(token.Replace('\\', '/'));
+            if (baseName.Equals("env", StringComparison.Ordinal))
+            {
+                i++;
+                while (i < tokens.Count && (tokens[i].StartsWith('-') || tokens[i].Contains('=')))
+                    i++;
+                continue;
+            }
+
+            if (token.Contains('=') && !token.StartsWith('/'))
+            {
+                i++;
+                continue;
+            }
+
+            if (baseName.Equals("flatpak", StringComparison.Ordinal))
+            {
+                // flatpak run [--flag ...] org.telegram.desktop -> берём последний не-флаговый токен AppID.
+                for (int j = i + 1; j < tokens.Count; j++)
+                {
+                    if (tokens[j] is "run" or "--" || tokens[j].StartsWith('-') || tokens[j].StartsWith('%'))
+                        continue;
+
+                    if (tokens[j].Contains('.'))
+                        return tokens[j].Split('.').Last();
+                }
+
+                return null;
+            }
+
+            return token;
+        }
+
+        return null;
+    }
+
+    private static List<string> SplitDesktopCommand(string command)
+    {
+        var tokens = new List<string>();
+        var current = new StringBuilder();
+        char quote = '\0';
+
+        for (int i = 0; i < command.Length; i++)
+        {
+            char c = command[i];
+
+            if (quote != '\0')
+            {
+                if (c == '\\' && i + 1 < command.Length)
+                {
+                    current.Append(command[++i]);
+                }
+                else if (c == quote)
+                {
+                    quote = '\0';
+                }
+                else
+                {
+                    current.Append(c);
+                }
+
+                continue;
+            }
+
+            if (c is '"' or '\'')
+            {
+                quote = c;
+            }
+            else if (char.IsWhiteSpace(c))
+            {
+                if (current.Length > 0)
+                {
+                    tokens.Add(current.ToString());
+                    current.Clear();
+                }
+            }
+            else if (c == '\\' && i + 1 < command.Length)
+            {
+                current.Append(command[++i]);
+            }
+            else
+            {
+                current.Append(c);
+            }
+        }
+
+        if (current.Length > 0)
+            tokens.Add(current.ToString());
+
+        return tokens;
+    }
+
+    private static bool IsLinuxSystemWrapper(string name) =>
+        name is "sh" or "bash" or "dash" or "zsh" or "xdg-open" or "gio" or "pkexec" or "sudo" or "su";
 
     /// <summary>Подходит ли программа под строку поиска (по названию, имени файла, пути или источнику).</summary>
     public static bool Matches(DiscoveredProgram program, string? query)
@@ -707,6 +974,26 @@ public static class InstalledPrograms
 
     private static string? FindSteamRoot()
     {
+        if (OperatingSystem.IsLinux())
+        {
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (string.IsNullOrWhiteSpace(home))
+                return null;
+
+            foreach (var candidate in new[]
+            {
+                Path.Combine(home, ".local", "share", "Steam"),
+                Path.Combine(home, ".steam", "steam"),
+                Path.Combine(home, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam"),
+            })
+            {
+                if (Directory.Exists(Path.Combine(candidate, "steamapps")))
+                    return candidate;
+            }
+
+            return null;
+        }
+
         // Поиск корневой папки Steam через реестр и ProgramFilesX86 специфичен для Windows.
         if (!OperatingSystem.IsWindows())
             return null;

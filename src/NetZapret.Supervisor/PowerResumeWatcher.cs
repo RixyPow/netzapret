@@ -1,10 +1,13 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace NetZapret.Supervisor;
 
 /// <summary>
-/// Отслеживает уход Windows в спящий режим / Modern Standby (S0ix) и пробуждение
-/// без оконного цикла сообщений — через <c>PowerRegisterSuspendResumeNotification</c>.
+/// Отслеживает уход системы в спящий режим и пробуждение без оконного цикла сообщений:
+/// на Windows через <c>PowerRegisterSuspendResumeNotification</c>, на Linux через системную
+/// шину D-Bus (<c>org.freedesktop.login1.Manager.PrepareForSleep</c>).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -31,6 +34,9 @@ internal sealed class PowerResumeWatcher : IDisposable
     private readonly DeviceNotifyCallbackRoutine? _callback;
     private GCHandle _callbackHandle;
     private IntPtr _registrationHandle;
+    private CancellationTokenSource? _linuxCts;
+    private Process? _linuxMonitorProcess;
+    private int _linuxRegistered;
     private int _suspended;
     private long _suspendGeneration;
     private long _resumeGeneration;
@@ -40,7 +46,16 @@ internal sealed class PowerResumeWatcher : IDisposable
     {
         _onResume = onResume;
 
-        if (!registerNative || !OperatingSystem.IsWindows())
+        if (!registerNative)
+            return;
+
+        if (OperatingSystem.IsLinux())
+        {
+            StartLinuxDbusMonitor();
+            return;
+        }
+
+        if (!OperatingSystem.IsWindows())
             return;
 
         _callback = OnPowerNotification;
@@ -76,8 +91,10 @@ internal sealed class PowerResumeWatcher : IDisposable
         }
     }
 
-    /// <summary>Зарегистрирован ли системный колбэк Windows.</summary>
-    public bool IsRegistered => Volatile.Read(ref _registrationHandle) != IntPtr.Zero;
+    /// <summary>Зарегистрирован ли системный монитор питания (Windows или Linux D-Bus).</summary>
+    public bool IsRegistered =>
+        Volatile.Read(ref _registrationHandle) != IntPtr.Zero
+        || Volatile.Read(ref _linuxRegistered) != 0;
 
     /// <summary>Система сейчас в спящем режиме (получен <c>PBT_APMSUSPEND</c> без пробуждения).</summary>
     public bool IsSuspended => Volatile.Read(ref _suspended) != 0;
@@ -150,8 +167,184 @@ internal sealed class PowerResumeWatcher : IDisposable
         GC.SuppressFinalize(this);
     }
 
+    /// <summary>
+    /// Разбирает строку вывода <c>gdbus monitor</c> или <c>dbus-monitor</c> для сигнала
+    /// <c>org.freedesktop.login1.Manager.PrepareForSleep</c>.
+    /// </summary>
+    /// <returns>
+    /// <see cref="PbtApmSuspend"/> при уходе в сон (<c>true</c>),
+    /// <see cref="PbtApmResumeAutomatic"/> при пробуждении (<c>false</c>), либо <c>null</c>.
+    /// </returns>
+    internal static uint? ParseLinuxDbusLine(string? line, ref bool awaitingDbusMonitorBoolean)
+    {
+        if (string.IsNullOrWhiteSpace(line))
+            return null;
+
+        var trimmed = line.Trim();
+
+        // Формат gdbus monitor:
+        //   /org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep (true,)
+        //   /org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep (false,)
+        if (trimmed.Contains("PrepareForSleep", StringComparison.Ordinal))
+        {
+            if (trimmed.Contains("(true", StringComparison.OrdinalIgnoreCase))
+            {
+                awaitingDbusMonitorBoolean = false;
+                return PbtApmSuspend;
+            }
+
+            if (trimmed.Contains("(false", StringComparison.OrdinalIgnoreCase))
+            {
+                awaitingDbusMonitorBoolean = false;
+                return PbtApmResumeAutomatic;
+            }
+
+            // Формат dbus-monitor: сигнал идёт отдельной строкой, а boolean — следующей.
+            awaitingDbusMonitorBoolean = true;
+            return null;
+        }
+
+        if (awaitingDbusMonitorBoolean)
+        {
+            if (trimmed.StartsWith("boolean true", StringComparison.OrdinalIgnoreCase))
+            {
+                awaitingDbusMonitorBoolean = false;
+                return PbtApmSuspend;
+            }
+
+            if (trimmed.StartsWith("boolean false", StringComparison.OrdinalIgnoreCase))
+            {
+                awaitingDbusMonitorBoolean = false;
+                return PbtApmResumeAutomatic;
+            }
+
+            if (trimmed.StartsWith("signal ", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("method ", StringComparison.OrdinalIgnoreCase))
+            {
+                awaitingDbusMonitorBoolean = false;
+            }
+        }
+
+        return null;
+    }
+
+    private void StartLinuxDbusMonitor()
+    {
+        var command = ResolveLinuxDbusMonitorCommand();
+        if (command is null)
+            return;
+
+        var (fileName, args) = command.Value;
+        var psi = new ProcessStartInfo
+        {
+            FileName = fileName,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
+        };
+
+        foreach (var arg in args)
+            psi.ArgumentList.Add(arg);
+
+        try
+        {
+            var proc = Process.Start(psi);
+            if (proc is null)
+                return;
+
+            _linuxMonitorProcess = proc;
+            _linuxCts = new CancellationTokenSource();
+            Volatile.Write(ref _linuxRegistered, 1);
+
+            var token = _linuxCts.Token;
+            _ = Task.Run(async () =>
+            {
+                bool awaitingBool = false;
+                try
+                {
+                    while (!token.IsCancellationRequested)
+                    {
+                        var line = await proc.StandardOutput.ReadLineAsync(token).ConfigureAwait(false);
+                        if (line is null)
+                            break;
+
+                        if (ParseLinuxDbusLine(line, ref awaitingBool) is { } evt)
+                            NotifyPowerEvent(evt);
+                    }
+                }
+                catch (Exception)
+                {
+                    // Завершение монитора при Dispose или недоступности системной шины D-Bus.
+                }
+                finally
+                {
+                    Volatile.Write(ref _linuxRegistered, 0);
+                }
+            });
+        }
+        catch (Exception)
+        {
+            // Без gdbus/dbus-monitor остаётся запасной детектор скачка часов в ProcessSupervisor.
+            Volatile.Write(ref _linuxRegistered, 0);
+        }
+    }
+
+    private static (string FileName, string[] Args)? ResolveLinuxDbusMonitorCommand()
+    {
+        foreach (var gdbus in new[] { "/usr/bin/gdbus", "/bin/gdbus" })
+        {
+            if (File.Exists(gdbus))
+            {
+                return (gdbus, [
+                    "monitor", "--system",
+                    "--dest", "org.freedesktop.login1",
+                    "--object-path", "/org/freedesktop/login1",
+                ]);
+            }
+        }
+
+        foreach (var dbus in new[] { "/usr/bin/dbus-monitor", "/bin/dbus-monitor" })
+        {
+            if (File.Exists(dbus))
+            {
+                return (dbus, [
+                    "--system",
+                    "type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForSleep'",
+                ]);
+            }
+        }
+
+        return null;
+    }
+
     private void Unregister()
     {
+        Volatile.Write(ref _linuxRegistered, 0);
+
+        var cts = Interlocked.Exchange(ref _linuxCts, null);
+        if (cts is not null)
+        {
+            try { cts.Cancel(); } catch (Exception) { }
+            cts.Dispose();
+        }
+
+        var proc = Interlocked.Exchange(ref _linuxMonitorProcess, null);
+        if (proc is not null)
+        {
+            try
+            {
+                if (!proc.HasExited)
+                    proc.Kill(entireProcessTree: true);
+            }
+            catch (Exception)
+            {
+            }
+
+            try { proc.Dispose(); } catch (Exception) { }
+        }
+
         var handle = Interlocked.Exchange(ref _registrationHandle, IntPtr.Zero);
 
         if (handle != IntPtr.Zero)

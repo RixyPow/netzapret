@@ -336,4 +336,46 @@ public sealed class AppShellTests
         Assert.True(App.ShouldAutoStartEngines(["--start"]));
         Assert.False(App.ShouldAutoStartEngines(Array.Empty<string>()));
     }
+
+    [Fact]
+    public void UnixSingleInstanceHost_BlocksSecondInstance_AndDeliversShowAndQuit()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"nz-si-{Guid.NewGuid():N}"[..16]);
+        Directory.CreateDirectory(dir);
+        var lockPath = Path.Combine(dir, "app.lock");
+        var sockPath = Path.Combine(dir, "app.sock");
+
+        try
+        {
+            using var first = new UnixSingleInstanceHost(lockPath, sockPath);
+            Assert.True(first.TryClaim());
+
+            using var second = new UnixSingleInstanceHost(lockPath, sockPath);
+            Assert.False(second.TryClaim());
+
+            using var shown = new ManualResetEventSlim(false);
+            using var quitReceived = new ManualResetEventSlim(false);
+
+            first.OnShowRequested(() => shown.Set());
+            first.OnQuitRequested(() =>
+            {
+                quitReceived.Set();
+                first.Dispose();
+            });
+
+            Assert.True(UnixSingleInstanceHost.SendCommand(sockPath, "show", TimeSpan.FromSeconds(2)));
+            Assert.True(shown.Wait(TimeSpan.FromSeconds(3)));
+
+            Assert.True(UnixSingleInstanceHost.RequestQuit(lockPath, sockPath, TimeSpan.FromSeconds(3)));
+            Assert.True(quitReceived.Wait(TimeSpan.FromSeconds(3)));
+
+            // После освобождения замка новый экземпляр снова может его занять.
+            using var third = new UnixSingleInstanceHost(lockPath, sockPath);
+            Assert.True(third.TryClaim());
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
 }

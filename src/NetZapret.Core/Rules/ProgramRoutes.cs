@@ -41,19 +41,51 @@ public static class ProgramRoutes
 
     /// <summary>Имя программы так, как оно хранится: имя файла без пути.</summary>
     /// <returns><c>null</c> — не программа.</returns>
-    public static string? Normalize(string? text)
+    /// <remarks>
+    /// На Windows исполняемые файлы маршрутов обязаны оканчиваться на <c>.exe</c>
+    /// (отсеиваются служебные процессы вроде <c>hosted-compute-agent</c> и <c>mode.com</c>).
+    /// На Linux имена бинарников обычно без расширения (<c>firefox</c>, <c>curl</c>, <c>discord</c>),
+    /// при этом явные Windows-пути (<c>C:\...</c>) по-прежнему требуют <c>.exe</c>.
+    /// </remarks>
+    public static string? Normalize(string? text) =>
+        Normalize(text, requireExeExtension: OperatingSystem.IsWindows());
+
+    /// <summary>Нормализация имени программы с явным выбором строгости <c>.exe</c> (для тестов и кроссплатформенной логики).</summary>
+    internal static string? Normalize(string? text, bool requireExeExtension)
     {
         if (string.IsNullOrWhiteSpace(text))
             return null;
 
-        // Приводим '\' к '/', чтобы Windows-пути (C:\Games\app.exe) разбирались и на Linux.
-        var name = Path.GetFileName(text.Trim().Trim('"').Replace('\\', '/'));
+        var trimmed = text.Trim().Trim('"');
+        if (trimmed.Length == 0 || trimmed.Any(char.IsControl))
+            return null;
 
-        return name.Length > 4
-            && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
-            && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0
+        bool looksLikeWindowsPath = (trimmed.Length >= 2 && char.IsAsciiLetter(trimmed[0]) && trimmed[1] == ':')
+            || trimmed.Contains('\\');
+
+        // Приводим '\' к '/', чтобы Windows-пути (C:\Games\app.exe) разбирались и на Linux.
+        var name = Path.GetFileName(trimmed.Replace('\\', '/'));
+        if (string.IsNullOrWhiteSpace(name)
+            || name is "." or ".."
+            || name.StartsWith('#')
+            || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+            || name.IndexOfAny(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) >= 0)
+        {
+            return null;
+        }
+
+        if (requireExeExtension || looksLikeWindowsPath)
+        {
+            return name.Length > 4 && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
                 ? name
                 : null;
+        }
+
+        // На Linux отсекаем пустое расширение «.exe» и имена без букв/цифр.
+        if (name.Equals(".exe", StringComparison.OrdinalIgnoreCase) || !name.Any(char.IsLetterOrDigit))
+            return null;
+
+        return name;
     }
 
     /// <summary>Основа имени файла: «Diablo IV.exe» → «diablo-iv.exe».</summary>

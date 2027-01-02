@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=NetZapret
+GenericName=Диспетчер трафика
+Comment=Обход блокировок через nfqws2 и sing-box под управлением службы netzapretd
+Exec=/opt/netzapret/NetZapret.App
+Icon=netzapret
+Terminal=false
+Categories=Network;Utility;
+StartupWMClass=NetZapret.App

@@ -39,6 +39,11 @@ public static class OtherBypassScan
         ("winws", "Zapret (winws)"),
         ("winws2", "Zapret 2 (winws2)"),
         ("goodbyedpi", "GoodbyeDPI"),
+        ("nfqws", "Zapret (nfqws)"),
+        ("nfqws2", "Zapret 2 (nfqws2)"),
+        ("tpws", "Zapret (tpws)"),
+        ("ciadpi", "ByeDPI (ciadpi)"),
+        ("byedpi", "ByeDPI"),
     ];
 
     private static readonly Dictionary<string, (string Process, string Name)> KnownByProcess =
@@ -70,7 +75,8 @@ public static class OtherBypassScan
                     continue;
                 }
 
-                found.Add(new(info.Name, $"процесс {info.Process}.exe, №{p.Id}", Running: true));
+                var procLabel = OperatingSystem.IsWindows() ? $"{info.Process}.exe" : info.Process;
+                found.Add(new(info.Name, $"процесс {procLabel}, №{p.Id}", Running: true));
             }
         }
         catch (Exception)
@@ -87,13 +93,14 @@ public static class OtherBypassScan
     }
 
     /// <summary>
-    /// Является ли процесс <c>winws2</c> / <c>winws</c> собственным экземпляром внутри папки установки
+    /// Является ли процесс <c>winws2</c> / <c>winws</c> / <c>nfqws2</c> собственным экземпляром внутри папки установки
     /// <paramref name="installRoot"/> (а не чужим обходом вроде Zapret от Flowseal / Zapret GUI).
     /// </summary>
     internal static bool IsOwnWinws(string processName, string? executablePath, string? installRoot)
     {
         if ((!processName.Equals("winws2", StringComparison.OrdinalIgnoreCase)
-                && !processName.Equals("winws", StringComparison.OrdinalIgnoreCase))
+                && !processName.Equals("winws", StringComparison.OrdinalIgnoreCase)
+                && !processName.Equals("nfqws2", StringComparison.OrdinalIgnoreCase))
             || string.IsNullOrWhiteSpace(executablePath)
             || string.IsNullOrWhiteSpace(installRoot))
         {

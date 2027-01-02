@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Text;
 
 namespace NetZapret.Core;
 
@@ -200,7 +202,8 @@ public static class PhysicalNetwork
 
             if (nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel
                 || nic.Description.Contains("wintun", StringComparison.OrdinalIgnoreCase)
-                || nic.Description.Contains("WireGuard", StringComparison.OrdinalIgnoreCase))
+                || nic.Description.Contains("WireGuard", StringComparison.OrdinalIgnoreCase)
+                || IsLinuxVirtualTunnelName(nic.Name))
             {
                 continue;
             }
@@ -262,27 +265,134 @@ public static class PhysicalNetwork
     public static bool Up() => Interface() is not null;
 
     /// <summary>
-    /// Привязывает сокет к сетевому адаптеру по индексу (<c>IP_UNICAST_IF</c> / <c>IPV6_UNICAST_IF</c>),
-    /// чтобы исходящие пакеты шли через выбранный интерфейс мимо TUN.
+    /// Привязывает сокет к сетевому адаптеру по индексу (<c>IP_UNICAST_IF</c> / <c>IPV6_UNICAST_IF</c>
+    /// на Windows и <c>SO_BINDTODEVICE</c> на Linux), чтобы исходящие пакеты шли через
+    /// выбранный интерфейс мимо TUN.
     /// </summary>
     public static void BindSocket(Socket socket, int? interfaceIndex)
     {
-        if (interfaceIndex is not { } value || !OperatingSystem.IsWindows())
+        if (interfaceIndex is not { } value)
             return;
 
-        const SocketOptionName ipUnicastIf = (SocketOptionName)31;
+        if (OperatingSystem.IsWindows())
+        {
+            const SocketOptionName ipUnicastIf = (SocketOptionName)31;
 
-        if (socket.AddressFamily == AddressFamily.InterNetwork)
-        {
-            // IP_UNICAST_IF = 31; индекс IPv4 передаётся в сетевом порядке байт.
-            socket.SetSocketOption(SocketOptionLevel.IP, ipUnicastIf, IPAddress.HostToNetworkOrder(value));
+            if (socket.AddressFamily == AddressFamily.InterNetwork)
+            {
+                // IP_UNICAST_IF = 31; индекс IPv4 передаётся в сетевом порядке байт.
+                socket.SetSocketOption(SocketOptionLevel.IP, ipUnicastIf, IPAddress.HostToNetworkOrder(value));
+            }
+            else if (socket.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                // IPV6_UNICAST_IF = 31; индекс IPv6 передаётся в порядке байт хоста (MSDN).
+                socket.SetSocketOption(SocketOptionLevel.IPv6, ipUnicastIf, value);
+            }
+
+            return;
         }
-        else if (socket.AddressFamily == AddressFamily.InterNetworkV6)
+
+        if (OperatingSystem.IsLinux())
         {
-            // IPV6_UNICAST_IF = 31; индекс IPv6 передаётся в порядке байт хоста (MSDN).
-            socket.SetSocketOption(SocketOptionLevel.IPv6, ipUnicastIf, value);
+            var ifName = ResolveLinuxInterfaceName(value);
+            if (!string.IsNullOrWhiteSpace(ifName))
+                TryBindSocketLinux(socket, ifName);
         }
     }
+
+    /// <summary>
+    /// Проверяет, относится ли имя сетевого интерфейса к виртуальным туннелям Linux
+    /// (<c>tun0</c>, <c>wg0</c>, <c>utun0</c>, <c>tailscale0</c>), которые .NET часто
+    /// отдаёт с типом <see cref="NetworkInterfaceType.Unknown"/>.
+    /// </summary>
+    internal static bool IsLinuxVirtualTunnelName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return false;
+
+        var trimmed = name.Trim();
+        return HasPrefixFollowedByDigit(trimmed, "tun")
+            || HasPrefixFollowedByDigit(trimmed, "wg")
+            || HasPrefixFollowedByDigit(trimmed, "utun")
+            || HasPrefixFollowedByDigit(trimmed, "tailscale")
+            || trimmed.Equals("tailscale", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("CloudflareWARP", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool HasPrefixFollowedByDigit(string value, string prefix) =>
+        value.Length > prefix.Length
+        && value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+        && char.IsAsciiDigit(value[prefix.Length]);
+
+    internal static string? FindInterfaceName(IReadOnlyList<Candidate>? candidates, int interfaceIndex) =>
+        candidates?.FirstOrDefault(c => c.Index == interfaceIndex)?.Name;
+
+    private static string? ResolveLinuxInterfaceName(int interfaceIndex)
+    {
+        if (FindInterfaceName(Snapshot().Candidates, interfaceIndex) is { Length: > 0 } cached)
+            return cached;
+
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.Supports(NetworkInterfaceComponent.IPv4)
+                    && nic.GetIPProperties().GetIPv4Properties()?.Index == interfaceIndex
+                    && !string.IsNullOrWhiteSpace(nic.Name))
+                {
+                    return nic.Name;
+                }
+            }
+        }
+        catch (Exception)
+        {
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Привязывает Linux-сокет к сетевому интерфейсу через <c>setsockopt(SOL_SOCKET, SO_BINDTODEVICE)</c>.
+    /// Требует <c>CAP_NET_RAW</c> (или ядро Linux 5.7+ для непривилегированного режима); при отказе
+    /// по правам возвращает <c>false</c> без исключения, чтобы прямые пробы от обычного пользователя не падали.
+    /// </summary>
+    internal static bool TryBindSocketLinux(Socket socket, string interfaceName)
+    {
+        if (!OperatingSystem.IsLinux() || string.IsNullOrWhiteSpace(interfaceName))
+            return false;
+
+        // IFNAMSIZ в Linux = 16 байт включая завершающий NUL.
+        var nameBytes = Encoding.UTF8.GetBytes(interfaceName.Trim() + '\0');
+        if (nameBytes.Length > 16)
+            return false;
+
+        const int solSocket = 1;
+        const int soBindToDevice = 25;
+
+        try
+        {
+            var handle = socket.SafeHandle;
+            bool addedRef = false;
+            try
+            {
+                handle.DangerousAddRef(ref addedRef);
+                int fd = unchecked((int)handle.DangerousGetHandle());
+                return LinuxSetSockOpt(fd, solSocket, soBindToDevice, nameBytes, nameBytes.Length) == 0;
+            }
+            finally
+            {
+                if (addedRef)
+                    handle.DangerousRelease();
+            }
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    [DllImport("libc", EntryPoint = "setsockopt", SetLastError = true)]
+    private static extern int LinuxSetSockOpt(int sockfd, int level, int optname, byte[] optval, int optlen);
 
     /// <summary>Поднят ли наш TUN-адаптер (движок туннеля сейчас перехватывает трафик).</summary>
     public static bool TunnelActive() => Snapshot().TunnelActive;

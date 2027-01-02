@@ -4,6 +4,7 @@ using System.Text;
 using NetZapret.Core;
 using NetZapret.Core.Connections;
 using NetZapret.Core.Diagnostics;
+using NetZapret.Core.Ipc;
 using NetZapret.Core.Mods;
 using NetZapret.Core.Rules;
 using NetZapret.Proxy;
@@ -76,8 +77,12 @@ public static class Doctor
 
         public DoctorContext()
         {
-            InstallDir = Path.GetFullPath(".");
-            IncompleteInstall = InstallRoot.IsIncomplete(InstallDir);
+            InstallDir = OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(AppPaths.ProgramDirectory)
+                ? Path.GetFullPath(AppPaths.ProgramDirectory)
+                : Path.GetFullPath(".");
+            IncompleteInstall = !string.IsNullOrWhiteSpace(AppPaths.ConfigDirectory)
+                ? !File.Exists(AppPaths.ConfigPath("rules.yaml"))
+                : InstallRoot.IsIncomplete(InstallDir);
             State = SupervisorState.Load(SupervisorState.DefaultPath);
             SupervisorAlive = State is not null && State.IsSupervisorAlive();
             Ours = SupervisorAlive
@@ -233,6 +238,24 @@ public static class Doctor
 
     private static IReadOnlyList<DoctorCheck> Elevation()
     {
+        if (OperatingSystem.IsLinux())
+        {
+            var socketPath = DaemonProtocol.DefaultSocketPath;
+            bool reachable = false;
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                var client = new DaemonIpcClient(socketPath);
+                _ = Task.Run(() => client.PingAsync(TimeSpan.FromSeconds(2), cts.Token)).GetAwaiter().GetResult();
+                reachable = true;
+            }
+            catch (Exception)
+            {
+            }
+
+            return FormatLinuxElevation(Environment.IsPrivilegedProcess, reachable, socketPath);
+        }
+
         bool elevated;
         if (OperatingSystem.IsWindows())
         {
@@ -241,7 +264,6 @@ public static class Doctor
         }
         else
         {
-            // На не-Windows WindowsIdentity недоступен; проверяем привилегии процесса через штатный API .NET.
             elevated = Environment.IsPrivilegedProcess;
         }
 
@@ -251,6 +273,31 @@ public static class Doctor
                 ? Ok("Администратор: доступны TUN, winws2 и наблюдение.")
                 : UserBad("Обычные права. Окно должно запускаться от администратора — "
                     + "иначе не поставить драйвер перехвата и не поднять TUN."),
+        ];
+    }
+
+    internal static IReadOnlyList<DoctorCheck> FormatLinuxElevation(bool isRoot, bool daemonReachable, string socketPath)
+    {
+        if (daemonReachable)
+        {
+            return
+            [
+                Ok($"Демон netzapretd отвечает по сокету {socketPath} — окно и nz работают без root."),
+            ];
+        }
+
+        if (isRoot)
+        {
+            return
+            [
+                Ok("Запущено с правами root: доступны TUN, nfqws2 и nftables."),
+            ];
+        }
+
+        return
+        [
+            UserBad($"Демон netzapretd не отвечает по сокету {socketPath}. "
+                + "Запустите службу (sudo systemctl start netzapretd) и проверьте, что пользователь состоит в группе netzapret."),
         ];
     }
 
@@ -724,10 +771,26 @@ public static class Doctor
 
         var lines = new List<DoctorCheck> { Ok($"Установка: {paths.Root}") };
 
-        lines.Add(File.Exists(paths.ExecutablePath)
-            ? Ok("winws2.exe на месте.")
-            : Bad($"winws2.exe не найден: {paths.ExecutablePath}. Возможно, антивирус увёз "
-                + "его в карантин — WinDivert рядом с ним помечается как RiskTool."));
+        if (OperatingSystem.IsLinux())
+        {
+            var nfqws2 = paths.Nfqws2ExecutablePath;
+            lines.Add(File.Exists(nfqws2)
+                ? Ok($"nfqws2 на месте: {nfqws2}.")
+                : Bad($"nfqws2 не найден: {nfqws2}. Установите движки через tools/linux/setup-engines.sh."));
+
+            var nftPath = new[] { "/usr/sbin/nft", "/sbin/nft", "/usr/bin/nft", "/bin/nft" }
+                .FirstOrDefault(File.Exists);
+            lines.Add(nftPath is not null
+                ? Ok($"nftables на месте: {nftPath}.")
+                : Bad("Утилита nft не найдена — установите пакет nftables (например, sudo apt install nftables)."));
+        }
+        else
+        {
+            lines.Add(File.Exists(paths.ExecutablePath)
+                ? Ok("winws2.exe на месте.")
+                : Bad($"winws2.exe не найден: {paths.ExecutablePath}. Возможно, антивирус увёз "
+                    + "его в карантин — WinDivert рядом с ним помечается как RiskTool."));
+        }
 
         try
         {
@@ -780,7 +843,7 @@ public static class Doctor
         {
             var ours = new HashSet<int>(context.Ours);
             ours.UnionWith(ReadKnownEnginePids());
-            var others = OtherBypassScan.Find(ours, Directory.GetCurrentDirectory());
+            var others = OtherBypassScan.Find(ours, context.InstallDir);
 
             if (others.Count == 0)
             {
@@ -824,7 +887,7 @@ public static class Doctor
             // sing-box при перезапуске с новым PID не попадал в «Другие VPN-клиенты» (NZ-6AB1F0, 20.12).
             var ours = new HashSet<int>(context.Ours);
             ours.UnionWith(ReadKnownEnginePids());
-            var clients = OtherVpnScan.Clients(ours, Directory.GetCurrentDirectory());
+            var clients = OtherVpnScan.Clients(ours, context.InstallDir);
             var tunnels = OtherVpnScan.Tunnels(new SingBoxOptions().TunInterfaceName);
             var names = string.Join(", ", clients.Select(c => c.Name));
 
@@ -1145,7 +1208,13 @@ public static class Doctor
 
         var checks = new List<DoctorCheck>();
 
-        if (needsApplist && activePreset is not null && WinwsCommandLine.HasConntrackDisabled(activePreset))
+        if (needsApplist && OperatingSystem.IsLinux())
+        {
+            checks.Add(Warn("На Linux движок nfqws2 (bol-van/zapret2) не поддерживает фильтр по процессам (--applist): "
+                + "правила десинка по программам («напрямую» и свой рецепт) будут пропущены. "
+                + "Для VPN в режимах «Туннель» и «Гибрид» правила sing-box по программам работают нативно."));
+        }
+        else if (needsApplist && activePreset is not null && WinwsCommandLine.HasConntrackDisabled(activePreset))
         {
             checks.Add(Warn($"В выбранном пресете «{activePreset.Name}» выключен conntrack (--ctrack-disable): "
                 + "правила десинка по программам (--applist) не применятся. Выберите другой пресет на вкладке «Десинк»."));
@@ -1913,7 +1982,9 @@ public static class Doctor
     {
         try
         {
-            var installRoot = Directory.GetCurrentDirectory();
+            var installRoot = OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(AppPaths.ProgramDirectory)
+                ? Path.GetFullPath(AppPaths.ProgramDirectory)
+                : Directory.GetCurrentDirectory();
             var strays = FindOrphanProcesses(
                 ProcessSnapshot.List,
                 ReadKnownEnginePids,
@@ -1942,8 +2013,9 @@ public static class Doctor
                         + "pnputil /remove-device, и запустите движки заново.")];
             }
 
+            var interceptor = OperatingSystem.IsLinux() ? "TUN-адаптер и nftables" : "TUN-адаптер и WinDivert";
             return [Bad($"Движки без присмотра: {string.Join(", ", strays)}. Они держат "
-                    + "TUN-адаптер и WinDivert, и новый движок не поднимется — он будет "
+                    + $"{interceptor}, и новый движок не поднимется — он будет "
                     + "числиться запущенным и не отвечать. Остановите движки и запустите "
                     + "заново: запуск из окна убирает такие сам.")];
         }
@@ -2005,7 +2077,7 @@ public static class Doctor
         Func<int, string?>? getCommandLine = null)
     {
         var watched = new HashSet<string>(
-            ["sing-box", "winws2", "winws", "dnscrypt-proxy", "tg-ws-proxy"],
+            ["sing-box", "winws2", "winws", "nfqws2", "dnscrypt-proxy", "tg-ws-proxy"],
             StringComparer.OrdinalIgnoreCase);
 
         bool IsTempProbe(ProcessSnapshot.ProcessEntry p) =>

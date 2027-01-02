@@ -631,7 +631,8 @@ async Task<int> Watch(List<string> options, CancellationToken token)
     catch (Exception ex)
     {
         Console.Error.WriteLine("наблюдение не началось: " + LogSecrets.Scrub(ex.GetBaseException().Message));
-        Console.Error.WriteLine("сессии ETW нужны права администратора — запустите nz из терминала администратора.");
+        if (OperatingSystem.IsWindows())
+            Console.Error.WriteLine("сессии ETW нужны права администратора — запустите nz из терминала администратора.");
         return 1;
     }
 

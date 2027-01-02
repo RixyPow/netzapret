@@ -398,6 +398,28 @@ public sealed class ClashApi : IDisposable
         }
     }
 
+    /// <summary>Читает полный JSON активных соединений <c>GET /connections</c> (для наблюдения на Linux).</summary>
+    public async Task<string?> ReadConnectionsJsonAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(TimeSpan.FromSeconds(5));
+
+            using var response = await SendAsync(
+                HttpMethod.Get, $"{Root}/connections", null, limit.Token).ConfigureAwait(false);
+
+            if (!response.IsSuccessStatusCode)
+                return null;
+
+            return await response.Content.ReadAsStringAsync(limit.Token).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     /// <summary>
     /// Закрывает все текущие соединения движка (<c>DELETE /connections</c>);
     /// <c>true</c> — движок принял запрос.

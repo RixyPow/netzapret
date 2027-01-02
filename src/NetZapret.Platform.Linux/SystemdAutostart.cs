@@ -41,9 +41,16 @@ public sealed record SystemdUnitOptions
     /// <summary>Пауза перед перезапуском после сбоя (<c>RestartSec=</c>).</summary>
     public string RestartSec { get; init; } = "3";
 
-    /// <summary>Минимальный набор Linux capabilities для TUN, NFQUEUE и чтения <c>/proc</c>.</summary>
+    /// <summary>Минимальный набор Linux capabilities, передаваемых дочерним процессам.</summary>
     public IReadOnlyList<string> AmbientCapabilities { get; init; } =
         ["CAP_NET_ADMIN", "CAP_NET_RAW", "CAP_DAC_READ_SEARCH"];
+
+    /// <summary>
+    /// Верхняя граница capabilities службы (<c>CapabilityBoundingSet=</c>): включает
+    /// <c>CAP_SETUID</c>/<c>CAP_SETGID</c> для штатного сброса прав внутри <c>nfqws2 --uid</c>.
+    /// </summary>
+    public IReadOnlyList<string> CapabilityBoundingSet { get; init; } =
+        ["CAP_NET_ADMIN", "CAP_NET_RAW", "CAP_DAC_READ_SEARCH", "CAP_SETUID", "CAP_SETGID"];
 }
 
 /// <summary>
@@ -130,6 +137,13 @@ public sealed class SystemdAutostart : IPlatformAutostart
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
+        var boundingCaps = (options.CapabilityBoundingSet.Count > 0 ? options.CapabilityBoundingSet : caps)
+            .Where(c => !string.IsNullOrWhiteSpace(c))
+            .Select(c => RequireSingleLine(c, nameof(options.CapabilityBoundingSet)))
+            .Concat(caps)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
         var sb = new StringBuilder(768);
 
         sb.Append("[Unit]\n");
@@ -152,14 +166,14 @@ public sealed class SystemdAutostart : IPlatformAutostart
             sb.Append($"User={RequireSingleLine(options.User, nameof(options.User))}\n");
 
         sb.Append($"Group={group}\n");
+        sb.Append("UMask=0007\n");
         sb.Append($"RuntimeDirectory={runtimeDir}\n");
         sb.Append($"RuntimeDirectoryMode={runtimeMode}\n");
 
         if (caps.Count > 0)
         {
-            var capList = string.Join(' ', caps);
-            sb.Append($"AmbientCapabilities={capList}\n");
-            sb.Append($"CapabilityBoundingSet={capList}\n");
+            sb.Append($"AmbientCapabilities={string.Join(' ', caps)}\n");
+            sb.Append($"CapabilityBoundingSet={string.Join(' ', boundingCaps)}\n");
         }
 
         sb.Append('\n');
