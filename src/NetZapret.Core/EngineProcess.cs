@@ -56,10 +56,39 @@ public sealed class OsEngineProcess(Process process) : IEngineProcess
 /// <summary>Как поднимается движок по описанию запуска.</summary>
 public static class EngineLauncher
 {
+    private static readonly AsyncLocal<Func<object, ProcessStartInfo, IEngineProcess?>?> Scoped = new();
+    private static Func<object, ProcessStartInfo, IEngineProcess?> _start = StartProcess;
+
     /// <summary>Запуск движка; <c>null</c> — не запустился. По умолчанию — процесс ОС.</summary>
-    public static Func<object, ProcessStartInfo, IEngineProcess?> Start { get; set; } = StartProcess;
+    public static Func<object, ProcessStartInfo, IEngineProcess?> Start
+    {
+        get => Scoped.Value ?? _start;
+        set => _start = value ?? StartProcess;
+    }
 
     /// <summary>Штатный запуск процессом ОС.</summary>
     public static IEngineProcess? StartProcess(object owner, ProcessStartInfo startInfo) =>
         Process.Start(startInfo) is { } process ? new OsEngineProcess(process) : null;
+
+    /// <summary>
+    /// Временная подмена запуска движков в рамках текущего асинхронного контекста
+    /// (безопасно для параллельных тестов).
+    /// </summary>
+    internal static IDisposable UseScope(Func<object, ProcessStartInfo, IEngineProcess?> start)
+    {
+        var previous = Scoped.Value;
+        Scoped.Value = start;
+        return new ScopeRestore(previous);
+    }
+
+    private sealed class ScopeRestore(Func<object, ProcessStartInfo, IEngineProcess?>? previous) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                Scoped.Value = previous;
+        }
+    }
 }

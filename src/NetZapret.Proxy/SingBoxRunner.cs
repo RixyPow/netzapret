@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net.Sockets;
+using NetZapret.Core;
 using NetZapret.Core.Diagnostics;
 
 namespace NetZapret.Proxy;
@@ -24,7 +25,7 @@ public sealed class SingBoxRunner : IAsyncDisposable
     private readonly string _executablePath;
     private readonly string _configPath;
     private readonly object _sync = new();
-    private Process? _process;
+    private IEngineProcess? _process;
     private int? _registeredPid;
     private bool _disposed;
 
@@ -68,7 +69,7 @@ public sealed class SingBoxRunner : IAsyncDisposable
     /// <returns><c>true</c>, если инбаунд ответил до истечения таймаута.</returns>
     public async Task<bool> StartAsync(int readinessPort, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        Process? previous = null;
+        IEngineProcess? previous = null;
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -96,7 +97,7 @@ public sealed class SingBoxRunner : IAsyncDisposable
             // нечитаемый канал Windows (4 КБ) способен подвесить дочерний процесс.
         };
 
-        var started = Process.Start(startInfo)
+        var started = EngineLauncher.Start(this, startInfo)
             ?? throw new InvalidOperationException($"Не удалось запустить {_executablePath}.");
 
         lock (_sync)
@@ -137,7 +138,7 @@ public sealed class SingBoxRunner : IAsyncDisposable
         }
     }
 
-    private async Task<bool> WaitForPortAsync(Process process, int port, TimeSpan timeout, CancellationToken cancellationToken)
+    private async Task<bool> WaitForPortAsync(IEngineProcess process, int port, TimeSpan timeout, CancellationToken cancellationToken)
     {
         // Если пробный sing-box упал сразу после запуска (невалидный ключ/порт занят),
         // отменяем текущий TCP-connect и задержку опроса немедленно, не выжидая 500+200 мс.
@@ -218,7 +219,7 @@ public sealed class SingBoxRunner : IAsyncDisposable
 
     public async Task StopAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
-        Process? proc;
+        IEngineProcess? proc;
         lock (_sync)
         {
             proc = _process;
@@ -262,7 +263,7 @@ public sealed class SingBoxRunner : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        Process? proc;
+        IEngineProcess? proc;
         lock (_sync)
         {
             if (_disposed)

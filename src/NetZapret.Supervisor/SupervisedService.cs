@@ -69,7 +69,15 @@ public abstract class SupervisedService : IDisposable
     /// <summary>Собственный лимит ожидания готовности службы; <c>null</c> — общий лимит супервизора.</summary>
     public virtual TimeSpan? ReadinessTimeout => null;
 
-    protected Process? Process { get; set; }
+    /// <summary>Запущенный экземпляр движка (процесс ОС или хост-заглушка через <see cref="EngineLauncher"/>).</summary>
+    protected IEngineProcess? EngineProcess { get; set; }
+
+    /// <summary>Нативный процесс ОС, если движок запущен через <see cref="OsEngineProcess"/>.</summary>
+    protected Process? Process
+    {
+        get => (EngineProcess as OsEngineProcess)?.Process;
+        set => EngineProcess = value is null ? null : new OsEngineProcess(value);
+    }
 
     /// <summary>
     /// Куда складывать вывод службы. Если не задан, вывод отбрасывается,
@@ -116,8 +124,11 @@ public abstract class SupervisedService : IDisposable
         TimeSpan.FromMilliseconds(1500),
     ];
 
-    /// <summary>Точка подмены запуска дочернего процесса для модульных тестов.</summary>
-    internal Func<ProcessStartInfo, Process?> StartProcessFunc { get; init; } = static info => Process.Start(info);
+    /// <summary>Точка подмены запуска дочернего процесса ОС для модульных тестов.</summary>
+    internal Func<ProcessStartInfo, Process?>? StartProcessFunc { get; init; }
+
+    /// <summary>Точка подмены запуска движка через <see cref="IEngineProcess"/> для модульных тестов.</summary>
+    internal Func<ProcessStartInfo, IEngineProcess?>? StartEngineProcessFunc { get; init; }
 
     /// <summary>Сколько ждать выхода процесса после принудительного <see cref="Process.Kill(bool)"/>.</summary>
     internal TimeSpan KillWaitTimeout { get; set; } = TimeSpan.FromSeconds(5);
@@ -165,7 +176,7 @@ public abstract class SupervisedService : IDisposable
     /// </summary>
     internal Action? OnProcessStarted { get; set; }
 
-    public int? ProcessId => Process is { HasExited: false } ? Process.Id : null;
+    public int? ProcessId => EngineProcess is { HasExited: false } ? EngineProcess.Id : null;
 
     public DateTimeOffset? StartedAt { get; private set; }
 
@@ -215,7 +226,7 @@ public abstract class SupervisedService : IDisposable
     public virtual bool KeepsProbesOut => false;
 
     /// <summary>Процесс существует и не завершился.</summary>
-    public bool IsProcessAlive => Process is { HasExited: false };
+    public bool IsProcessAlive => EngineProcess is { HasExited: false };
 
     /// <summary>
     /// Функциональная проверка: слушается ли порт, отвечает ли API.
@@ -334,8 +345,8 @@ public abstract class SupervisedService : IDisposable
                 return started;
             }
 
-            Process?.Dispose();
-            Process = null;
+            EngineProcess?.Dispose();
+            EngineProcess = null;
             StartedAt = null;
             StartedAtTicks = null;
         }
@@ -405,7 +416,11 @@ public abstract class SupervisedService : IDisposable
         {
             try
             {
-                Process = StartProcessFunc(startInfo);
+                EngineProcess = StartEngineProcessFunc is { } customEngine
+                    ? customEngine(startInfo)
+                    : StartProcessFunc is { } customOs
+                        ? (customOs(startInfo) is { } osProc ? new OsEngineProcess(osProc) : null)
+                        : EngineLauncher.Start(this, startInfo);
                 break;
             }
             catch (Win32Exception ex) when (IsTransientStartError(ex)
@@ -425,7 +440,7 @@ public abstract class SupervisedService : IDisposable
             }
         }
 
-        if (Process is null)
+        if (EngineProcess is null)
         {
             LastError = "процесс не запустился";
             LastErrorCode = EngineErrors.StartFailed;
@@ -434,14 +449,15 @@ public abstract class SupervisedService : IDisposable
 
         // Включаем в задание сразу после запуска: если супервизор умрёт
         // аварийно, система погасит движок вместе с ним.
-        Job?.Assign(Process);
+        if (Process is { } nativeProcess)
+            Job?.Assign(nativeProcess);
 
         // Отметка начала запуска в журнале службы: RollingLog сменяет файл по размеру,
         // а не по запуску, и без отметки в длинном журнале старт текущей сессии
         // пропадает в вырезанной середине отчёта (SupportReport.ExcerptForLog).
         // Формат LaunchMarker держится без префиксного времени, так как дата уже внутри баннера
         // и на этот префикс опираются ExcerptForLog, TgProxyReport и EngineErrors.
-        RecordOutput($"{LaunchMarker}{Name} (PID {Process.Id}, {DateTime.Now:yyyy-MM-dd HH:mm:ss}) ===");
+        RecordOutput($"{LaunchMarker}{Name} (PID {EngineProcess.Id}, {DateTime.Now:yyyy-MM-dd HH:mm:ss}) ===");
 
         // Создаём сигнал готовности до запуска насосов вывода, чтобы не пропустить
         // маркер готовности, пришедший с первой же строкой процесса.
@@ -453,8 +469,8 @@ public abstract class SupervisedService : IDisposable
         // в stdout — служба при этом выглядит живой и проходит проверку порта.
         var pumps = new[]
         {
-            StartOutputPump(Process.StandardOutput),
-            StartOutputPump(Process.StandardError),
+            StartOutputPump(EngineProcess.StandardOutput),
+            StartOutputPump(EngineProcess.StandardError),
         };
 
         StartedAt = DateTimeOffset.Now;
@@ -468,7 +484,7 @@ public abstract class SupervisedService : IDisposable
         using var waitExitCts = new CancellationTokenSource();
         using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
-        _ = Process.WaitForExitAsync(waitExitCts.Token).ContinueWith(
+        _ = EngineProcess.WaitForExitAsync(waitExitCts.Token).ContinueWith(
             static (t, state) =>
             {
                 if (t.IsCompletedSuccessfully)
@@ -499,7 +515,7 @@ public abstract class SupervisedService : IDisposable
                     {
                     }
 
-                    int exitCode = Process.ExitCode;
+                    int exitCode = EngineProcess.ExitCode;
                     LastExitCode = exitCode;
                     RefreshExitDiagnosis(exitCode, _fatal);
                     return (false, true);
@@ -595,7 +611,7 @@ public abstract class SupervisedService : IDisposable
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        if (Process is null)
+        if (EngineProcess is null)
         {
             StartedAt = null;
             StartedAtTicks = null;
@@ -609,12 +625,12 @@ public abstract class SupervisedService : IDisposable
             // и фоновый перебор успевает списать Connection refused в промахи всей подписке (NZ-4B40E9, 17.12).
             OnStopping();
 
-            bool wasAlive = !Process.HasExited;
+            bool wasAlive = !EngineProcess.HasExited;
             ConsoleInterrupt.StopResult? gentle = null;
             try
             {
-                if (wasAlive)
-                    gentle = await StopGentlyDetailedAsync(Process, cancellationToken).ConfigureAwait(false);
+                if (wasAlive && Process is { } nativeToStop)
+                    gentle = await StopGentlyDetailedAsync(nativeToStop, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -628,10 +644,10 @@ public abstract class SupervisedService : IDisposable
             if (wasAlive && UsesGentleStop && stoppedGently && LogGentleStopSuccess)
                 Note($"остановлен штатно (Ctrl+C) за {gentle!.ElapsedMs} мс");
 
-            if (!stoppedGently && !Process.HasExited)
+            if (!stoppedGently && !EngineProcess.HasExited)
             {
-                int pid = Process.Id;
-                string procName = TryGetProcessName(Process);
+                int pid = EngineProcess.Id;
+                string procName = Process is { } nativeProc ? TryGetProcessName(nativeProc) : string.Empty;
 
                 if (wasAlive && UsesGentleStop)
                 {
@@ -641,10 +657,10 @@ public abstract class SupervisedService : IDisposable
 
                 try
                 {
-                    if (KillProcessAction is { } killAction)
-                        killAction(Process);
+                    if (KillProcessAction is { } killAction && Process is { } nativeToKill)
+                        killAction(nativeToKill);
                     else
-                        Process.Kill(entireProcessTree: true);
+                        EngineProcess.Kill(entireProcessTree: true);
                 }
                 catch (InvalidOperationException)
                 {
@@ -657,11 +673,11 @@ public abstract class SupervisedService : IDisposable
                     Note($"принудительное завершение (Kill) для PID {pid} вернуло Win32 {ex.NativeErrorCode}: {ex.Message}");
                 }
 
-                if (!SafeHasExited(Process))
+                if (!SafeHasExited(EngineProcess))
                 {
                     try
                     {
-                        await Process.WaitForExitAsync(CancellationToken.None)
+                        await EngineProcess.WaitForExitAsync(CancellationToken.None)
                             .WaitAsync(KillWaitTimeout)
                             .ConfigureAwait(false);
                     }
@@ -671,7 +687,7 @@ public abstract class SupervisedService : IDisposable
                         // (завис в драйвере ядра Windows, например Wintun/PnP — отчёт NZ-9B362D, 27.12),
                         // запоминаем его PID, чтобы супервизор не крутил холостые перезапуски
                         // поверх заблокированного файла кэша и адаптера TUN.
-                        if (!SafeHasExited(Process))
+                        if (!SafeHasExited(EngineProcess))
                             RecordStuckProcess(pid, procName);
                     }
                     catch (Win32Exception)
@@ -688,8 +704,8 @@ public abstract class SupervisedService : IDisposable
         }
         finally
         {
-            Process?.Dispose();
-            Process = null;
+            EngineProcess?.Dispose();
+            EngineProcess = null;
             StartedAt = null;
             StartedAtTicks = null;
             OnStopped();
@@ -737,7 +753,7 @@ public abstract class SupervisedService : IDisposable
     /// </remarks>
     internal int? RecordUnexpectedExit()
     {
-        var process = Process;
+        var process = EngineProcess;
         if (process is null)
             return null;
 
@@ -820,7 +836,7 @@ public abstract class SupervisedService : IDisposable
         catch (Exception) { return string.Empty; }
     }
 
-    private static bool SafeHasExited(Process process)
+    private static bool SafeHasExited(IEngineProcess process)
     {
         try { return process.HasExited; }
         catch (Win32Exception) { return false; }
