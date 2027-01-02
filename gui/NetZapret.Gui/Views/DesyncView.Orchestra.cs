@@ -135,6 +135,7 @@ public partial class DesyncView
 
         OrchDirectSwitch.IsChecked = settings.OrchestraDirectBypass;
         OrchWindowSwitch.IsChecked = settings.OrchestraWindowRestore;
+        OrchMediaUdpSwitch.IsChecked = settings.OrchestraPinMediaUdp;
         OrchGameUdpSwitch.IsChecked = settings.OrchestraGameUdp;
 
         UpdateOrchestraTimer();
@@ -220,6 +221,27 @@ public partial class DesyncView
         }
     }
 
+    private void OnOrchestraMediaUdpToggle(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var settings = AppSettings.Load(AppSettings.DefaultPath);
+            var next = settings with { OrchestraPinMediaUdp = !settings.OrchestraPinMediaUdp };
+            next.Save(AppSettings.DefaultPath);
+            OrchMediaUdpSwitch.IsChecked = next.OrchestraPinMediaUdp;
+            OrchestraStatus.Text = next.OrchestraPinMediaUdp
+                ? "Быстрый старт YouTube QUIC и голоса Discord включён. Действует со следующего запуска движков."
+                : "Быстрый старт YouTube QUIC и голоса Discord выключен — голос и QUIC подберёт сам оркестратор. Действует со следующего запуска движков.";
+            this.Offer(next.OrchestraPinMediaUdp
+                ? "Быстрый QUIC/голос оркестратора включён"
+                : "Быстрый QUIC/голос оркестратора выключен");
+        }
+        catch (Exception ex)
+        {
+            OrchestraStatus.Text = "Не удалось записать выбор: " + ex.GetBaseException().Message;
+        }
+    }
+
     private void OnOrchestraGameUdpToggle(object sender, RoutedEventArgs e)
     {
         try
@@ -247,15 +269,24 @@ public partial class DesyncView
 
         _lastOrchParamsSide = side;
 
+        Grid.SetRow(OrchDirectTile, 0);
+        Grid.SetColumn(OrchDirectTile, 0);
+        Grid.SetColumnSpan(OrchDirectTile, side ? 1 : 3);
+
         Grid.SetRow(OrchWindowTile, side ? 0 : 1);
         Grid.SetColumn(OrchWindowTile, side ? 2 : 0);
         Grid.SetColumnSpan(OrchWindowTile, side ? 1 : 3);
-        Grid.SetColumnSpan(OrchDirectTile, side ? 1 : 3);
         OrchWindowTile.Margin = new Thickness(0, side ? 0 : 12, 0, 0);
 
-        Grid.SetRow(OrchGameUdpTile, side ? 1 : 2);
-        Grid.SetColumn(OrchGameUdpTile, 0);
-        Grid.SetColumnSpan(OrchGameUdpTile, 3);
+        Grid.SetRow(OrchMediaUdpTile, side ? 1 : 2);
+        Grid.SetColumn(OrchMediaUdpTile, 0);
+        Grid.SetColumnSpan(OrchMediaUdpTile, side ? 1 : 3);
+        OrchMediaUdpTile.Margin = new Thickness(0, 12, 0, 0);
+
+        Grid.SetRow(OrchGameUdpTile, side ? 1 : 3);
+        Grid.SetColumn(OrchGameUdpTile, side ? 2 : 0);
+        Grid.SetColumnSpan(OrchGameUdpTile, side ? 1 : 3);
+        OrchGameUdpTile.Margin = new Thickness(0, 12, 0, 0);
     }
 
     private void OnOrchestraRefresh(object sender, RoutedEventArgs e) =>

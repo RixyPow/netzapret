@@ -1694,6 +1694,7 @@ public static class SupervisorHost
             SingBoxShieldAppListPath = singBoxShieldPath,
             WarpEnabled = settings.WarpEnabled,
             IncludeGameUdp = settings.OrchestraGameUdp,
+            PinMediaUdp = settings.OrchestraPinMediaUdp,
             IncludeDnsPool = includeDnsPool,
             TorrentApps = settings.OrchestraTorrentApps,
             ExcludeList = exclude,
@@ -1713,6 +1714,7 @@ public static class SupervisorHost
 
         Console.WriteLine(
             $"Оркестратор десинка: база {dbPath}, аргументов {built.Count}, "
+            + $"быстрый QUIC/голос={(settings.OrchestraPinMediaUdp ? "да" : "нет")}, "
             + $"игровой UDP={(settings.OrchestraGameUdp ? "да" : "нет")}, "
             + $"DNS 53={(includeDnsPool ? "да" : "нет")}, "
             + $"WN_DIRECT={(settings.OrchestraDirectBypass ? "1" : "0")}, "

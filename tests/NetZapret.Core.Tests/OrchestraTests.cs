@@ -84,6 +84,7 @@ public sealed class OrchestraTests : IDisposable
         {
             DesyncEngine = DesyncEngineMode.Orchestra,
             OrchestraGameUdp = true,
+            OrchestraPinMediaUdp = false,
             OrchestraDirectBypass = false,
             OrchestraWindowRestore = false,
             OrchestraTorrentApps = ["qbittorrent.exe", "transmission.exe"],
@@ -92,6 +93,7 @@ public sealed class OrchestraTests : IDisposable
         var profile = NetworkProfileSettings.FromSettings(src);
         Assert.Equal(DesyncEngineMode.Orchestra, profile.DesyncEngine);
         Assert.True(profile.OrchestraGameUdp);
+        Assert.False(profile.OrchestraPinMediaUdp);
         Assert.False(profile.OrchestraDirectBypass);
         Assert.False(profile.OrchestraWindowRestore);
         Assert.Equal(["qbittorrent.exe", "transmission.exe"], profile.OrchestraTorrentApps);
@@ -100,6 +102,7 @@ public sealed class OrchestraTests : IDisposable
         var applied = profile.ApplyTo(new AppSettings());
         Assert.Equal(DesyncEngineMode.Orchestra, applied.DesyncEngine);
         Assert.True(applied.OrchestraGameUdp);
+        Assert.False(applied.OrchestraPinMediaUdp);
         Assert.False(applied.OrchestraDirectBypass);
         Assert.False(applied.OrchestraWindowRestore);
         Assert.Equal(["qbittorrent.exe", "transmission.exe"], applied.OrchestraTorrentApps);
@@ -112,6 +115,7 @@ public sealed class OrchestraTests : IDisposable
         {
             DesyncEngine = DesyncEngineMode.Preset,
             OrchestraGameUdp = false,
+            OrchestraPinMediaUdp = true,
             OrchestraDirectBypass = true,
             OrchestraWindowRestore = true,
         };
@@ -120,6 +124,7 @@ public sealed class OrchestraTests : IDisposable
         {
             DesyncEngine = DesyncEngineMode.Orchestra,
             OrchestraGameUdp = true,
+            OrchestraPinMediaUdp = false,
             OrchestraDirectBypass = false,
             OrchestraWindowRestore = false,
         };
@@ -130,16 +135,19 @@ public sealed class OrchestraTests : IDisposable
         var diff = PendingChangesDiff.Compute(runningSnap, currentSnap);
         Assert.Contains(diff, i => i.Key == "desync.engine_mode");
         Assert.Contains(diff, i => i.Key == "desync.orchestra_game_udp");
+        Assert.Contains(diff, i => i.Key == "desync.orchestra_pin_media_udp");
         Assert.Contains(diff, i => i.Key == "desync.orchestra_direct");
         Assert.Contains(diff, i => i.Key == "desync.orchestra_window");
 
         var revertedMode = PendingChangesDiff.RevertOne(runningSnap, currentSnap, "desync.engine_mode").Settings;
         Assert.Equal(DesyncEngineMode.Preset, revertedMode.DesyncEngine);
         Assert.True(revertedMode.OrchestraGameUdp);
+        Assert.False(revertedMode.OrchestraPinMediaUdp);
 
         var revertedAll = PendingChangesDiff.RevertAll(runningSnap, currentSnap).Settings;
         Assert.Equal(DesyncEngineMode.Preset, revertedAll.DesyncEngine);
         Assert.False(revertedAll.OrchestraGameUdp);
+        Assert.True(revertedAll.OrchestraPinMediaUdp);
         Assert.True(revertedAll.OrchestraDirectBypass);
         Assert.True(revertedAll.OrchestraWindowRestore);
     }
@@ -183,10 +191,42 @@ public sealed class OrchestraTests : IDisposable
         }
 
         Assert.NotNull(OrchestraCatalog.Find(OrchestraCatalog.PoolTls, "pass"));
+        Assert.NotNull(OrchestraCatalog.Find(OrchestraCatalog.PoolTls, "seqovl_4pda"));
         Assert.NotNull(OrchestraCatalog.Find(OrchestraCatalog.PoolTls, "wssize_1_1_multidisorder_complex"));
         Assert.NotNull(OrchestraCatalog.Find(OrchestraCatalog.PoolTls, "wssize_1_1_multisplit_complex"));
+        Assert.NotNull(OrchestraCatalog.Find(OrchestraCatalog.PoolTls, "fake_multisplit_google"));
+        Assert.NotNull(OrchestraCatalog.Find(OrchestraCatalog.PoolQuic, "quic_google2_upgrade"));
         Assert.NotNull(OrchestraCatalog.Find(OrchestraCatalog.PoolQuic, "drop"));
         Assert.NotNull(OrchestraCatalog.Find(OrchestraCatalog.PoolDns, "drop"));
+    }
+
+    [Fact]
+    public void Catalog_DeclaresEveryBlobUsedByRecipeCatalog()
+    {
+        // Защита от регрессии (замер 02.01.2027): в режиме оркестратора ручные рецепты
+        // из «Маршрутов» проверяют наличие своих образцов через CreateSyntheticPreset.
+        // Если образец RecipeCatalog (например tls_steam_chat) не объявлен в OrchestraCatalog.Blobs,
+        // пользовательский рецепт молча отбрасывается.
+        var declared = OrchestraCatalog.Blobs.Select(b => b.Name).ToHashSet(StringComparer.Ordinal);
+        var blobPattern = new Regex(@"(?:blob|seqovl_pattern)=([A-Za-z0-9_]+)");
+        var dynamicBlobs = new HashSet<string>(StringComparer.Ordinal) { "cloned_hello" };
+
+        var missing = new List<string>();
+        foreach (var recipe in RecipeCatalog.All)
+        {
+            foreach (var step in recipe.Steps)
+            {
+                foreach (Match m in blobPattern.Matches(step))
+                {
+                    var name = m.Groups[1].Value;
+                    if (!dynamicBlobs.Contains(name) && !declared.Contains(name))
+                        missing.Add($"{recipe.Id}: {name}");
+                }
+            }
+        }
+
+        Assert.True(missing.Count == 0,
+            "В OrchestraCatalog.Blobs отсутствуют образцы из RecipeCatalog:\n  " + string.Join("\n  ", missing));
     }
 
     [Fact]
@@ -247,12 +287,17 @@ public sealed class OrchestraTests : IDisposable
         int idxSingBox = args.FindIndex(a => a == "--name=NetZapret: sing-box мимо оркестратора");
         int idxShield = args.FindIndex(a => a == "--name=NetZapret: не трогать");
         int idxOwn = args.FindIndex(a => a == "--name=NetZapret: multidisorder");
+        int idxPinYtQuic = args.FindIndex(a => a == "--name=NetZapret: оркестратор — быстрый YouTube QUIC");
+        int idxPinVoice = args.FindIndex(a => a == "--name=NetZapret: оркестратор — быстрый голос Discord и STUN");
         int idxOrchTls = args.FindIndex(a => a == "--name=NetZapret: оркестратор (TLS)");
 
         Assert.True(idxWarp >= 0 && idxDoh > idxWarp && idxSingBox > idxDoh && idxShield > idxSingBox
-            && idxOwn > idxShield && idxOrchTls > idxOwn,
-            $"Нарушен порядок слоёв: WARP={idxWarp}, DoH={idxDoh}, sing-box={idxSingBox}, shield={idxShield}, own={idxOwn}, orchTLS={idxOrchTls}");
+            && idxOwn > idxShield && idxPinYtQuic > idxOwn && idxPinVoice > idxPinYtQuic && idxOrchTls > idxPinVoice,
+            $"Нарушен порядок слоёв: WARP={idxWarp}, DoH={idxDoh}, sing-box={idxSingBox}, shield={idxShield}, own={idxOwn}, pinYT={idxPinYtQuic}, pinVoice={idxPinVoice}, orchTLS={idxOrchTls}");
 
+        // При PinMediaUdp=true отдельные пулы discord/stun не дублируются (их уже перехватил Слой 4.5).
+        Assert.DoesNotContain(args, a => a.Contains("orchestra:key=discord", StringComparison.Ordinal));
+        Assert.DoesNotContain(args, a => a.Contains("orchestra:key=stun", StringComparison.Ordinal));
         // DNS-пул не должен появляться при HasSingBox = true.
         Assert.DoesNotContain(args, a => a.Contains("orchestra:key=dns", StringComparison.Ordinal));
         // Порты пробы выведены из перехвата.
@@ -261,6 +306,19 @@ public sealed class OrchestraTests : IDisposable
         var opt = WinwsOptimizer.Apply(args, zapretRoot);
         Assert.True(opt.SkippedOrchestrator);
         Assert.Equal(opt.ProfilesBefore, opt.ProfilesAfter);
+
+        // При PinMediaUdp=false быстрые секции исчезают, а пулы discord/stun возвращаются в оркестратор.
+        var pureArgs = OrchestraCommandLine.Build(new OrchestraBuildOptions
+        {
+            ZapretRoot = zapretRoot,
+            DatabasePath = dbPath,
+            SkipPassPath = skipPass,
+            ClosedIpsPath = closedIps,
+            PinMediaUdp = false,
+        });
+        Assert.DoesNotContain(pureArgs, a => a.Contains("быстрый YouTube QUIC", StringComparison.Ordinal));
+        Assert.Contains(pureArgs, a => a.Contains("orchestra:key=discord", StringComparison.Ordinal));
+        Assert.Contains(pureArgs, a => a.Contains("orchestra:key=stun", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -422,16 +480,18 @@ public sealed class OrchestraTests : IDisposable
     }
 
     [Theory]
-    [InlineData("DesyncOnly", false, false, false, false)]
-    [InlineData("DesyncWithDnsPool", false, false, false, true)]
-    [InlineData("Hybrid", true, false, false, false)]
-    [InlineData("HybridWarpGameUdp", true, true, true, false)]
+    [InlineData("DesyncOnly", false, false, false, false, true)]
+    [InlineData("DesyncPureOrchNoPin", false, false, false, false, false)]
+    [InlineData("DesyncWithDnsPool", false, false, false, true, true)]
+    [InlineData("Hybrid", true, false, false, false, true)]
+    [InlineData("HybridWarpGameUdpStress", true, true, true, false, true)]
     public void Winws2DryRun_AcceptsAllOrchestraMatricesWithZeroWarningsAndValidWinDivertFilter(
         string scenario,
         bool hasSingBox,
         bool warpEnabled,
         bool includeGameUdp,
-        bool includeDnsPool)
+        bool includeDnsPool,
+        bool pinMediaUdp)
     {
         var winws2Exe = FindWinws2Exe();
         var repoRoot = FindRepoRoot();
@@ -457,6 +517,17 @@ public sealed class OrchestraTests : IDisposable
         var tunnelServerIpPath = Path.Combine(rtDir, "vpn-ips.txt");
         File.WriteAllText(tunnelServerIpPath, "198.51.100.7\n");
 
+        // В стресс-сценарии проверяем максимальное заполнение фильтра WinDivert (38 серверов VPN + 22 подсети Riot +
+        // 3 виртуальные локалки + широкий игровой UDP), чтобы не ловить переполнение лимита BPF (error 87 в B5).
+        IReadOnlyList<IPAddress> tunnelServers = hasSingBox
+            ? (includeGameUdp
+                ? Enumerable.Range(1, 38).Select(i => IPAddress.Parse($"203.0.113.{i}")).ToList()
+                : [IPAddress.Parse("203.0.113.10"), IPAddress.Parse("203.0.113.11")])
+            : [];
+        IReadOnlyList<string> udpOff = includeGameUdp
+            ? Enumerable.Range(0, 22).Select(i => $"162.249.{i}.0/24").ToList()
+            : [];
+
         var args = OrchestraCommandLine.Build(new OrchestraBuildOptions
         {
             ZapretRoot = zapretRoot,
@@ -468,6 +539,7 @@ public sealed class OrchestraTests : IDisposable
             SingBoxShieldAppListPath = singBoxShield,
             WarpEnabled = warpEnabled,
             IncludeGameUdp = includeGameUdp,
+            PinMediaUdp = pinMediaUdp,
             IncludeDnsPool = includeDnsPool,
             ExcludeList = excludePath,
             KeepList = keepPath,
@@ -501,8 +573,9 @@ public sealed class OrchestraTests : IDisposable
                     SingBoxAppListPath = singBoxShield,
                 }
                 : null,
-            TunnelServers = hasSingBox ? [IPAddress.Parse("203.0.113.10"), IPAddress.Parse("203.0.113.11")] : [],
+            TunnelServers = tunnelServers,
             TunnelFakeRange = hasSingBox ? "198.18.0.0/15" : null,
+            UdpOff = udpOff,
             TunAddresses = hasSingBox ? [IPAddress.Parse("172.19.0.1")] : [],
             VirtualLans = LocalNetworks.VirtualLans,
         });

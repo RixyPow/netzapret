@@ -1640,6 +1640,7 @@ int OrchestraCmd(List<string> subArgs)
             var summary = NetZapret.Zapret.Orchestra.OrchestraStore.ReadSummary();
             Console.WriteLine($"движок десинка:     {OrchestraDefaults.Word(settings.DesyncEngine)}");
             Console.WriteLine($"активен сейчас:     {(settings.OrchestraActive ? "да" : "нет")}");
+            Console.WriteLine($"быстрый QUIC/голос: {(settings.OrchestraPinMediaUdp ? "вкл" : "выкл")}");
             Console.WriteLine($"игровой UDP/TCP:    {(settings.OrchestraGameUdp ? "вкл" : "выкл")}");
             Console.WriteLine($"прямой обход:       {(settings.OrchestraDirectBypass ? "вкл (WN_DIRECT=1)" : "выкл")}");
             Console.WriteLine($"возврат TCP-окна:   {(settings.OrchestraWindowRestore ? "вкл (WN_WINDOW=1)" : "выкл")}");

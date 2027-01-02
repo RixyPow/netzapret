@@ -236,6 +236,7 @@ public static partial class PendingChangesDiff
         AddBool(items, "desync.orchestra_game_udp", CategoryDesync, "Оркестратор: игровой UDP/TCP", a.OrchestraGameUdp, b.OrchestraGameUdp);
         AddBool(items, "desync.orchestra_direct", CategoryDesync, "Оркестратор: прямой обход загрузок", a.OrchestraDirectBypass, b.OrchestraDirectBypass);
         AddBool(items, "desync.orchestra_window", CategoryDesync, "Оркестратор: возврат окна (wssize)", a.OrchestraWindowRestore, b.OrchestraWindowRestore);
+        AddBool(items, "desync.orchestra_pin_media_udp", CategoryDesync, "Оркестратор: быстрый YouTube QUIC и Discord UDP", a.OrchestraPinMediaUdp, b.OrchestraPinMediaUdp);
 
         if (!Eq(a.PresetName, b.PresetName))
         {
@@ -604,6 +605,7 @@ public static partial class PendingChangesDiff
             "desync.orchestra_game_udp" => b with { OrchestraGameUdp = a.OrchestraGameUdp },
             "desync.orchestra_direct" => b with { OrchestraDirectBypass = a.OrchestraDirectBypass },
             "desync.orchestra_window" => b with { OrchestraWindowRestore = a.OrchestraWindowRestore },
+            "desync.orchestra_pin_media_udp" => b with { OrchestraPinMediaUdp = a.OrchestraPinMediaUdp },
             "desync.preset" => b with { PresetName = a.PresetName },
             "desync.game_filter" => b with { GameFilter = a.GameFilter },
             "desync.optimize" => b with { OptimizeWinws = a.OptimizeWinws },
@@ -704,6 +706,7 @@ public static partial class PendingChangesDiff
             OrchestraGameUdp = a.OrchestraGameUdp,
             OrchestraDirectBypass = a.OrchestraDirectBypass,
             OrchestraWindowRestore = a.OrchestraWindowRestore,
+            OrchestraPinMediaUdp = a.OrchestraPinMediaUdp,
             OrchestraTorrentApps = a.OrchestraTorrentApps?.ToList(),
             PresetName = a.PresetName,
             GameFilter = a.GameFilter,

@@ -32,8 +32,15 @@ public sealed record OrchestraBuildOptions
     /// <summary>Включён ли путь Cloudflare WARP (его узлам нужен фиксированный десинк выше щита <c>sing-box.exe</c>).</summary>
     public bool WarpEnabled { get; init; }
 
-    /// <summary>Включать ли широкие пулы <c>unknown</c> (игровой UDP 1–65535) и <c>tcp_other</c> (TCP 444–65535).</summary>
+    /// <summary>Включать ли широкие пулы <c>unknown</c> (игровой UDP 1024–65535) и <c>tcp_other</c> (TCP 444–65535).</summary>
     public bool IncludeGameUdp { get; init; }
+
+    /// <summary>
+    /// Закреплять поверх пулов оркестратора (Слой 4.5) проверенные лёгкие секции YouTube QUIC,
+    /// Discord QUIC и голоса Discord/STUN UDP для мгновенного старта с первого пакета без прогрева.
+    /// По умолчанию включено (по результатам A/B-замера B4 02.01.2027).
+    /// </summary>
+    public bool PinMediaUdp { get; init; } = true;
 
     /// <summary>
     /// Включать ли пул <c>dns</c> (UDP 53 — отбрасывание поддельных ответов провайдера).
@@ -244,11 +251,15 @@ public static class OrchestraCommandLine
         args.Add($"--wf-udp-out={udpPorts}");
         args.Add($"--wf-udp-in={udpPorts}");
 
-        AddRawPartIfPresent(args, root, "windivert_part.quic_bidirectional.txt");
-        AddRawPartIfPresent(args, root, "windivert_part.discord_bidirectional.txt");
-        AddRawPartIfPresent(args, root, "windivert_part.stun_bidirectional.txt");
-        if (options.IncludeGameUdp)
-            AddRawPartIfPresent(args, root, "windivert_part.games_udp_bidirectional.txt");
+        // При широком игровом UDP (443,1024-65535) все порты QUIC/Discord/STUN/игр уже покрыты
+        // самим --wf-udp-out/in; дублирующие --wf-raw-part раздували BPF-фильтр свыше лимита
+        // WinDivert (255 инструкций) и вызывали error 87 на втором sniff-хэндле split.c (замер B5 02.01.2027).
+        if (!options.IncludeGameUdp)
+        {
+            AddRawPartIfPresent(args, root, "windivert_part.quic_bidirectional.txt");
+            AddRawPartIfPresent(args, root, "windivert_part.discord_bidirectional.txt");
+            AddRawPartIfPresent(args, root, "windivert_part.stun_bidirectional.txt");
+        }
 
         // 4. Образцы пакетов (--blob=), присутствующие на диске.
         AppendBlobs(args, root);
@@ -583,6 +594,69 @@ public static class OrchestraCommandLine
                     .Concat(ipSetUdpActive.SelectMany(p => p.RequiredBlobs)));
         }
 
+        // ==================== СЛОЙ 4.5: Быстрый старт YouTube QUIC и голоса Discord ====================
+        // Замер A/B 02.01.2027 (B4 vs B1–B3): закрепление лёгких UDP-секций поверх пулов оркестратора
+        // снимает задержку прогрева на чувствительных к первой попытке YouTube QUIC и голосе Discord
+        // (i.ytimg.com QUIC 3/3, Discord 16/16 TLS + 9/9 QUIC + UDP 79 мс, 31/38 сайтов, 107,3 Мбит/с CF).
+        bool pinnedVoiceUdp = false;
+        if (options.PinMediaUdp)
+        {
+            string? quicBlob = File.Exists(Path.Combine(root, "bin", "nz-quic_initial_www_google_com_2.bin"))
+                ? "quic_google2"
+                : File.Exists(Path.Combine(root, "bin", "quic_initial_www_google_com.bin"))
+                    ? "quic_google"
+                    : null;
+            bool hasQuicUpgrade = File.Exists(Path.Combine(root, "lua", "nz-quic-upgrade.lua"));
+
+            if (quicBlob is not null)
+            {
+                string? ytList = ResolveHostlistRel(root, "nz-youtube.txt", "youtube.txt");
+                if (ytList is not null)
+                {
+                    StartProfile();
+                    args.Add("--name=NetZapret: оркестратор — быстрый YouTube QUIC");
+                    args.Add("--filter-udp=443");
+                    args.Add("--filter-l7=quic");
+                    args.Add($"--hostlist={ytList}");
+                    args.Add("--out-range=-n4");
+                    args.Add("--payload=quic_initial");
+                    args.Add($"--lua-desync=fake:blob={quicBlob}:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:payload=all:out_range=-n2");
+                    if (hasQuicUpgrade)
+                        args.Add("--lua-desync=quic_upgrade");
+                }
+
+                string? dcList = ResolveHostlistRel(root, "nz-discord.txt", "discord.txt");
+                if (dcList is not null)
+                {
+                    StartProfile();
+                    args.Add("--name=NetZapret: оркестратор — быстрый Discord QUIC");
+                    args.Add("--filter-udp=443");
+                    args.Add("--filter-l7=quic");
+                    args.Add($"--hostlist={dcList}");
+                    args.Add("--out-range=-n4");
+                    args.Add("--payload=quic_initial");
+                    args.Add($"--lua-desync=fake:blob={quicBlob}:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:payload=all:out_range=-n2");
+                    if (hasQuicUpgrade)
+                        args.Add("--lua-desync=quic_upgrade");
+                }
+            }
+
+            string? stunBlob = File.Exists(Path.Combine(root, "bin", "stun2.bin"))
+                ? "stun2"
+                : File.Exists(Path.Combine(root, "bin", "stun.bin"))
+                    ? "stun_pat"
+                    : null;
+            if (stunBlob is not null)
+            {
+                StartProfile();
+                args.Add("--name=NetZapret: оркестратор — быстрый голос Discord и STUN");
+                args.Add("--filter-l7=discord,stun");
+                args.Add("--out-range=-n8");
+                args.Add($"--lua-desync=fake:blob={stunBlob}:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:out_range=-n8");
+                pinnedVoiceUdp = true;
+            }
+        }
+
         // ==================== СЛОЙ 5: Пулы нативного C-оркестратора ====================
         string? homeIpsetRel = File.Exists(Path.Combine(root, "lists", "ipset-ru-white.txt"))
             ? "lists/ipset-ru-white.txt"
@@ -673,14 +747,14 @@ public static class OrchestraCommandLine
             }
         }
 
-        // 5.1. TLS (HTTPS 443)
+        // 5.1. TLS (HTTPS 443): lock_successes=2 ускоряет закрепление на холодном старте на ~33% (замеры B2–B4 02.01.2027).
         EmitPool(
             OrchestraCatalog.PoolTls,
             "TLS",
             ["--filter-tcp=443"],
             "--in-range=-d1000",
             "--out-range=-d10",
-            BuildOrchCall(OrchestraCatalog.PoolTls, lockSuccesses: 3, unlockFails: 3, nld: 3, useSkipPass: true, useHomeIpset: true));
+            BuildOrchCall(OrchestraCatalog.PoolTls, lockSuccesses: 2, unlockFails: 3, nld: 3, useSkipPass: true, useHomeIpset: true));
 
         // 5.2. HTTP (порт 80)
         EmitPool(
@@ -689,7 +763,7 @@ public static class OrchestraCommandLine
             ["--filter-l7=http", "--filter-tcp=80"],
             "--in-range=-d1000",
             "--out-range=-d10",
-            BuildOrchCall(OrchestraCatalog.PoolHttp, lockSuccesses: 3, unlockFails: 3, nld: 3, useSkipPass: true, useHomeIpset: true),
+            BuildOrchCall(OrchestraCatalog.PoolHttp, lockSuccesses: 2, unlockFails: 3, nld: 3, useSkipPass: true, useHomeIpset: true),
             "--payload=http_req");
 
         // 5.3. QUIC (UDP 443)
@@ -702,25 +776,27 @@ public static class OrchestraCommandLine
             BuildOrchCall(OrchestraCatalog.PoolQuic, lockSuccesses: 2, unlockFails: 3, nld: 3, useSkipPass: true, useHomeIpset: true, extra: "udp_out=3:udp_in=1"),
             "--payload=quic_initial");
 
-        // 5.4. Discord Voice (L7 discord)
-        EmitPool(
-            OrchestraCatalog.PoolDiscord,
-            "Discord",
-            ["--filter-l7=discord"],
-            "--in-range=-d100",
-            "--out-range=-d100",
-            BuildOrchCall(OrchestraCatalog.PoolDiscord, lockSuccesses: 2, unlockFails: 3, nld: 3, useSkipPass: false, useHomeIpset: false, extra: "udp_out=3:udp_in=1"),
-            "--payload=discord_ip_discovery");
+        // 5.4–5.5. Discord Voice и STUN / WebRTC (если не закрыты быстрыми секциями Слоя 4.5).
+        if (!pinnedVoiceUdp)
+        {
+            EmitPool(
+                OrchestraCatalog.PoolDiscord,
+                "Discord",
+                ["--filter-l7=discord"],
+                "--in-range=-d100",
+                "--out-range=-d100",
+                BuildOrchCall(OrchestraCatalog.PoolDiscord, lockSuccesses: 2, unlockFails: 3, nld: 3, useSkipPass: false, useHomeIpset: false, extra: "udp_out=3:udp_in=1"),
+                "--payload=discord_ip_discovery");
 
-        // 5.5. STUN / WebRTC (L7 stun)
-        EmitPool(
-            OrchestraCatalog.PoolStun,
-            "STUN",
-            ["--filter-l7=stun"],
-            "--in-range=-d100",
-            "--out-range=-d100",
-            BuildOrchCall(OrchestraCatalog.PoolStun, lockSuccesses: 2, unlockFails: 3, nld: 3, useSkipPass: false, useHomeIpset: false, extra: "udp_out=3:udp_in=1"),
-            "--payload=stun");
+            EmitPool(
+                OrchestraCatalog.PoolStun,
+                "STUN",
+                ["--filter-l7=stun"],
+                "--in-range=-d100",
+                "--out-range=-d100",
+                BuildOrchCall(OrchestraCatalog.PoolStun, lockSuccesses: 2, unlockFails: 3, nld: 3, useSkipPass: false, useHomeIpset: false, extra: "udp_out=3:udp_in=1"),
+                "--payload=stun");
+        }
 
         // 5.6. MTProto / Telegram (TCP 443, 5222)
         EmitPool(
@@ -729,13 +805,13 @@ public static class OrchestraCommandLine
             ["--filter-l7=mtproto", "--filter-tcp=443,5222"],
             "--in-range=-d1000",
             "--out-range=-d10",
-            BuildOrchCall(OrchestraCatalog.PoolMtproto, lockSuccesses: 3, unlockFails: 3, nld: 3, useSkipPass: false, useHomeIpset: false),
+            BuildOrchCall(OrchestraCatalog.PoolMtproto, lockSuccesses: 2, unlockFails: 3, nld: 3, useSkipPass: false, useHomeIpset: false),
             "--payload=mtproto_initial");
 
-        // 5.7. Опционально: игровой UDP (unknown) и прочий TCP (444-65535)
+        // 5.7. Опционально: игровой UDP (unknown, 1024-65535) и прочий TCP (444-65535)
         if (options.IncludeGameUdp)
         {
-            var udpFilters = new List<string> { "--filter-l7=unknown", "--filter-udp=1-65535" };
+            var udpFilters = new List<string> { "--filter-l7=unknown", "--filter-udp=1024-65535" };
             if (useExcludeIpset)
                 udpFilters.Add("--ipset-exclude=lists/ipset-exclude.txt");
             if (ruIpsetRel is not null)
@@ -842,11 +918,25 @@ public static class OrchestraCommandLine
         if (!includeGameUdp)
             return includeDnsPool ? "53,443,19294-19344,50000-51000" : "443,19294-19344,50000-51000";
 
-        // Домашние широковещательные/системные протоколы исключены всегда:
-        // DHCP 67-68, NetBIOS 137-138, DHCPv6 546-547, SSDP 1900, mDNS 5353, LLMNR 5355.
-        return includeDnsPool
-            ? "1-66,69-136,139-545,548-1899,1901-5352,5354,5356-65535"
-            : "1-52,54-66,69-136,139-545,548-1899,1901-5352,5354,5356-65535";
+        // Компактный двухдиапазонный фильтр (вместо 9 разрозненных интервалов):
+        // - системные порты <1024 (DHCP 67-68, NTP 123, NetBIOS 137-138, IKE 500, DHCPv6 546-547)
+        //   исключены автоматически;
+        // - локальные широковещательные/multicast-порты (SSDP 1900, mDNS 5353, LLMNR 5355)
+        //   отсекаются встроенным --wf-filter-lan=1;
+        // - экономит ~36 инструкций BPF и предотвращает error 87 на втором sniff-хэндле split.c
+        //   при большом числе серверов VPN и сетей Riot в TunnelCapture (замер B5 02.01.2027).
+        return includeDnsPool ? "53,443,1024-65535" : "443,1024-65535";
+    }
+
+    private static string? ResolveHostlistRel(string zapretRoot, params string[] candidates)
+    {
+        foreach (var file in candidates)
+        {
+            if (File.Exists(Path.Combine(zapretRoot, "lists", file)))
+                return $"lists/{file}";
+        }
+
+        return null;
     }
 
     private static void AddRawPartIfPresent(List<string> args, string zapretRoot, string fileName)

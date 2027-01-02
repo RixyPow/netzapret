@@ -358,6 +358,7 @@
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
                                 </Grid.RowDefinitions>
 
                                 <Button x:Name="OrchDirectTile" Grid.Row="0" Grid.Column="0" Style="{StaticResource Choice}"
@@ -406,7 +407,30 @@
                                     </Grid>
                                 </Button>
 
-                                <Button x:Name="OrchGameUdpTile" Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="3"
+                                <Button x:Name="OrchMediaUdpTile" Grid.Row="1" Grid.Column="0"
+                                        Style="{StaticResource Choice}" Margin="0,12,0,0" Click="OnOrchestraMediaUdpToggle">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Border Grid.Column="0" Style="{StaticResource IconTile}" Margin="0,0,14,0" VerticalAlignment="Center">
+                                            <TextBlock Style="{StaticResource TileGlyph}" Text="&#xE720;" Foreground="{DynamicResource Accent}" />
+                                        </Border>
+                                        <StackPanel Grid.Column="1" Margin="0,0,14,0" VerticalAlignment="Center">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="Быстрый YouTube QUIC и голос Discord" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                                <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
+                                                                Content="Закрепляет поверх пулов оркестратора проверенные лёгкие секции YouTube QUIC, Discord QUIC и голоса Discord/STUN UDP, чтобы звонки и превью заводились с первого пакета без задержки на прогрев.&#x0a;&#x0a;Рекомендуется держать включённым; выключите, если на вашем провайдере нужен автоподбор голоса Discord самим оркестратором. Действует со следующего запуска движков." />
+                                            </StackPanel>
+                                        </StackPanel>
+                                        <ToggleButton Grid.Column="2" x:Name="OrchMediaUdpSwitch" Style="{StaticResource Switch}"
+                                                      IsHitTestVisible="False" Focusable="False" VerticalAlignment="Center" />
+                                    </Grid>
+                                </Button>
+
+                                <Button x:Name="OrchGameUdpTile" Grid.Row="1" Grid.Column="2"
                                         Style="{StaticResource Choice}" Margin="0,12,0,0" Click="OnOrchestraGameUdpToggle">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
@@ -419,9 +443,9 @@
                                         </Border>
                                         <StackPanel Grid.Column="1" Margin="0,0,14,0" VerticalAlignment="Center">
                                             <StackPanel Orientation="Horizontal">
-                                                <TextBlock Text="Игровой UDP и прочие порты TCP (444–65535)" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                                <TextBlock Text="Игровой UDP и прочий TCP (444–65535)" FontWeight="SemiBold" VerticalAlignment="Center" />
                                                 <ContentControl Style="{StaticResource Info}" Margin="2,0,0,0"
-                                                                Content="Подключает дополнительные пулы unknown (игровой UDP 1–65535 кроме домашних протоколов DHCP/mDNS/SSDP/NetBIOS) и tcp_other (порты 444–65535).&#x0a;&#x0a;По умолчанию выключено, чтобы не нагружать winws2 лишним трафиком; включайте, если нужна автоподстройка игр. Действует со следующего запуска движков." />
+                                                                Content="Подключает дополнительные пулы unknown (игровой UDP 1024–65535) и tcp_other (порты 444–65535).&#x0a;&#x0a;По умолчанию выключено, чтобы не нагружать winws2 лишним трафиком; включайте, если нужна автоподстройка игр. Действует со следующего запуска движков." />
                                             </StackPanel>
                                         </StackPanel>
                                         <ToggleButton Grid.Column="2" x:Name="OrchGameUdpSwitch" Style="{StaticResource Switch}"

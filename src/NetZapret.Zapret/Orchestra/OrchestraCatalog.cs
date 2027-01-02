@@ -7,13 +7,15 @@ namespace NetZapret.Zapret.Orchestra;
 /// <param name="Title">Человекопонятное русское название для интерфейса и <c>nz orchestra</c>.</param>
 /// <param name="Steps">Шаги <c>--lua-desync</c> без ключа и без тегов <c>:strategy=</c>/<c>:stier=</c> (они добавляются при сборке).</param>
 /// <param name="OptionalLuaModule">Опциональный Lua-модуль (например <c>nz-quic-upgrade.lua</c>); если файла нет на диске, стратегия пропускается.</param>
+/// <param name="OptionalBlobFile">Опциональный файл образца (например <c>bin/nz-quic_initial_www_google_com_2.bin</c>); если файла нет на диске, стратегия пропускается.</param>
 public sealed record OrchestraStrategy(
     string Pool,
     string Id,
     string Tier,
     string Title,
     IReadOnlyList<string> Steps,
-    string? OptionalLuaModule = null);
+    string? OptionalLuaModule = null,
+    string? OptionalBlobFile = null);
 
 /// <summary>Описание пула оркестратора для отображения в окне и диагностике.</summary>
 public sealed record OrchestraPoolInfo(string Key, string Title, string ShortTitle, bool Optional = false);
@@ -63,7 +65,7 @@ public static class OrchestraCatalog
         new(PoolDns, "Защита открытого DNS (UDP 53)", "DNS 53", Optional: true),
     ];
 
-    /// <summary>Все образцы пакетов из <c>vendor/zapret-gui/bin</c> и встроенные hex-маски.</summary>
+    /// <summary>Все образцы пакетов из <c>vendor/zapret-gui/bin</c>, <c>config/blobs</c> (для <see cref="RecipeCatalog"/>) и встроенные hex-маски.</summary>
     public static IReadOnlyList<OrchestraBlobDecl> Blobs { get; } =
     [
         new("tls_google", "@bin/tls_clienthello_www_google_com.bin", "bin/tls_clienthello_www_google_com.bin"),
@@ -75,6 +77,11 @@ public static class OrchestraCatalog
         new("tls_gosuslugi", "@bin/tls_clienthello_gosuslugi_ru.bin", "bin/tls_clienthello_gosuslugi_ru.bin"),
         new("tls_sferum", "@bin/tls_clienthello_www_sferum_ru.bin", "bin/tls_clienthello_www_sferum_ru.bin"),
         new("tls_iana", "@bin/tls_clienthello_iana_org.bin", "bin/tls_clienthello_iana_org.bin"),
+        // Образцы NetZapret (config/blobs → bin/nz-*), необходимые для совместимости со всеми ручными рецептами RecipeCatalog.
+        new("tls_awswaf", "@bin/nz-tls_clienthello_awswaf_com.bin", "bin/nz-tls_clienthello_awswaf_com.bin"),
+        new("tls_steam_chat", "@bin/nz-tls_clienthello_steam_chat_com.bin", "bin/nz-tls_clienthello_steam_chat_com.bin"),
+        new("tls_steamstatic", "@bin/nz-tls_clienthello_steamstatic_com.bin", "bin/nz-tls_clienthello_steamstatic_com.bin"),
+        new("tls_teamspeak", "@bin/nz-tls_clienthello_teamspeak_com.bin", "bin/nz-tls_clienthello_teamspeak_com.bin"),
         new("tls_4", "@bin/tls_clienthello_4.bin", "bin/tls_clienthello_4.bin"),
         new("tls_5", "@bin/tls_clienthello_5.bin", "bin/tls_clienthello_5.bin"),
         new("tls_7", "@bin/tls_clienthello_7.bin", "bin/tls_clienthello_7.bin"),
@@ -84,11 +91,16 @@ public static class OrchestraCatalog
         new("active_discord", "@bin/ACTIVE_DISCORD_UDP.bin", "bin/ACTIVE_DISCORD_UDP.bin"),
         new("active_game", "@bin/ACTIVE_GAME_UDP.bin", "bin/ACTIVE_GAME_UDP.bin"),
         new("quic_google", "@bin/quic_initial_www_google_com.bin", "bin/quic_initial_www_google_com.bin"),
+        new("quic_google2", "@bin/nz-quic_initial_www_google_com_2.bin", "bin/nz-quic_initial_www_google_com_2.bin"),
         new("quic_vk", "@bin/quic_initial_vk_com.bin", "bin/quic_initial_vk_com.bin"),
         new("quic_4pda", "@bin/quic_initial_4pda_to.bin", "bin/quic_initial_4pda_to.bin"),
         new("quic_5ka", "@bin/quic_initial_5ka_ru.bin", "bin/quic_initial_5ka_ru.bin"),
+        new("quic_lemana", "@bin/nz-quic_initial_lemana_pro.bin", "bin/nz-quic_initial_lemana_pro.bin"),
+        new("quic_steam_chat", "@bin/nz-quic_initial_steam_chat_com.bin", "bin/nz-quic_initial_steam_chat_com.bin"),
+        new("quic_steamstatic", "@bin/nz-quic_initial_steamstatic_com.bin", "bin/nz-quic_initial_steamstatic_com.bin"),
         new("quic1", "@bin/quic_1.bin", "bin/quic_1.bin"),
         new("fake_quic", "@bin/fake_quic.bin", "bin/fake_quic.bin"),
+        new("fake_default_udp", "0x00000000000000000000000000000000"),
         new("hex_zeros16", "0x00000000000000000000000000000000"),
         new("hex_00", "0x00"),
     ];
@@ -97,21 +109,41 @@ public static class OrchestraCatalog
     public static IReadOnlyList<OrchestraStrategy> All { get; } =
     [
         // ==================== TLS (HTTPS 443) ====================
+        // Порядок эшелона r выверен по живому A/B-замеру 02.01.2027 (B1–B5):
+        // - seqovl_4pda дал 379 успехов / 31 промах (92,4 %) и разблокировал speed.cloudflare.com до 96–117 Мбит/с;
+        // - hostfakesplit_multi, hostfakesplit_ozon, clone_fake_multidisorder и wssize_1_1_multisplit_complex
+        //   стабильно пробивали youtube.com / i.ytimg.com, тогда как wssize_1_1_multidisorder_complex ушёл в s.
         new(PoolTls, "pass", "r", "Без обхода (pass)",
             ["pass"]),
-        new(PoolTls, "multidisorder_complex", "r", "Разрез по имени (multidisorder)",
-            ["multidisorder:pos=1,host+2,sld+2,sld+5,sniext+1,sniext+2,endhost-2:seqovl=1"]),
         new(PoolTls, "seqovl_4pda", "r", "Наложение приветствием 4pda",
             ["multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda"]),
+        new(PoolTls, "multidisorder_complex", "r", "Разрез по имени (multidisorder)",
+            ["multidisorder:pos=1,host+2,sld+2,sld+5,sniext+1,sniext+2,endhost-2:seqovl=1"]),
         new(PoolTls, "hostfakesplit_multi", "r", "Разрез с белыми именами (Google/Vimeo)",
             ["hostfakesplit_multi:hosts=google.com,vimeo.com:tcp_ts=-1000:tcp_md5:repeats=2"],
             OptionalLuaModule: "zapret-multishake.lua"),
         new(PoolTls, "hostfakesplit_ozon", "r", "Разрез с белым именем (Ozon)",
             ["hostfakesplit:host=ozon.ru:tcp_ts=-1000:tcp_md5:repeats=4"]),
+        new(PoolTls, "clone_fake_multidisorder", "r", "Клон ClientHello + разрез по имени",
+            [
+                "tls_client_hello_clone:blob=cloned_hello:fallback=tls_google:sni_del:sni_first=www.google.com",
+                "fake:blob=cloned_hello:ip_autottl=-1,3-20:ip6_autottl=-1,3-20:repeats=6:tcp_ack=-66000",
+                "multidisorder:pos=1,host+2,sld+2,sld+5,sniext+1,sniext+2,endhost-2:seqovl=1",
+            ]),
+        new(PoolTls, "wssize_1_1_multisplit_complex", "r", "Малое окно 1:1 + сплит (видео Google)",
+            [
+                "wssize:wsize=1:scale=1",
+                "multisplit:pos=1,host+2,sld+2,sld+5,sniext+1,sniext+2,endhost-2:seqovl=1",
+            ]),
         new(PoolTls, "fake_multidisorder", "r", "Подделка Google + разрез по имени",
             [
                 "fake:blob=tls_google:ip_autottl=-1,3-20:ip6_autottl=-1,3-20:repeats=6:tcp_ack=-66000",
                 "multidisorder:pos=1,host+2,sld+2,sld+5,sniext+1,sniext+2,endhost-2:seqovl=1",
+            ]),
+        new(PoolTls, "fake_multisplit_google", "r", "Подделка Google + сплит по имени",
+            [
+                "fake:blob=tls_google:ip_autottl=-1,3-20:ip6_autottl=-1,3-20:repeats=6:tcp_ack=-66000",
+                "multisplit:pos=1,host+2,sld+2,sld+5,sniext+1,sniext+2,endhost-2:seqovl=1",
             ]),
         new(PoolTls, "tls_multisplit_sni_google", "r", "Наложение по SNI (Google)",
             ["tls_multisplit_sni:seqovl=652:seqovl_pattern=tls_google"],
@@ -121,15 +153,10 @@ public static class OrchestraCatalog
                 "fake:blob=tls_google:tcp_ts=-600000:repeats=6:ip_id=zero",
                 "fakedsplit:pos=midsld:tcp_ts=-600000:ip_id=zero",
             ]),
-        new(PoolTls, "wssize_1_1_multidisorder_complex", "r", "Малое окно 1:1 + разрез (видео Google)",
+        new(PoolTls, "wssize_1_1_multidisorder_complex", "s", "Малое окно 1:1 + разрез (видео Google)",
             [
                 "wssize:wsize=1:scale=1",
                 "multidisorder:pos=1,host+2,sld+2,sld+5,sniext+1,sniext+2,endhost-2:seqovl=1",
-            ]),
-        new(PoolTls, "wssize_1_1_multisplit_complex", "s", "Малое окно 1:1 + сплит (видео Google)",
-            [
-                "wssize:wsize=1:scale=1",
-                "multisplit:pos=1,host+2,sld+2,sld+5,sniext+1,sniext+2,endhost-2:seqovl=1",
             ]),
         new(PoolTls, "syndata_hostfakesplit_multi", "s", "SYN-данные + белые имена",
             [
@@ -145,19 +172,8 @@ public static class OrchestraCatalog
                 "tls_multisplit_sni:seqovl=652:seqovl_pattern=tls_google",
             ],
             OptionalLuaModule: "custom_funcs.lua"),
-        new(PoolTls, "clone_fake_multidisorder", "s", "Клон ClientHello + разрез по имени",
-            [
-                "tls_client_hello_clone:blob=cloned_hello:fallback=tls_google:sni_del:sni_first=www.google.com",
-                "fake:blob=cloned_hello:ip_autottl=-1,3-20:ip6_autottl=-1,3-20:repeats=6:tcp_ack=-66000",
-                "multidisorder:pos=1,host+2,sld+2,sld+5,sniext+1,sniext+2,endhost-2:seqovl=1",
-            ]),
         new(PoolTls, "seqovl_google_652", "s", "Наложение приветствием Google (652)",
             ["multisplit:pos=2:seqovl=652:seqovl_pattern=tls_google"]),
-        new(PoolTls, "seqovl_sferum_661", "s", "Подделка и наложение Sferum (661)",
-            [
-                "fake:blob=tls_sferum:tcp_ts=-600000:repeats=6",
-                "multisplit:pos=1:seqovl=661:seqovl_pattern=tls_sferum",
-            ]),
         new(PoolTls, "seqovl_max", "s", "Наложение приветствием Max.ru",
             ["multisplit:pos=1:seqovl=650:seqovl_pattern=tls_max"]),
         new(PoolTls, "seqovl_vk", "s", "Наложение приветствием VK",
@@ -172,6 +188,13 @@ public static class OrchestraCatalog
             ["multidisorder:payload=tls_client_hello:pos=1,midsld"]),
         new(PoolTls, "fakedsplit_autottl", "s", "FakedSplit с autoTTL и badseq",
             ["fakedsplit:pos=1:repeats=8:tcp_ack=-66000:tcp_ts_up:ip_autottl=-1,3-20:ip6_autottl=-1,3-20"]),
+        // По замеру B1 02.01.2027 голый tcp_ts=-600000 долетал до серверов без TCP timestamps (fake_reached + RST);
+        // добавлены ip_autottl и tcp_ack=-66000, эшелон понижен до k.
+        new(PoolTls, "seqovl_sferum_661", "k", "Подделка и наложение Sferum (661)",
+            [
+                "fake:blob=tls_sferum:ip_autottl=-1,3-20:ip6_autottl=-1,3-20:tcp_ack=-66000:repeats=6",
+                "multisplit:pos=1:seqovl=661:seqovl_pattern=tls_sferum",
+            ]),
         new(PoolTls, "fake_google_badseq_split", "k", "Подделка Google badseq + сплит",
             [
                 "fake:blob=tls_google:repeats=6:tcp_ack=-66000:tcp_ts_up:ip_autottl=2,3-20:ip6_autottl=2,3-20",
@@ -238,16 +261,25 @@ public static class OrchestraCatalog
             ["syndata", "multidisorder:pos=host+1"]),
 
         // ==================== QUIC / HTTP3 (UDP 443) ====================
+        // По замеру 02.01.2027 quic_google2_upgrade (8/10 в B3, пробивает i.ytimg.com 3/3)
+        // и quic_google_upgrade (6/7 в B1) стабильно опережают простой quic_google_autottl.
         new(PoolQuic, "pass", "r", "Без обхода (pass)",
             ["pass"]),
-        new(PoolQuic, "quic_google_autottl", "r", "Подделка QUIC Google (autoTTL)",
-            ["fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:payload=all:out_range=-n2"]),
+        new(PoolQuic, "quic_google2_upgrade", "r", "Подделка QUIC Google v2 + quic_upgrade",
+            [
+                "fake:blob=quic_google2:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:payload=all:out_range=-n2",
+                "quic_upgrade",
+            ],
+            OptionalLuaModule: "nz-quic-upgrade.lua",
+            OptionalBlobFile: "bin/nz-quic_initial_www_google_com_2.bin"),
         new(PoolQuic, "quic_google_upgrade", "r", "Подделка QUIC Google + quic_upgrade",
             [
                 "fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:payload=all:out_range=-n2",
                 "quic_upgrade",
             ],
             OptionalLuaModule: "nz-quic-upgrade.lua"),
+        new(PoolQuic, "quic_google_autottl", "r", "Подделка QUIC Google (autoTTL)",
+            ["fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:payload=all:out_range=-n2"]),
         new(PoolQuic, "quic_vk_autottl", "r", "Подделка QUIC VK (autoTTL)",
             ["fake:blob=quic_vk:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:payload=all:out_range=-n2"]),
         new(PoolQuic, "quic_4pda_autottl", "r", "Подделка QUIC 4pda (autoTTL)",
@@ -374,7 +406,7 @@ public static class OrchestraCatalog
     private static readonly Dictionary<string, OrchestraPoolInfo> PoolInfoMap =
         Pools.ToDictionary(p => p.Key, StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>Стратегии пула с фильтрацией опциональных Lua-модулей по корню Zapret.</summary>
+    /// <summary>Стратегии пула с фильтрацией опциональных Lua-модулей и образцов по корню Zapret.</summary>
     public static IReadOnlyList<OrchestraStrategy> ForPool(string pool, string? zapretRoot = null)
     {
         if (!ByPoolMap.TryGetValue(pool, out var list))
@@ -384,8 +416,10 @@ public static class OrchestraCatalog
             return list;
 
         return list.Where(s =>
-                string.IsNullOrWhiteSpace(s.OptionalLuaModule)
-                || File.Exists(Path.Combine(zapretRoot, "lua", s.OptionalLuaModule)))
+                (string.IsNullOrWhiteSpace(s.OptionalLuaModule)
+                    || File.Exists(Path.Combine(zapretRoot, "lua", s.OptionalLuaModule)))
+                && (string.IsNullOrWhiteSpace(s.OptionalBlobFile)
+                    || File.Exists(Path.Combine(zapretRoot, s.OptionalBlobFile.Replace('/', Path.DirectorySeparatorChar)))))
             .ToList();
     }
 

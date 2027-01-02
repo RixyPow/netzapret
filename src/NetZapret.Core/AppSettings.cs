@@ -520,6 +520,15 @@ public sealed record AppSettings
     public bool OrchestraWindowRestore { get; init; } = true;
 
     /// <summary>
+    /// Закреплять поверх пулов оркестратора проверенные лёгкие секции YouTube QUIC,
+    /// Discord QUIC и голоса Discord/STUN UDP ради мгновенного старта с первого пакета
+    /// без задержек на обучение (замер A/B 02.01.2027: 31/38 сайтов, Discord 16/16 TLS +
+    /// 9/9 QUIC + UDP 79 мс, <c>www.youtube.com</c> 2/2 за 156 мс, <c>i.ytimg.com</c> QUIC 3/3).
+    /// Выключение отдаёт QUIC YouTube и голос Discord на полный автоподбор оркестратора.
+    /// </summary>
+    public bool OrchestraPinMediaUdp { get; init; } = true;
+
+    /// <summary>
     /// Имена процессов торрент-клиентов для параметра <c>torrent_apps</c> оркестратора;
     /// <c>null</c> — список по умолчанию (<see cref="OrchestraDefaults.DefaultTorrentApps"/>).
     /// </summary>

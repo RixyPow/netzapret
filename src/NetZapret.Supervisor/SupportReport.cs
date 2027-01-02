@@ -510,7 +510,7 @@ public static class SupportReport
         text.AppendLine($"Десинк: {settings.DescribeDesync()}");
         if (settings.DesyncEngine == DesyncEngineMode.Orchestra)
         {
-            text.AppendLine($"Оркестратор: игровой UDP={YesNo(settings.OrchestraGameUdp)}; прямой обход (WN_DIRECT)={YesNo(settings.OrchestraDirectBypass)}; возврат окна (WN_WINDOW)={YesNo(settings.OrchestraWindowRestore)}");
+            text.AppendLine($"Оркестратор: быстрый QUIC/голос={YesNo(settings.OrchestraPinMediaUdp)}; игровой UDP={YesNo(settings.OrchestraGameUdp)}; прямой обход (WN_DIRECT)={YesNo(settings.OrchestraDirectBypass)}; возврат окна (WN_WINDOW)={YesNo(settings.OrchestraWindowRestore)}");
         }
         else
         {

@@ -656,6 +656,7 @@ public static class OrchestraStore
         var summary = ReadSummary(dbPath);
         var sb = new StringBuilder();
         sb.AppendLine($"Режим десинка: {OrchestraDefaults.Word(settings.DesyncEngine)}");
+        sb.AppendLine($"Быстрый YouTube QUIC и голос Discord: {(settings.OrchestraPinMediaUdp ? "вкл." : "выкл.")}");
         sb.AppendLine($"Игровой UDP / прочий TCP: {(settings.OrchestraGameUdp ? "вкл." : "выкл.")}");
         sb.AppendLine($"Прямой обход тяжёлых загрузок (WN_DIRECT): {(settings.OrchestraDirectBypass ? "вкл." : "выкл.")}");
         sb.AppendLine($"Возврат TCP-окна после wssize (WN_WINDOW): {(settings.OrchestraWindowRestore ? "вкл." : "выкл.")}");

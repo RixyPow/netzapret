@@ -34,6 +34,7 @@ public sealed record NetworkProfileSettings
     public bool OrchestraGameUdp { get; init; }
     public bool OrchestraDirectBypass { get; init; } = true;
     public bool OrchestraWindowRestore { get; init; } = true;
+    public bool OrchestraPinMediaUdp { get; init; } = true;
     public IReadOnlyList<string>? OrchestraTorrentApps { get; init; }
     public bool GameFilter { get; init; }
     public CaptureWidth Capture { get; init; }
@@ -143,6 +144,7 @@ public sealed record NetworkProfileSettings
             OrchestraGameUdp = settings.OrchestraGameUdp,
             OrchestraDirectBypass = settings.OrchestraDirectBypass,
             OrchestraWindowRestore = settings.OrchestraWindowRestore,
+            OrchestraPinMediaUdp = settings.OrchestraPinMediaUdp,
             OrchestraTorrentApps = settings.OrchestraTorrentApps?.ToList(),
             GameFilter = settings.GameFilter,
             Capture = settings.Capture,
@@ -327,6 +329,7 @@ public sealed record NetworkProfileSettings
             OrchestraGameUdp = norm.OrchestraGameUdp,
             OrchestraDirectBypass = norm.OrchestraDirectBypass,
             OrchestraWindowRestore = norm.OrchestraWindowRestore,
+            OrchestraPinMediaUdp = norm.OrchestraPinMediaUdp,
             OrchestraTorrentApps = norm.OrchestraTorrentApps?.ToList(),
             GameFilter = norm.GameFilter,
             Capture = norm.Capture,

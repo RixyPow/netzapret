@@ -52,12 +52,14 @@ public sealed class OrchestraViewTests
                 {
                     DesyncEngine = DesyncEngineMode.Orchestra,
                     OrchestraGameUdp = true,
+                    OrchestraPinMediaUdp = true,
                     OrchestraDirectBypass = true,
                     OrchestraWindowRestore = false,
                 });
                 Assert.Equal(Visibility.Collapsed, presetPanel.Visibility);
                 Assert.Equal(Visibility.Visible, orchPanel.Visibility);
                 Assert.True(modeOrch.IsChecked);
+                Assert.True(Assert.IsType<System.Windows.Controls.Primitives.ToggleButton>(view.FindName("OrchMediaUdpSwitch")).IsChecked);
 
                 // Проверяем рендер строк хостов и живых событий и живую смену темы.
                 var hostsList = Assert.IsType<ItemsControl>(view.FindName("OrchestraHostsList"));
