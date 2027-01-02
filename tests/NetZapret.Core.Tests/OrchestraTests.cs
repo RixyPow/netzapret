@@ -97,7 +97,10 @@ public sealed class OrchestraTests : IDisposable
         Assert.False(profile.OrchestraDirectBypass);
         Assert.False(profile.OrchestraWindowRestore);
         Assert.Equal(["qbittorrent.exe", "transmission.exe"], profile.OrchestraTorrentApps);
-        Assert.Contains("Оркестратор", profile.Describe(rulesCount: 0), StringComparison.Ordinal);
+        if (OperatingSystem.IsWindows())
+            Assert.Contains("Оркестратор", profile.Describe(rulesCount: 0), StringComparison.Ordinal);
+        else
+            Assert.DoesNotContain("Оркестратор", profile.Describe(rulesCount: 0), StringComparison.Ordinal);
 
         var applied = profile.ApplyTo(new AppSettings());
         Assert.Equal(DesyncEngineMode.Orchestra, applied.DesyncEngine);
