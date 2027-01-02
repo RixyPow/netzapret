@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 namespace NetZapret.Proxy;
 
 /// <summary>
-/// Запасное имя адаптера Wintun при залипании <c>netzapret0</c> на перезапуске.
+/// Запасные имена адаптера Wintun при залипании <c>netzapret0</c> или прежнего имени на перезапуске.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -16,9 +16,13 @@ namespace NetZapret.Proxy;
 /// прежний экземпляр Wintun.
 /// </para>
 /// <para>
-/// Один раз за запуск надзор подменяет <c>interface_name</c> в рабочем <c>singbox.json</c>
-/// на <see cref="FallbackName"/> и повторяет старт. Если имя уже запасное — возвращает
-/// <c>null</c>, чтобы не зацикливать перезапуск при реальной блокировке драйвера.
+/// По отчёту NZ-7685D9 (02.01.2027) <c>netzapret0</c> уже был залипшим, движок проработал
+/// полтора часа на <c>netzapret1</c> и резко завершился — при перезапуске <c>netzapret1</c>
+/// ещё освобождался Windows PnP, а переключения дальше не было. Теперь запасные имена идут
+/// по ограниченной цепочке <c>netzapret0 → netzapret1 → netzapret2 → netzapret3</c>
+/// (и не больше одного шага за одну попытку старта в <c>SingBoxService</c>), а на
+/// <c>netzapret3</c> возвращается <c>null</c>, чтобы не зацикливать перезапуск при реальной
+/// блокировке драйвера.
 /// </para>
 /// </remarks>
 public static class TunInterfaceFallback
@@ -26,13 +30,22 @@ public static class TunInterfaceFallback
     public const string DefaultName = "netzapret0";
     public const string FallbackName = "netzapret1";
 
+    /// <summary>Ограниченная цепочка собственных имён адаптера TUN: основное и три запасных.</summary>
+    public static readonly IReadOnlyList<string> Names =
+    [
+        DefaultName,
+        FallbackName,
+        "netzapret2",
+        "netzapret3",
+    ];
+
     private static readonly JsonSerializerOptions Written = new()
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
     /// <summary>
-    /// Принадлежит ли имя адаптера нашему движку (основное или запасное при <see cref="DefaultName"/>).
+    /// Принадлежит ли имя адаптера нашему движку (основное или любое запасное из <see cref="Names"/>).
     /// </summary>
     public static bool IsOwnName(string? name, string primary = DefaultName)
     {
@@ -42,8 +55,21 @@ public static class TunInterfaceFallback
         if (string.Equals(name, primary, StringComparison.OrdinalIgnoreCase))
             return true;
 
-        return string.Equals(primary, DefaultName, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(name, FallbackName, StringComparison.OrdinalIgnoreCase);
+        return IndexOfKnown(primary) >= 0 && IndexOfKnown(name) >= 0;
+    }
+
+    private static int IndexOfKnown(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return -1;
+
+        for (int i = 0; i < Names.Count; i++)
+        {
+            if (string.Equals(Names[i], name, StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+
+        return -1;
     }
 
     /// <summary>Имя TUN-интерфейса из конфига sing-box; <c>null</c>, если входа tun нет.</summary>
@@ -92,18 +118,19 @@ public static class TunInterfaceFallback
     }
 
     /// <summary>
-    /// Меняет <c>interface_name</c> у входа <c>tun</c> на <paramref name="fallbackName"/>.
+    /// Меняет <c>interface_name</c> у входа <c>tun</c> на следующее запасное имя из <see cref="Names"/>
+    /// (либо на явно переданное <paramref name="fallbackName"/>).
     /// </summary>
     /// <returns>
     /// Новый текст конфига, прежнее и новое имя; <c>null</c>, если ошибка не про TUN,
-    /// конфиг не разбирается или имя уже заменено на запасное.
+    /// конфиг не разбирается или запасные имена исчерпаны.
     /// </returns>
     public static (string Config, string Previous, string Current)? SwitchToFallback(
         string config,
         string? fatal,
-        string fallbackName = FallbackName)
+        string? fallbackName = null)
     {
-        if (!IsTunConfigureError(fatal) || string.IsNullOrWhiteSpace(config) || string.IsNullOrWhiteSpace(fallbackName))
+        if (!IsTunConfigureError(fatal) || string.IsNullOrWhiteSpace(config))
             return null;
 
         JsonObject root;
@@ -126,12 +153,28 @@ public static class TunInterfaceFallback
                 continue;
 
             var current = (string?)item["interface_name"];
-            if (string.Equals(current, fallbackName, StringComparison.OrdinalIgnoreCase))
+            var previous = string.IsNullOrWhiteSpace(current) ? DefaultName : current;
+
+            string? target;
+            if (!string.IsNullOrWhiteSpace(fallbackName))
+            {
+                target = string.Equals(previous, fallbackName, StringComparison.OrdinalIgnoreCase)
+                    ? null
+                    : fallbackName;
+            }
+            else
+            {
+                int index = IndexOfKnown(previous);
+                target = index >= 0
+                    ? (index + 1 < Names.Count ? Names[index + 1] : null)
+                    : FallbackName;
+            }
+
+            if (target is null)
                 return null;
 
-            var previous = string.IsNullOrWhiteSpace(current) ? DefaultName : current;
-            item["interface_name"] = fallbackName;
-            return (root.ToJsonString(Written), previous, fallbackName);
+            item["interface_name"] = target;
+            return (root.ToJsonString(Written), previous, target);
         }
 
         return null;

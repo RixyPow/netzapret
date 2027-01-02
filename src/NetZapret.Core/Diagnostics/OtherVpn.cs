@@ -188,8 +188,13 @@ public static class OtherVpnScan
 
     private static bool IsOurTunnel(string name, string ourTunnel) =>
         string.Equals(name, ourTunnel, StringComparison.OrdinalIgnoreCase)
-        || (string.Equals(ourTunnel, "netzapret0", StringComparison.OrdinalIgnoreCase)
-            && string.Equals(name, "netzapret1", StringComparison.OrdinalIgnoreCase));
+        || (IsDefaultNetZapretName(ourTunnel) && IsDefaultNetZapretName(name));
+
+    private static bool IsDefaultNetZapretName(string name) =>
+        string.Equals(name, "netzapret0", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "netzapret1", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "netzapret2", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "netzapret3", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Туннель ли это: Wintun, «sing-tun», TAP, WireGuard.

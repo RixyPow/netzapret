@@ -800,14 +800,69 @@ public abstract class SupervisedService : IDisposable
     }
 
     internal static string FormatStuckProcessError(string serviceName, int pid) =>
-        $"процесс {serviceName} (PID {pid}) завис в ядре Windows и не завершился после Kill — "
-            + "пока он висит, адаптер TUN и файл кэша заблокированы. "
-            + "Поможет только полная перезагрузка компьютера (именно «Перезагрузка», не «Завершение работы»)";
+        OperatingSystem.IsWindows()
+            ? $"процесс {serviceName} (PID {pid}) завис в ядре Windows и не завершился после Kill — "
+                + "пока он висит, адаптер TUN и файл кэша заблокированы. "
+                + "Поможет только полная перезагрузка компьютера (именно «Перезагрузка», не «Завершение работы»)"
+            : $"процесс {serviceName} (PID {pid}) не завершился после Kill — "
+                + "пока он удерживает адаптер TUN или файл кэша, повторный запуск невозможен.";
+
+    /// <summary>
+    /// Проверяет по <c>/proc/&lt;pid&gt;/stat</c>, находится ли процесс на Linux в состоянии зомби (<c>Z</c>/<c>X</c>).
+    /// </summary>
+    /// <remarks>
+    /// Проверено вживую на Ubuntu 24.04 (02.01.2027): .NET <c>Process.GetProcessesByName</c> включает
+    /// уже мёртвые зомби-процессы (<c>[sing-box] &lt;defunct&gt;</c>), у которых <c>HasExited == false</c>,
+    /// и один зомби от чужого родителя блокировал старт движков ложным <c>NZ-PROC-STUCK</c>.
+    /// Зомби не держит ни TUN, ни сокетов, ни файловых замков.
+    /// </remarks>
+    internal static bool IsLinuxZombie(int pid)
+    {
+        if (!OperatingSystem.IsLinux() || pid <= 0)
+            return false;
+
+        try
+        {
+            var statPath = $"/proc/{pid}/stat";
+            if (!File.Exists(statPath))
+                return false;
+
+            return IsZombieStatLine(File.ReadAllText(statPath));
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    internal static bool IsZombieStatLine(string? statLine)
+    {
+        if (string.IsNullOrWhiteSpace(statLine))
+            return false;
+
+        // Имя процесса в скобках (comm) может содержать пробелы и скобки — ищем последнюю ')'.
+        int close = statLine.LastIndexOf(')');
+        if (close < 0)
+            return false;
+
+        for (int i = close + 1; i < statLine.Length; i++)
+        {
+            if (char.IsWhiteSpace(statLine[i]))
+                continue;
+
+            return statLine[i] is 'Z' or 'X';
+        }
+
+        return false;
+    }
 
     private bool IsStuckProcessAlive(int pid, string expectedName)
     {
         if (IsProcessAliveByIdFunc is { } check)
             return check(pid, expectedName);
+
+        if (IsLinuxZombie(pid))
+            return false;
 
         try
         {
@@ -2699,6 +2754,21 @@ public sealed class SingBoxService : SupervisedService
     /// так что сервер не пропадает навсегда — следующий старт уберёт его снова,
     /// если ключ так и не починили. В журнал — какой сервер и почему.
     /// </remarks>
+    /// <summary>Выполнено ли уже переключение имени TUN в текущей попытке <see cref="StartAsync"/>.</summary>
+    private bool _tunSwitchedInStart;
+
+    internal Task<bool> TryRepairForTestAsync(string? fatal, int repairs) =>
+        RepairAfterFailedStartAsync(fatal, repairs, CancellationToken.None);
+
+    protected override Task<bool> RepairAfterFailedStartAsync(
+        string? fatal, int repairs, CancellationToken cancellationToken)
+    {
+        if (repairs == 0)
+            _tunSwitchedInStart = false;
+
+        return Task.FromResult(RepairAfterFailedStart(fatal));
+    }
+
     protected override bool RepairAfterFailedStart(string? fatal)
     {
         try
@@ -2712,11 +2782,15 @@ public sealed class SingBoxService : SupervisedService
                 return true;
             }
 
-            // По четырём отчётам 10.12 после быстрого перезапуска Wintun не отдаёт прежнее
-            // имя адаптера netzapret0 (configure tun interface: file not found / already exists).
-            // Пробуем один раз поднять туннель на запасном имени netzapret1.
-            if (TunInterfaceFallback.SwitchToFallback(raw, fatal) is var (switched, prev, next))
+            // По отчётам 10.12 и NZ-7685D9 (02.01.2027) после быстрого перезапуска или внезапного
+            // завершения процесса Windows PnP не отдаёт прежнее имя адаптера TUN (configure tun interface:
+            // file not found / already exists). Пробуем следующее запасное имя (netzapret0 → … → netzapret3),
+            // но не больше одного переключения за одну попытку StartAsync, чтобы при сломанном драйвере
+            // не тратить 60 секунд подряд на все имена сразу.
+            if (!_tunSwitchedInStart
+                && TunInterfaceFallback.SwitchToFallback(raw, fatal) is var (switched, prev, next))
             {
+                _tunSwitchedInStart = true;
                 SingBoxConfigCompiler.WriteToFile(_configPath, switched);
                 Note($"адаптер TUN «{prev}» не освободился — пробую запасное имя «{next}»");
                 return true;
