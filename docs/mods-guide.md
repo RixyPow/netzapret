@@ -108,13 +108,17 @@ my-mod/
 
 ### Файл проекта `.csproj`
 
-NetZapret работает строго под **Windows x64 (.NET 8, WPF)**:
+Начиная с `v2.0` (подготовка в `master`) NetZapret переведён на **.NET 10 (LTS)**, а
+WPF-хост `NetZapret.Gui` работает под **Windows x64 (`net10.0-windows`, WPF)**.
+Если мод должен загружаться и на прошлых выпусках `1.15.x` под `.NET 8`, собирайте
+архив с `TargetFramework=net8.0-windows` и `LangVersion=12` (хост `.NET 10` штатно
+грузит `net8.0-windows`-сборки; пример — `examples/bench-mod/Pack.props`):
 
 ```xml
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <PlatformTarget>x64</PlatformTarget>
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
@@ -569,8 +573,8 @@ context.RegisterSingBoxHook(hook =>
 > `JsonArray` в своём коде через `ToJsonString(options)`, обязательно передавайте
 > `TypeInfoResolver = new DefaultJsonTypeInfoResolver()` и
 > `Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping` — иначе `JsonArray { "..." }`
-> в .NET 8 бросит `InvalidOperationException`. В самом `ModRuntime.ApplySingBoxHooks`
-> хост уже использует эти настройки.
+> при выключенной рефлексии бросит `InvalidOperationException`. В самом
+> `ModRuntime.ApplySingBoxHooks` хост уже использует эти настройки.
 
 ### Правка аргументов `winws2` (`ISupervisorMod.ConfigureWinws`)
 

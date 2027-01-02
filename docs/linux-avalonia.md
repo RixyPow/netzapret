@@ -1,9 +1,21 @@
 # План переноса NetZapret на Linux и Avalonia (`v2.0`)
 
-Черновик архитектуры и дорожной карты (база — `v1.15.2`, 2027-01-01).  
+Архитектура, дорожная карта и текущий статус (актуализировано `2027-01-02`, база — `v1.15.2`).  
 Цель — перевести **Windows и Linux на единую кодовую базу** в этом же репозитории, полностью уйти с WPF на **Avalonia 12** и выпускать обе платформы в рамках **одного GitHub Release** (с отдельными сборками `win-x64` и `linux-x64`).
 
 Android остаётся на потом, но заложенный здесь фундамент (`.NET 10`, кроссплатформенный `src/`, `Avalonia 12`, `nfqws2`) общий и для него.
+
+---
+
+## 0. Текущий статус (2027-01-02)
+
+| Этап | Что уже в `master` | Что осталось / не проверено вживую |
+|---|---|---|
+| **Этап 0 — `.NET 10`** | Решения, проекты, CI, `build.cmd` и `nz-dev.ps1` переведены на `.NET 10 (LTS)`; `Release -warnaserror` и все 4 набора тестов (`Core` 4310, `Gui` 668, `App` 10, `Installer` 26) зелёные | Живой прогон пересобранного `build\NetZapret.exe` и `pack.cmd` (QUIC/`msquic`, ClrMD, ETW, память в покое) |
+| **Этап 1 — Кроссплатформенный `src/` + Linux CI** | Вынесены в `src/` `AppPaths` (70+ файлов), `SubscriptionBook`, `TunnelConfig`, `SupervisorHost`, `EngineControl`, `PendingChangesService`, `EngineProcess`/`IEngineProcess`, `PlatformServices`; библиотеки `src/` и `tools/nz` на чистом `net10.0` (0 предупреждений CA1416); `Core.Tests` адаптированы под Linux, добавлена джоба `build-linux` (`ubuntu-latest`) | Вынос `ModLoadContext` / не-UI части `ModRuntime`; доведение Linux-прогона CI до стабильно зелёного на реальном `ubuntu-latest` |
+| **Этап 2 — Linux-слой и `netzapretd`** | Написаны и покрыты тестами `Nfqws2CommandLine`, `NftablesDesyncFirewall`, `NetZapret.Platform.Linux` (`LinuxPaths`, `NftablesFirewall`, `LinuxDns`, `SystemdAutostart`), JSON-RPC по Unix domain socket (`NetZapret.Core/Ipc`), `DaemonRequestDispatcher` и служба `tools/netzapretd` | Живая проверка в Linux-ВМ (реальные `nfqws2`, `nftables`, `sing-box`, `systemd`, `nz` ↔ `netzapretd` от обычного пользователя) |
+| **Этап 3 — Каркас `gui/NetZapret.App` (Avalonia 12)** | Созданы `gui/NetZapret.App` (`net10.0`, Avalonia 12.1.4, MVVM, единые дизайн-токены `AppTheme` + `Styles.axaml`, SVG-иконки `Icons.axaml`, `Manrope`, `TunnelWaveControl` на Skia, `TrayIcon`, `--supervisor`/`--stop`/`--quit`/`--tray`, экраны волны 1), `tests/NetZapret.App.Tests` (10/10 на `Avalonia.Headless`), `gui/NetZapret.App.sln` и ключ `-Ui wpf\|avalonia` в `tools/dev/nz-dev.ps1` | Интерактивная живая проверка окна `NetZapret.App.exe` на Windows и Linux, переключение через `nz-dev -Target fork -Ui avalonia`, полный паритет экранов волн 1–3 |
+| **Этапы 4–6** | Каркас волн 1–3 (заглушки для разделов волн 2–3 готовы в навигации) | Полный перенос экранов волн 1–3, `ModApi v2`, отказ от WPF, упаковка Linux (`tar.gz`/`install.sh`/`.deb`/`.rpm`) |
 
 ---
 
@@ -32,8 +44,8 @@ Android остаётся на потом, но заложенный здесь �
 
 ### Главные сложности
 1. **WPF-окно без MVVM (`gui/NetZapret.Gui`):** 57 `.xaml`-файлов (~18,4 тыс. строк) и 157 `.cs`-файлов (~89 тыс. строк, из них ~53 тыс. строк code-behind в 54 `.xaml.cs`). Внутри: 284 создания WPF-контролов в C#, 254 `SetResourceReference`, 195 `<Trigger>`/`<DataTrigger>`, 155 `ControlTemplate`, 82 WPF-анимации и 200+ глифов `Segoe Fluent Icons` (которого нет на Linux и нельзя класть в дистрибутив). Переписать «автозаменой» это нельзя — нужен полноценный перенос на стили/контролы Avalonia и чистый слой состояния/ViewModel.
-2. **Часть бизнес-логики всё ещё внутри `gui/NetZapret.Gui`:** `TunnelConfig.cs` (~1 700 строк), `SupervisorHost.cs` (~1 680 строк), `EngineControl.cs`, `PendingChangesService.cs`, не-UI часть `ModRuntime.cs`. Это нужно вытащить в `src/` до старта GUI.
-3. **~30 файлов с Win32 API / реестром / WFP / ETW в `src/`** — требуется платформенная абстракция и Linux-реализация.
+2. **Часть бизнес-логики всё ещё внутри `gui/NetZapret.Gui`:** не-UI часть `ModRuntime.cs` и оконный мост модов остаются в WPF-проекте до этапа 5 (`TunnelConfig.cs`, `SupervisorHost.cs`, `EngineControl.cs`, `PendingChangesService.cs`, `SubscriptionBook.cs` и `AppPaths.cs` уже вынесены в `src/`).
+3. **Платформенные швы в `src/`:** базовые контракты (`PlatformServices` + `NetZapret.Platform.Linux`) и кроссплатформенные ветки `net10.0` уже добавлены; остаётся живая отладка на Linux (включая D-Bus пробуждение, `SO_BINDTODEVICE` и наблюдение через Clash API / `SOCK_DIAG`).
 
 ---
 
