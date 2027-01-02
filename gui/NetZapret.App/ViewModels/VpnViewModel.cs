@@ -3,28 +3,78 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NetZapret.App.Services;
 using NetZapret.Core;
+using NetZapret.Subscriptions;
 
 namespace NetZapret.App.ViewModels;
 
+/// <summary>Вариант пресета User-Agent в выпадающем списке карточки подписки.</summary>
+public sealed record UserAgentOption(string Id, string Label);
+
 /// <summary>
-/// Строка подписки в разделе «VPN»: показывает только имя и участие в пуле (без ссылки-секрета).
+/// Строка подписки в разделе «VPN»: показывает только имя, участие в пуле и пресет User-Agent (без ссылки-секрета).
 /// </summary>
 public sealed class SubscriptionItemViewModel : ObservableObject
 {
     private readonly Action<SubscriptionItemViewModel, bool> _onToggle;
+    private readonly Action<SubscriptionItemViewModel, string?> _onUserAgentChanged;
     private bool _inPool;
+    private UserAgentOption _selectedUserAgent;
+    private readonly string? _customUserAgent;
 
-    public SubscriptionItemViewModel(SubscriptionInfo info, Action<SubscriptionItemViewModel, bool> onToggle)
+    public SubscriptionItemViewModel(
+        Services.SubscriptionInfo info,
+        Action<SubscriptionItemViewModel, bool> onToggle,
+        Action<SubscriptionItemViewModel, string?> onUserAgentChanged)
     {
         Index = info.Index;
         Name = info.Name;
+        IsLocal = info.IsLocal;
         _inPool = info.InPool;
+        _customUserAgent = info.CustomUserAgent;
         _onToggle = onToggle;
+        _onUserAgentChanged = onUserAgentChanged;
+
+        var options = SubscriptionUserAgent.All
+            .Where(p => !p.IsCustom)
+            .Select(p => new UserAgentOption(p.Id, p.ShortLabel))
+            .ToList();
+
+        var normalized = SubscriptionUserAgent.NormalizePresetId(info.UserAgentPreset);
+        if (string.Equals(normalized, SubscriptionUserAgent.Custom, StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(info.CustomUserAgent))
+        {
+            var badge = SubscriptionUserAgent.BadgeText(normalized, info.CustomUserAgent) ?? "Свой";
+            options.Add(new UserAgentOption(SubscriptionUserAgent.Custom, $"Свой: {badge}"));
+        }
+
+        UserAgentOptions = options;
+        _selectedUserAgent = options.FirstOrDefault(o =>
+            string.Equals(o.Id, normalized ?? SubscriptionUserAgent.Auto, StringComparison.OrdinalIgnoreCase))
+            ?? options[0];
     }
 
     public int Index { get; }
 
     public string Name { get; }
+
+    public bool IsLocal { get; }
+
+    public bool CanChooseUserAgent => !IsLocal;
+
+    public IReadOnlyList<UserAgentOption> UserAgentOptions { get; }
+
+    public UserAgentOption SelectedUserAgent
+    {
+        get => _selectedUserAgent;
+        set
+        {
+            if (value is not null && SetProperty(ref _selectedUserAgent, value))
+            {
+                OnPropertyChanged(nameof(StateText));
+                _onUserAgentChanged(this, value.Id);
+            }
+        }
+    }
 
     public bool InPool
     {
@@ -39,7 +89,20 @@ public sealed class SubscriptionItemViewModel : ObservableObject
         }
     }
 
-    public string StateText => InPool ? "В работе (идёт в пул туннеля)" : "Выключена";
+    public string? CustomUserAgent =>
+        string.Equals(_selectedUserAgent.Id, SubscriptionUserAgent.Custom, StringComparison.OrdinalIgnoreCase)
+            ? _customUserAgent
+            : null;
+
+    public string StateText
+    {
+        get
+        {
+            var baseText = InPool ? "В работе (идёт в пул туннеля)" : "Выключена";
+            var ua = SubscriptionUserAgent.BadgeText(_selectedUserAgent.Id, CustomUserAgent);
+            return ua is null ? baseText : $"{baseText} · UA: {ua}";
+        }
+    }
 }
 
 /// <summary>
@@ -147,7 +210,7 @@ public sealed class VpnViewModel : PageViewModelBase
 
             Subscriptions.Clear();
             foreach (var item in overview.Items)
-                Subscriptions.Add(new SubscriptionItemViewModel(item, OnSubscriptionToggled));
+                Subscriptions.Add(new SubscriptionItemViewModel(item, OnSubscriptionToggled, OnSubscriptionUserAgentChanged));
 
             OnPropertyChanged(nameof(HasSubscriptions));
             SubscriptionsSummary = overview.Summary;
@@ -176,6 +239,15 @@ public sealed class VpnViewModel : PageViewModelBase
         var settings = _service.LoadSettings();
         SubscriptionsSummary = _service.LoadSubscriptions(settings).Summary;
         UpdateStatusNote(settings);
+        _onStateChanged?.Invoke();
+    }
+
+    private void OnSubscriptionUserAgentChanged(SubscriptionItemViewModel item, string? presetId)
+    {
+        if (_loading)
+            return;
+
+        _service.SetSubscriptionUserAgent(item.Index, presetId, item.CustomUserAgent);
         _onStateChanged?.Invoke();
     }
 

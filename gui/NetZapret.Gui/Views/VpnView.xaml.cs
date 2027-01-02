@@ -1205,7 +1205,7 @@ public partial class VpnView : UserControl, IConfigRefreshable
             // серверы лежали в запасе. Разбор запаса и чтение истории расхода — тоже в фоне.
             var keptRead = await Task.Run(() =>
             {
-                var found = SubscriptionPool.KeptWhileAsking(row.Entry.Url, force, DateTimeOffset.Now);
+                var found = SubscriptionPool.KeptWhileAsking(row.Entry.Url, force, DateTimeOffset.Now, fetch: row.Entry.FetchProfile);
                 var usageSamples = found is not null ? SubscriptionUsage.Samples(row.Entry.Url) : null;
                 return (found, usageSamples);
             }, cancellationToken);
@@ -1225,7 +1225,7 @@ public partial class VpnView : UserControl, IConfigRefreshable
             // чтением, что у движка; к панели идут ⟳ и «Обновить».
             var (read, samples) = await Task.Run(async () =>
             {
-                var result = await SubscriptionPool.ReadOneAsync(row.Entry.Url, force, cancellationToken).ConfigureAwait(false);
+                var result = await SubscriptionPool.ReadOneAsync(row.Entry.Url, force, cancellationToken, fetch: row.Entry.FetchProfile).ConfigureAwait(false);
                 var usageSamples = result.Info is not null ? SubscriptionUsage.Samples(row.Entry.Url) : [];
                 return (result, usageSamples);
             }, cancellationToken);
@@ -1253,6 +1253,9 @@ public partial class VpnView : UserControl, IConfigRefreshable
             // вправе знать, куда делись пять.
             if (skipped > 0)
                 parts.Add($"ещё {skipped} sing-box не поддерживает");
+
+            if (SubscriptionUserAgent.BadgeText(row.Entry.UserAgentPreset, row.Entry.CustomUserAgent) is { } uaBadge)
+                parts.Add($"UA: {uaBadge}");
 
             // Поставщик перенёс подписку — ссылка в книге новая, и в этой
             // книге тоже: вкладка держит свою и записала бы старую обратно.
@@ -2518,7 +2521,7 @@ public partial class VpnView : UserControl, IConfigRefreshable
         else if (request.Kind == AddKind.LocalSubscription)
             AddLocalSubscription(request.Input, request.Name, request.InPool, request.ExtraSubscriptions);
         else
-            AddSubscription(request.Input, request.Name, request.InPool);
+            AddSubscription(request.Input, request.Name, request.InPool, request.UserAgentPreset, request.CustomUserAgent);
     }
 
     /// <summary>Локальный файл подписки — копией в config\subscriptions\ и отдельной записью в книгу.</summary>
@@ -2649,7 +2652,12 @@ public partial class VpnView : UserControl, IConfigRefreshable
     /// <summary>Ссылку подписки — в книгу; обёртки клиентов уже развёрнуты окном.</summary>
     /// <param name="name">Имя; <c>null</c> — первое свободное.</param>
     /// <param name="inPool">Сразу в работу.</param>
-    private void AddSubscription(string url, string? name, bool inPool)
+    private void AddSubscription(
+        string url,
+        string? name,
+        bool inPool,
+        string? userAgentPreset = null,
+        string? customUserAgent = null)
     {
         try
         {
@@ -2662,7 +2670,21 @@ public partial class VpnView : UserControl, IConfigRefreshable
                 return;
             }
 
-            book.Entries.Add(new SubscriptionEntry { Name = name, Url = url, InPool = inPool });
+            var normalizedPreset = SubscriptionUserAgent.NormalizePresetId(userAgentPreset);
+            var normalizedCustom = string.Equals(normalizedPreset, SubscriptionUserAgent.Custom, StringComparison.OrdinalIgnoreCase)
+                ? SubscriptionUserAgent.SanitizeHeaderValue(customUserAgent)
+                : null;
+            if (string.IsNullOrEmpty(normalizedCustom))
+                normalizedCustom = null;
+
+            book.Entries.Add(new SubscriptionEntry
+            {
+                Name = name,
+                Url = url,
+                InPool = inPool,
+                UserAgentPreset = normalizedPreset,
+                CustomUserAgent = normalizedCustom,
+            });
             book.Save();
 
             // По умолчанию новая встаёт в работу сразу: подписку добавляют,
@@ -3087,7 +3109,15 @@ public partial class VpnView : UserControl, IConfigRefreshable
     {
         bool isLocal = LocalSubscriptions.IsLocal(row.Entry.Url);
         var taken = _rows.Where(r => !ReferenceEquals(r, row)).Select(r => r.Entry.Name).ToList();
-        var window = new SubscriptionEditWindow(row.Entry.Name, taken, isLocal) { Owner = Window.GetWindow(this) };
+        var window = new SubscriptionEditWindow(
+            row.Entry.Name,
+            taken,
+            isLocal,
+            row.Entry.UserAgentPreset,
+            row.Entry.CustomUserAgent)
+        {
+            Owner = Window.GetWindow(this),
+        };
 
         if (window.ShowDialog() != true || window.ChosenName is not { } name)
             return;
@@ -3103,9 +3133,20 @@ public partial class VpnView : UserControl, IConfigRefreshable
             entry.Name = name;
 
             if (window.ChosenBody is { } body && isLocal)
+            {
                 LocalSubscriptions.Replace(entry.Url, body);
-            else if (window.ChosenUrl is { } url)
-                entry.Url = url;
+            }
+            else
+            {
+                if (window.ChosenUrl is { } url)
+                    entry.Url = url;
+
+                if (window.UserAgentChanged)
+                {
+                    entry.UserAgentPreset = window.ChosenUserAgentPreset;
+                    entry.CustomUserAgent = window.ChosenCustomUserAgent;
+                }
+            }
 
             book.Save();
 
@@ -3117,17 +3158,23 @@ public partial class VpnView : UserControl, IConfigRefreshable
 
             Status.Text = window.ChosenBody is not null
                 ? $"«{name}»: файл подписки обновлён. Применится при следующем запуске движков."
-                : window.ChosenUrl is null
-                    ? $"Подписка переименована: «{name}»."
-                    : $"«{name}»: ссылка заменена. Применится при следующем запуске движков.";
+                : window.ChosenUrl is not null
+                    ? $"«{name}»: ссылка заменена. Применится при следующем запуске движков."
+                    : window.UserAgentChanged
+                        ? $"«{name}»: User-Agent обновлён — перечитываю подписку с новым профилем."
+                        : $"Подписка переименована: «{name}».";
 
-            if ((window.ChosenUrl is not null || window.ChosenBody is not null) && entry.Working)
+            if ((window.ChosenUrl is not null || window.ChosenBody is not null || window.UserAgentChanged) && entry.Working)
                 this.OfferExternal(
                     key: $"ext:vpn:sub-edit:{RestartOffer.NormalizeKeyPart(name)}",
                     category: NetZapret.Core.PendingChanges.PendingChangesDiff.CategoryVpn,
                     label: $"Подписка «{name}»",
                     oldValue: string.Empty,
-                    newValue: window.ChosenBody is not null ? "файл обновлён" : "ссылка заменена");
+                    newValue: window.ChosenBody is not null
+                        ? "файл обновлён"
+                        : window.ChosenUrl is not null
+                            ? "ссылка заменена"
+                            : "сменён User-Agent");
         }
         catch (Exception ex)
         {

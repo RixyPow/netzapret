@@ -116,7 +116,13 @@ public sealed class DesktopEngineAppService : IEngineAppService
                 ? $"Подписка {i + 1}"
                 : entry.Name.Trim();
 
-            items.Add(new SubscriptionInfo(i, displayName, entry.Working));
+            items.Add(new SubscriptionInfo(
+                i,
+                displayName,
+                entry.Working,
+                entry.UserAgentPreset,
+                entry.CustomUserAgent,
+                LocalSubscriptions.IsLocal(entry.Url)));
         }
 
         return new SubscriptionOverview(
@@ -134,6 +140,16 @@ public sealed class DesktopEngineAppService : IEngineAppService
 
         SubscriptionBook.SetWorking(book.Entries[index].Url, inPool);
         PendingChangesService.Current.NotifyChanged();
+    }
+
+    public void SetSubscriptionUserAgent(int index, string? presetId, string? customUserAgent)
+    {
+        var book = SubscriptionBook.Load();
+        if (index < 0 || index >= book.Entries.Count)
+            return;
+
+        if (SubscriptionBook.SetUserAgent(book.Entries[index].Url, presetId, customUserAgent))
+            PendingChangesService.Current.NotifyChanged();
     }
 
     public IReadOnlyList<PresetInfo> LoadPresets()

@@ -3,9 +3,10 @@ using System.Text;
 
 namespace NetZapret.Subscriptions;
 
-/// <summary>Подписка, включённая в пул: имя для меток и ссылка.</summary>
+/// <summary>Подписка, включённая в пул: имя для меток, ссылка и параметры User-Agent.</summary>
 /// <param name="Url">Пароль: не печатается и не пишется в журнал.</param>
-public sealed record PoolSource(string Name, string Url);
+/// <param name="Fetch">Профиль User-Agent и доп. заголовков; <c>null</c> — «Авто».</param>
+public sealed record PoolSource(string Name, string Url, SubscriptionFetchProfile? Fetch = null);
 
 /// <summary>Что дала одна подписка пула.</summary>
 /// <param name="Servers">Серверы в порядке подписки, с тегами пула (<see cref="SubscriptionPool.Tag"/>).</param>
@@ -142,17 +143,10 @@ public static class SubscriptionPool
             }));
 
     /// <summary>Чья панель: адрес после развёртки обёртки клиента.</summary>
-    private static string Panel(string url)
-    {
-        try
-        {
-            return SubscriptionClient.Unwrap(new Uri(url)).Host;
-        }
-        catch (Exception)
-        {
-            return url;
-        }
-    }
+    private static string Panel(string url) =>
+        SubscriptionClient.TryUnwrap(url, out var unwrapped) && unwrapped is not null
+            ? unwrapped.Host
+            : url;
 
     /// <summary>
     /// Сколько прочитанная подписка считается свежей и не перечитывается.
@@ -209,7 +203,12 @@ public static class SubscriptionPool
             return null;
         }
 
-        if (LoadReserve(folder, source.Url) is not { } kept || kept.Info.Servers.Count == 0)
+        if (LoadReserveWithKey(folder, source.Url) is not { } kept || kept.Info.Servers.Count == 0)
+            return null;
+
+        // Если пользователь сменил пресет User-Agent у подписки — старый запас под другим UA
+        // не должен откладывать опрос панели: сразу запрашиваем панель с новым UA.
+        if (!SameFetchKey(kept.FetchKey, source.Fetch))
             return null;
 
         var age = now.ToUniversalTime() - kept.At.ToUniversalTime();
@@ -234,12 +233,14 @@ public static class SubscriptionPool
 
     /// <summary>Одна подписка: локальный файл, свежий запас без сети, иначе панель, при отказе — запас любой давности.</summary>
     /// <param name="force">Идти к панели, даже если запас свежий: ⟳ и «Обновить».</param>
+    /// <param name="fetch">Профиль User-Agent подписки; <c>null</c> — «Авто».</param>
     public static async Task<SubscriptionRead> ReadOneAsync(
         string url,
         bool force,
         CancellationToken cancellationToken,
         string? reserveDirectory = null,
-        string? localDirectory = null)
+        string? localDirectory = null,
+        SubscriptionFetchProfile? fetch = null)
     {
         if (LocalSubscriptions.IsLocal(url))
         {
@@ -253,7 +254,8 @@ public static class SubscriptionPool
         // Сначала проверяем mtime файла запаса, чтобы не читать и не парсить до 5 МБ
         // текста вхолостую, когда запас заведомо старше FreshFor.
         if (!force && IsReserveFresh(folder, url)
-            && LoadReserve(folder, url) is { } fresh
+            && LoadReserveWithKey(folder, url) is { } fresh
+            && SameFetchKey(fresh.FetchKey, fetch)
             && fresh.Info.Servers.Count > 0
             && DateTimeOffset.Now - fresh.At < FreshFor)
         {
@@ -264,13 +266,16 @@ public static class SubscriptionPool
 
         try
         {
-            using var client = new SubscriptionClient();
-            var info = await client.FetchAsync(new Uri(url), cancellationToken);
+            using var client = SubscriptionClient.Create(fetch);
+            var targetUri = SubscriptionClient.TryUnwrap(url, out var unwrapped) && unwrapped is not null
+                ? unwrapped
+                : new Uri(url);
+            var info = await client.FetchAsync(targetUri, cancellationToken);
 
             // Ответила, но не разобралась — в запас такое не кладём: он
             // затёр бы последний хороший ответ пустым.
             if (info.Servers.Count > 0 && client.LastBody is { } body)
-                SaveReserve(folder, url, body, info);
+                SaveReserve(folder, url, body, info, SubscriptionUserAgent.CacheKey(fetch));
 
             // Расход — для полоски и прогноза на вкладке VPN (SubscriptionUsage, 19.10).
             // Только при своей папке запаса: чужая — это проверка, и писать
@@ -303,7 +308,7 @@ public static class SubscriptionPool
 
         var existingReserve = LoadReserve(folder, url);
 
-        if (await ReadFallbackAsync(folder, url, existingReserve, cancellationToken) is { } rescued)
+        if (await ReadFallbackAsync(folder, url, existingReserve, cancellationToken, fetch) is { } rescued)
             return rescued with { Error = $"{error} — прочитана по запасному адресу поставщика" };
 
         if (existingReserve is { } reserve && reserve.Info.Servers.Count > 0)
@@ -316,7 +321,8 @@ public static class SubscriptionPool
         string folder,
         string url,
         (SubscriptionInfo Info, DateTimeOffset At)? existingReserve,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        SubscriptionFetchProfile? fetch = null)
     {
         if (existingReserve?.Info.FallbackUrl is not { } fallback
             || string.Equals(fallback, url, StringComparison.Ordinal))
@@ -324,7 +330,7 @@ public static class SubscriptionPool
 
         try
         {
-            using var client = new SubscriptionClient();
+            using var client = SubscriptionClient.Create(fetch);
             var info = await client.FetchAsync(new Uri(fallback), cancellationToken);
 
             if (info.Servers.Count == 0 || client.LastBody is not { } body)
@@ -332,7 +338,7 @@ public static class SubscriptionPool
 
             // Запасная панель могла не назвать запасного адреса — прежний остаётся.
             info = info with { FallbackUrl = info.FallbackUrl ?? fallback };
-            SaveReserve(folder, url, body, info);
+            SaveReserve(folder, url, body, info, SubscriptionUserAgent.CacheKey(fetch));
 
             return new SubscriptionRead(info, DateTimeOffset.Now, SubscriptionReadSource.Panel, null);
         }
@@ -349,7 +355,7 @@ public static class SubscriptionPool
     private static async Task<PoolPart> ReadAsync(
         PoolSource source, string folder, CancellationToken cancellationToken, string? localDirectory = null)
     {
-        var read = await ReadOneAsync(source.Url, force: false, cancellationToken, folder, localDirectory);
+        var read = await ReadOneAsync(source.Url, force: false, cancellationToken, folder, localDirectory, source.Fetch);
 
         return read.Source switch
         {
@@ -803,19 +809,22 @@ public static class SubscriptionPool
     /// </remarks>
     private sealed record ReserveMeta(
         string? Title, long Upload, long Download, long Total, DateTimeOffset? Expires, double? Interval,
-        string? Support = null, string? WebPage = null, string? Announce = null, string? Fallback = null);
+        string? Support = null, string? WebPage = null, string? Announce = null, string? Fallback = null,
+        string? FetchKey = null);
 
-    internal static void SaveReserve(string folder, string url, string body, SubscriptionInfo? info = null)
+    internal static void SaveReserve(string folder, string url, string body, SubscriptionInfo? info = null, string? fetchKey = null)
     {
         try
         {
             var path = ReservePath(folder, url);
 
-            if (info is not null)
+            if (info is not null || fetchKey is not null)
             {
-                var meta = new ReserveMeta(
-                    info.Title, info.UploadBytes, info.DownloadBytes, info.TotalBytes, info.ExpiresAt, info.UpdateIntervalHours,
-                    info.SupportUrl, info.WebPageUrl, info.Announce, info.FallbackUrl);
+                var meta = info is not null
+                    ? new ReserveMeta(
+                        info.Title, info.UploadBytes, info.DownloadBytes, info.TotalBytes, info.ExpiresAt, info.UpdateIntervalHours,
+                        info.SupportUrl, info.WebPageUrl, info.Announce, info.FallbackUrl, fetchKey)
+                    : new ReserveMeta(null, 0, 0, 0, null, null, FetchKey: fetchKey);
                 Core.AtomicFile.WriteAllText(path + ".meta", System.Text.Json.JsonSerializer.Serialize(meta));
             }
 
@@ -885,15 +894,24 @@ public static class SubscriptionPool
     /// без сети — показывать его дважды незачем.
     /// </remarks>
     public static (SubscriptionInfo Info, DateTimeOffset At)? KeptWhileAsking(
-        string url, bool force, DateTimeOffset now, string? reserveDirectory = null)
+        string url, bool force, DateTimeOffset now, string? reserveDirectory = null, SubscriptionFetchProfile? fetch = null)
     {
         if (LocalSubscriptions.IsLocal(url))
             return null;
 
-        if (Kept(url, reserveDirectory) is not { } kept || kept.Info.Servers.Count == 0)
+        if (LoadReserveWithKey(reserveDirectory ?? DefaultReserveDirectory, url) is not { } kept || kept.Info.Servers.Count == 0)
             return null;
 
-        return force || now - kept.At >= FreshFor ? kept : null;
+        return force || !SameFetchKey(kept.FetchKey, fetch) || now - kept.At >= FreshFor
+            ? (kept.Info, kept.At)
+            : null;
+    }
+
+    private static bool SameFetchKey(string? storedKey, SubscriptionFetchProfile? requested)
+    {
+        var left = string.IsNullOrWhiteSpace(storedKey) ? SubscriptionUserAgent.Auto : storedKey.Trim();
+        var right = SubscriptionUserAgent.CacheKey(requested);
+        return string.Equals(left, right, StringComparison.Ordinal);
     }
 
     private static bool IsReserveFresh(string folder, string url)
@@ -910,7 +928,10 @@ public static class SubscriptionPool
         }
     }
 
-    private static (SubscriptionInfo Info, DateTimeOffset At)? LoadReserve(string folder, string url)
+    private static (SubscriptionInfo Info, DateTimeOffset At)? LoadReserve(string folder, string url) =>
+        LoadReserveWithKey(folder, url) is { } loaded ? (loaded.Info, loaded.At) : null;
+
+    private static (SubscriptionInfo Info, DateTimeOffset At, string? FetchKey)? LoadReserveWithKey(string folder, string url)
     {
         try
         {
@@ -953,7 +974,7 @@ public static class SubscriptionPool
                 FallbackUrl = meta?.Fallback,
             };
 
-            return (info, new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero).ToLocalTime());
+            return (info, new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero).ToLocalTime(), meta?.FetchKey);
         }
         catch (Exception)
         {

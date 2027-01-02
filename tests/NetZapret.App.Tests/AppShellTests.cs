@@ -210,6 +210,11 @@ public sealed class AppShellTests
         vm.Subscriptions[1].InPool = true;
         Assert.True(service.LoadSubscriptions(service.Settings).Items[1].InPool);
 
+        var v2Option = vm.Subscriptions[0].UserAgentOptions.Single(o => o.Id == "v2rayn");
+        vm.Subscriptions[0].SelectedUserAgent = v2Option;
+        Assert.Equal("v2rayn", service.LoadSubscriptions(service.Settings).Items[0].UserAgentPreset);
+        Assert.Contains("UA: v2rayN", vm.Subscriptions[0].StateText, StringComparison.Ordinal);
+
         vm.WarpEnabled = true;
         vm.KillSwitch = true;
         vm.DnsLeakGuard = false;

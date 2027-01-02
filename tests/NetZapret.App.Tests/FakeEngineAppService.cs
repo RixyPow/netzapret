@@ -154,6 +154,18 @@ internal sealed class FakeEngineAppService : IEngineAppService
         _subscriptions[index] = _subscriptions[index] with { InPool = inPool };
     }
 
+    public void SetSubscriptionUserAgent(int index, string? presetId, string? customUserAgent)
+    {
+        if (index < 0 || index >= _subscriptions.Count)
+            return;
+
+        _subscriptions[index] = _subscriptions[index] with
+        {
+            UserAgentPreset = presetId,
+            CustomUserAgent = customUserAgent,
+        };
+    }
+
     public IReadOnlyList<PresetInfo> LoadPresets() => _presets;
 
     public IReadOnlyList<RouteItem> LoadRoutes(AppSettings settings) =>

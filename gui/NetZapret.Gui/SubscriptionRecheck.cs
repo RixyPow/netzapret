@@ -71,7 +71,11 @@ internal static class SubscriptionRecheck
 
                 try
                 {
-                    read = await SubscriptionPool.ReadOneAsync(part.Source.Url, force: true, CancellationToken.None);
+                    read = await SubscriptionPool.ReadOneAsync(
+                        part.Source.Url,
+                        force: true,
+                        CancellationToken.None,
+                        fetch: part.Source.Fetch);
                 }
                 catch (Exception ex)
                 {

@@ -25,8 +25,41 @@ public sealed class SubscriptionEntry
     /// </remarks>
     public bool? InPool { get; set; }
 
+    /// <summary>
+    /// Выбранный пресет <c>User-Agent</c> (<c>v2rayn</c>, <c>kabosu</c>, <c>mihomo</c>,
+    /// <c>happ</c>, <c>singbox</c>, <c>custom</c>); <c>null</c> — «Авто» (sing-box → Happ).
+    /// </summary>
+    public string? UserAgentPreset { get; set; }
+
+    /// <summary>Свой <c>User-Agent</c>, если <see cref="UserAgentPreset"/> равен <c>"custom"</c>.</summary>
+    public string? CustomUserAgent { get; set; }
+
     [JsonIgnore]
     public bool Working => InPool == true;
+
+    /// <summary>Профиль запроса подписки; <c>null</c>, если используется режим по умолчанию («Авто»).</summary>
+    [JsonIgnore]
+    public SubscriptionFetchProfile? FetchProfile
+    {
+        get
+        {
+            var preset = SubscriptionUserAgent.NormalizePresetId(UserAgentPreset);
+            if (preset is null)
+                return null;
+
+            var custom = preset.Equals(SubscriptionUserAgent.Custom, StringComparison.OrdinalIgnoreCase)
+                ? SubscriptionUserAgent.SanitizeHeaderValue(CustomUserAgent)
+                : null;
+
+            if (preset.Equals(SubscriptionUserAgent.Custom, StringComparison.OrdinalIgnoreCase)
+                && string.IsNullOrEmpty(custom))
+            {
+                return null;
+            }
+
+            return new SubscriptionFetchProfile(preset, custom);
+        }
+    }
 }
 
 /// <summary>
@@ -277,6 +310,46 @@ public sealed class SubscriptionBook
     /// В пуле прежние серверы никуда не деваются, и выбор сохраняется.
     /// </remarks>
     public static void MakeActive(SubscriptionEntry entry) => SetWorking(entry.Url, true);
+
+    /// <summary>Меняет пресет <c>User-Agent</c> у подписки и сохраняет книгу.</summary>
+    public static bool SetUserAgent(string url, string? presetId, string? customUserAgent = null, string? path = null)
+    {
+        var book = Load(path);
+        var matches = book.Entries.Where(e => Same(e.Url, url)).ToList();
+
+        if (matches.Count == 0)
+            return false;
+
+        var normalizedPreset = SubscriptionUserAgent.NormalizePresetId(presetId);
+        var normalizedCustom = string.Equals(normalizedPreset, SubscriptionUserAgent.Custom, StringComparison.OrdinalIgnoreCase)
+            ? SubscriptionUserAgent.SanitizeHeaderValue(customUserAgent)
+            : null;
+
+        if (string.Equals(normalizedPreset, SubscriptionUserAgent.Custom, StringComparison.OrdinalIgnoreCase)
+            && string.IsNullOrEmpty(normalizedCustom))
+        {
+            normalizedPreset = null;
+            normalizedCustom = null;
+        }
+
+        bool changed = false;
+
+        foreach (var entry in matches)
+        {
+            if (!string.Equals(entry.UserAgentPreset, normalizedPreset, StringComparison.Ordinal)
+                || !string.Equals(entry.CustomUserAgent, normalizedCustom, StringComparison.Ordinal))
+            {
+                entry.UserAgentPreset = normalizedPreset;
+                entry.CustomUserAgent = normalizedCustom;
+                changed = true;
+            }
+        }
+
+        if (changed)
+            book.Save(path);
+
+        return changed;
+    }
 
     /// <summary>Счёт для показа. Ссылки не разглашает — в том и смысл.</summary>
     public string Describe(AppSettings settings)

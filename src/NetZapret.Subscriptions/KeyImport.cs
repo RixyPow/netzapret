@@ -99,13 +99,8 @@ public static class KeyImport
         if (SubscriptionClient.IsEncryptedHapp(line))
             return new([], null, SubscriptionClient.EncryptedHappMessage);
 
-        if (!line.Contains(' ') && Uri.TryCreate(line, UriKind.Absolute, out var uri))
-        {
-            var unwrapped = SubscriptionClient.Unwrap(uri);
-
-            if (unwrapped.Scheme == Uri.UriSchemeHttp || unwrapped.Scheme == Uri.UriSchemeHttps)
-                return new([], unwrapped.AbsoluteUri, null);
-        }
+        if (!line.Contains(' ') && SubscriptionClient.TryUnwrap(line, out var unwrapped) && unwrapped is not null)
+            return new([], unwrapped.AbsoluteUri, null);
 
         // Base64-подписка файлом или из буфера (без «://» в открытом виде).
         if (!trimmed.Contains("://", StringComparison.Ordinal))

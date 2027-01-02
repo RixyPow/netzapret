@@ -38,7 +38,7 @@
                     <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="vm:SubscriptionItemViewModel">
                             <Border Classes="subtleCard" Margin="0,0,0,8">
-                                <Grid ColumnDefinitions="Auto,*,Auto">
+                                <Grid ColumnDefinitions="Auto,*,Auto,Auto">
                                     <Border Classes="iconTile" Margin="0,0,12,0">
                                         <PathIcon Data="{StaticResource IconVpn}"
                                                   Width="18"
@@ -49,7 +49,21 @@
                                         <TextBlock Classes="cardTitle" Text="{Binding Name}" />
                                         <TextBlock Classes="caption" Text="{Binding StateText}" />
                                     </StackPanel>
-                                    <ToggleButton Grid.Column="2"
+                                    <ComboBox Grid.Column="2"
+                                              IsVisible="{Binding CanChooseUserAgent}"
+                                              ItemsSource="{Binding UserAgentOptions}"
+                                              SelectedItem="{Binding SelectedUserAgent, Mode=TwoWay}"
+                                              MinWidth="116"
+                                              Margin="0,0,12,0"
+                                              VerticalAlignment="Center"
+                                              ToolTip.Tip="User-Agent для запроса подписки (Авто, v2rayN, Kabosu, Mihomo, Happ, sing-box)">
+                                        <ComboBox.ItemTemplate>
+                                            <DataTemplate x:DataType="vm:UserAgentOption">
+                                                <TextBlock Text="{Binding Label}" />
+                                            </DataTemplate>
+                                        </ComboBox.ItemTemplate>
+                                    </ComboBox>
+                                    <ToggleButton Grid.Column="3"
                                                   Classes="switch"
                                                   IsChecked="{Binding InPool, Mode=TwoWay}" />
                                 </Grid>

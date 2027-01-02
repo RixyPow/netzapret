@@ -1923,10 +1923,10 @@ public static class SupportReport
                 return;
             var trimmed = url.Trim();
             Add(trimmed, includeExotic: true);
-            // Обёртки вроде happ://add/https://... — прячем и развёрнутую ссылку подписки.
-            if (Uri.TryCreate(trimmed, UriKind.Absolute, out var parsedUri))
+            // Обёртки вроде happ://add/https://... и kabosu://... — прячем и развёрнутую ссылку подписки.
+            if (Subscriptions.SubscriptionClient.TryUnwrap(trimmed, out var parsedUri) && parsedUri is not null)
             {
-                var unwrapped = Subscriptions.SubscriptionClient.Unwrap(parsedUri).OriginalString;
+                var unwrapped = parsedUri.OriginalString;
                 if (!string.Equals(unwrapped, trimmed, StringComparison.Ordinal))
                     Add(unwrapped, includeExotic: true);
             }
@@ -2103,11 +2103,7 @@ public static class SupportReport
             if (string.IsNullOrWhiteSpace(s) || !s.Contains("://", StringComparison.Ordinal))
                 continue;
 
-            if (!Uri.TryCreate(s.Trim(), UriKind.Absolute, out var uri))
-                continue;
-
-            var unwrapped = Subscriptions.SubscriptionClient.Unwrap(uri);
-            if (unwrapped.Scheme is not ("http" or "https"))
+            if (!Subscriptions.SubscriptionClient.TryUnwrap(s.Trim(), out var unwrapped) || unwrapped is null)
                 continue;
 
             var idnHost = unwrapped.IdnHost;

@@ -26,7 +26,9 @@ public sealed record AddRequest(
     string? Name,
     string Input,
     bool InPool,
-    IReadOnlyList<MihomoProxyProvider>? ExtraSubscriptions = null);
+    IReadOnlyList<MihomoProxyProvider>? ExtraSubscriptions = null,
+    string? UserAgentPreset = null,
+    string? CustomUserAgent = null);
 
 /// <summary>
 /// Добавление подписки или ключей — отдельным окном, как в Happ.
@@ -61,6 +63,10 @@ public partial class SubscriptionAddWindow : Window
         TitleBarTheme.Follow(this);
 
         _taken = taken;
+
+        foreach (var preset in SubscriptionUserAgent.All)
+            UserAgentBox.Items.Add(preset.Label);
+        UserAgentBox.SelectedIndex = 0;
 
         SecretPasteGuard.Attach(UrlBox, pasted => Fill(pasted, name: null, where: "Вставлено"));
         SecretPasteGuard.Attach(KeysBox, OnOversizedKeysPaste);
@@ -107,6 +113,38 @@ public partial class SubscriptionAddWindow : Window
 
     private void OnInPool(object sender, RoutedEventArgs e) =>
         InPoolWord.Text = InPool.IsChecked == true ? "вкл." : "выкл.";
+
+    private void OnUserAgentChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (CustomUserAgentSection is null || UserAgentBox is null)
+            return;
+
+        var preset = SelectedUserAgentPreset();
+        CustomUserAgentSection.Visibility = preset.IsCustom ? Visibility.Visible : Visibility.Collapsed;
+        _askedUrl = null;
+    }
+
+    private SubscriptionUserAgentPreset SelectedUserAgentPreset()
+    {
+        int idx = UserAgentBox?.SelectedIndex ?? 0;
+        if (idx < 0 || idx >= SubscriptionUserAgent.All.Count)
+            return SubscriptionUserAgent.All[0];
+
+        return SubscriptionUserAgent.All[idx];
+    }
+
+    private SubscriptionFetchProfile? SelectedFetchProfile()
+    {
+        var preset = SelectedUserAgentPreset();
+        var presetId = SubscriptionUserAgent.NormalizePresetId(preset.Id);
+        if (presetId is null)
+            return null;
+
+        var custom = preset.IsCustom ? SubscriptionUserAgent.SanitizeHeaderValue(CustomUserAgentBox?.Text) : null;
+        return preset.IsCustom && string.IsNullOrEmpty(custom)
+            ? null
+            : new SubscriptionFetchProfile(presetId, custom);
+    }
 
     private void OnFromClipboard(object sender, RoutedEventArgs e) => FromClipboard();
 
@@ -496,7 +534,7 @@ public partial class SubscriptionAddWindow : Window
 
         try
         {
-            using var client = new SubscriptionClient();
+            using var client = SubscriptionClient.Create(SelectedFetchProfile());
             var info = await client.FetchAsync(new Uri(url), token);
 
             if (token.IsCancellationRequested || !IsLoaded)
@@ -650,7 +688,7 @@ public partial class SubscriptionAddWindow : Window
         {
             Say(SubscriptionClient.IsEncryptedHapp(input)
                 ? SubscriptionClient.EncryptedHappMessage
-                : "Это не похоже на ссылку подписки: нужна http, https либо обёртка happ, clash или sn.");
+                : "Это не похоже на ссылку подписки: нужна http, https либо обёртка happ, kabosu, clash, v2raytun или sn.");
             return;
         }
 
@@ -662,7 +700,27 @@ public partial class SubscriptionAddWindow : Window
             return;
         }
 
-        Request = new AddRequest(AddKind.Subscription, name.Length == 0 ? null : name, url, inPool);
+        var uaPreset = SelectedUserAgentPreset();
+        var normalizedPreset = SubscriptionUserAgent.NormalizePresetId(uaPreset.Id);
+        string? normalizedCustom = null;
+
+        if (uaPreset.IsCustom)
+        {
+            normalizedCustom = SubscriptionUserAgent.SanitizeHeaderValue(CustomUserAgentBox.Text);
+            if (string.IsNullOrEmpty(normalizedCustom))
+            {
+                Say("Укажите свой User-Agent или выберите один из пресетов.");
+                return;
+            }
+        }
+
+        Request = new AddRequest(
+            AddKind.Subscription,
+            name.Length == 0 ? null : name,
+            url,
+            inPool,
+            UserAgentPreset: normalizedPreset,
+            CustomUserAgent: normalizedCustom);
         DialogResult = true;
     }
 

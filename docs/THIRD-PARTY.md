@@ -19,6 +19,7 @@ NetZapret не работает сам по себе: он управляет д
 | WinDivert | LGPL v3 либо GPL v2 | `engines/zapret/LICENSE-WinDivert.txt` |
 | ZXing.Net (чтение QR-кодов с ключами, с 01.10) | Apache-2.0, Michael Jahn | `LICENSE-ZXing.Net.txt` |
 | Шрифт Manrope (встроен в `NetZapret.exe`, с 20.10) | SIL OFL 1.1, © 2018 The Manrope Project Authors; автор — Михаил Шаранда | `LICENSE-Manrope.txt` |
+| netzapret-sub-ua-bridge (пресеты User-Agent подписок, заголовки Mikan/Kabosu, разворот `kabosu://`/`v2raytun://`, нормализация XHTTP `reuse-settings` и `downloadSettings`, с 02.01.2027) | MIT, © 2026 Acler | исходники в `src/NetZapret.Subscriptions/` |
 
 ## Как это соотносится с лицензией самого NetZapret
 
@@ -375,6 +376,14 @@ Flowseal** — обе строки стоят в его
 
 Всё, что вне `engines/`, написано в рамках этого проекта и распространяется
 под **MIT License** — текст в [LICENSE](../LICENSE) в корне репозитория.
+
+Отдельные части слоя подписок — пресеты `User-Agent` (включая заголовки
+Mikan/Kabosu), расширенный разворот обёрток ссылок (`kabosu://`, `v2raytun://`,
+`sing-box://`) и перенос `reuse-settings` / `downloadSettings` для split XHTTP
+в `src/NetZapret.Subscriptions/SubscriptionUserAgent.cs`, `SubscriptionClient.cs`
+и `XhttpSettings.cs` — основаны на проекте
+[Aclerr/netzapret-sub-ua-bridge](https://github.com/Aclerr/netzapret-sub-ua-bridge)
+(**MIT License, Copyright (c) 2026 Acler**).
 
 Совместимость с составом сомнений не вызывает: MIT ничему не противоречит,
 а движки остаются на своих условиях и запускаются отдельными процессами.

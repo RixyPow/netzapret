@@ -4695,7 +4695,8 @@ public sealed class SingBoxConfigCompiler
                 // 12/12 за 33 мс без ошибок). Явный режим ссылки не трогаем.
                 bool realityAuto = server.Security.Equals("reality", StringComparison.OrdinalIgnoreCase)
                     && (server.XhttpMode is null or "auto")
-                    && !transport.ContainsKey("download_settings");
+                    && !transport.ContainsKey("download_settings")
+                    && !transport.ContainsKey("download");
 
                 if (realityAuto)
                     transport["mode"] = "stream-one";

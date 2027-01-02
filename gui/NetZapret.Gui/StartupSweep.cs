@@ -179,7 +179,7 @@ internal static class StartupSweep
         var book = SubscriptionBook.Load();
 
         var sources = book.Pool
-            .Select(e => new PoolSource(e.Name, e.Url))
+            .Select(e => new PoolSource(e.Name, e.Url, e.FetchProfile))
             .ToList();
 
         if (sources.Count == 0 && !string.IsNullOrWhiteSpace(settings.SubscriptionUrl))

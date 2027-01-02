@@ -10,7 +10,13 @@ namespace NetZapret.App.Services;
 /// Безопасное описание подписки для интерфейса: намеренно не содержит ссылку (<c>Url</c>)
 /// и секреты, чтобы исключить случайный вывод паролей на экран или в журналы.
 /// </summary>
-public sealed record SubscriptionInfo(int Index, string Name, bool InPool);
+public sealed record SubscriptionInfo(
+    int Index,
+    string Name,
+    bool InPool,
+    string? UserAgentPreset = null,
+    string? CustomUserAgent = null,
+    bool IsLocal = false);
 
 /// <summary>Сводка по подпискам и отдельным ключам без раскрытия секретов.</summary>
 public sealed record SubscriptionOverview(
@@ -68,6 +74,8 @@ public interface IEngineAppService
     SubscriptionOverview LoadSubscriptions(AppSettings settings);
 
     void SetSubscriptionInPool(int index, bool inPool);
+
+    void SetSubscriptionUserAgent(int index, string? presetId, string? customUserAgent);
 
     IReadOnlyList<PresetInfo> LoadPresets();
 

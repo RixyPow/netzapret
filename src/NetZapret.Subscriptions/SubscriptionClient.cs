@@ -54,11 +54,22 @@ public sealed class SubscriptionClient : IDisposable
 
     private readonly string[] _userAgents;
     private readonly string _memory;
+    private readonly IReadOnlyDictionary<string, string>? _extraHeaders;
+    private readonly bool _useAgentMemory;
 
     /// <param name="memoryPath">Файл памяти имён (<see cref="AgentMemory"/>); <c>null</c> — обычный.</param>
-    public SubscriptionClient(HttpClient? http = null, string userAgent = "sing-box/1.14.0", string? memoryPath = null)
+    /// <param name="extraHeaders">Дополнительные HTTP-заголовки запроса (например, заголовки Mikan/Kabosu).</param>
+    /// <param name="allowFallback">Переключаться ли на <see cref="FallbackUserAgent"/> при отказе или заглушке.</param>
+    public SubscriptionClient(
+        HttpClient? http = null,
+        string userAgent = "sing-box/1.14.0",
+        string? memoryPath = null,
+        IReadOnlyDictionary<string, string>? extraHeaders = null,
+        bool allowFallback = true)
     {
         _memory = memoryPath ?? AgentMemory.DefaultPath;
+        _extraHeaders = extraHeaders is { Count: > 0 } ? extraHeaders : null;
+        _useAgentMemory = allowFallback;
 
         _ownsClient = http is null;
         _http = http ?? new HttpClient(new SocketsHttpHandler
@@ -72,9 +83,21 @@ public sealed class SubscriptionClient : IDisposable
         // Имя — на каждый запрос, а не в заголовки клиента: при отказе
         // спрашиваем ещё раз под другим. Заголовки устройства тоже ставятся на
         // каждый запрос, чтобы не мутировать переданный извне HttpClient.
-        _userAgents = string.Equals(userAgent, FallbackUserAgent, StringComparison.OrdinalIgnoreCase)
+        _userAgents = !allowFallback || string.Equals(userAgent, FallbackUserAgent, StringComparison.OrdinalIgnoreCase)
             ? [userAgent]
             : [userAgent, FallbackUserAgent];
+    }
+
+    /// <summary>Создаёт клиент с учётом выбранного пресета <c>User-Agent</c> конкретной подписки.</summary>
+    public static SubscriptionClient Create(
+        SubscriptionFetchProfile? profile,
+        HttpClient? http = null,
+        string? memoryPath = null)
+    {
+        var (isAuto, fixedUa, extraHeaders) = SubscriptionUserAgent.Resolve(profile);
+        return isAuto
+            ? new SubscriptionClient(http, SubscriptionUserAgent.DefaultSingBoxUserAgent, memoryPath)
+            : new SubscriptionClient(http, fixedUa!, memoryPath, extraHeaders, allowFallback: false);
     }
 
     private const int MaxBodyBytes = 5 * 1024 * 1024;
@@ -136,6 +159,7 @@ public sealed class SubscriptionClient : IDisposable
         HttpClient http,
         Uri initialUri,
         string agent,
+        IReadOnlyDictionary<string, string>? extraHeaders,
         CancellationToken cancellationToken)
     {
         var current = initialUri;
@@ -153,6 +177,17 @@ public sealed class SubscriptionClient : IDisposable
             // панели ничего не стоит (DeviceIdentity).
             foreach (var (name, value) in DeviceIdentity.Headers())
                 request.Headers.TryAddWithoutValidation(name, value);
+
+            if (extraHeaders is not null)
+            {
+                foreach (var (name, value) in extraHeaders)
+                {
+                    if (name.Equals("User-Agent", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    request.Headers.TryAddWithoutValidation(name, value);
+                }
+            }
 
             var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
 
@@ -212,7 +247,8 @@ public sealed class SubscriptionClient : IDisposable
         {
             // Запомненное имя — первым: подписка «только для Happ» иначе
             // начинала каждое чтение с заведомого 404 под именем sing-box.
-            var remembered = AgentMemory.Get(target, _memory);
+            // При явно выбранном пользователем User-Agent память авто-режима не используется.
+            var remembered = _useAgentMemory ? AgentMemory.Get(target, _memory) : null;
             var agents = remembered is not null && _userAgents.Contains(remembered)
                 ? _userAgents.Where(a => a == remembered).Concat(_userAgents.Where(a => a != remembered)).ToArray()
                 : _userAgents;
@@ -230,7 +266,7 @@ public sealed class SubscriptionClient : IDisposable
 
                 response?.Dispose();
 
-                response = await SendPreservingHttpsAsync(http, target, agent, cancellationToken).ConfigureAwait(false);
+                response = await SendPreservingHttpsAsync(http, target, agent, _extraHeaders, cancellationToken).ConfigureAwait(false);
 
                 // Отказ «такого нет» или «не для тебя» — пробуем другое имя;
                 // сбой самой панели (5xx) другим именем не лечится.
@@ -264,7 +300,7 @@ public sealed class SubscriptionClient : IDisposable
                 // Сработало не имя по умолчанию — запомнить; сработало оно —
                 // забыть: панель могла снова начать отвечать обоим. Пустой ответ
                 // или заглушку в память не пишем, чтобы не закреплять неудачный User-Agent.
-                if (info.Servers.Count > 0 && !LooksLikeStub(info))
+                if (_useAgentMemory && info.Servers.Count > 0 && !LooksLikeStub(info))
                     AgentMemory.Set(target, agent == _userAgents[0] ? null : agent, _memory);
                 return info;
             }
@@ -277,7 +313,8 @@ public sealed class SubscriptionClient : IDisposable
 
             response!.EnsureSuccessStatusCode();
 
-            AgentMemory.Set(target, used == _userAgents[0] ? null : used, _memory);
+            if (_useAgentMemory)
+                AgentMemory.Set(target, used == _userAgents[0] ? null : used, _memory);
             return await ParseAsync(response, cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -357,53 +394,174 @@ public sealed class SubscriptionClient : IDisposable
         text is not null && text.TrimStart().StartsWith("happ://crypt", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Разворачивает ссылку-обёртку клиента в обычный HTTP-адрес.
+    /// Разворачивает ссылку-обёртку клиента (<c>happ://</c>, <c>kabosu://</c>,
+    /// <c>clash://</c>, <c>mihomo://</c>, <c>v2raytun://</c>, <c>sing-box://</c>, <c>sn://</c>)
+    /// в обычный HTTP/HTTPS-адрес.
     /// </summary>
-    public static Uri Unwrap(Uri url)
+    public static Uri Unwrap(Uri url) =>
+        TryUnwrap(url.OriginalString, out var unwrapped) && unwrapped is not null ? unwrapped : url;
+
+    /// <summary>
+    /// Разворачивает строковую ссылку или обёртку клиента (до 3 вложенных слоёв)
+    /// в валидный <c>http://</c> или <c>https://</c> URI.
+    /// </summary>
+    /// <remarks>
+    /// Работает со строкой до <see cref="Uri.TryCreate"/>, потому что обёртки вида
+    /// <c>kabosu://https://panel.example/sub</c> содержат второе двоеточие в authority
+    /// и отклоняются парсером URI целиком. (Поддержка <c>kabosu://</c>, <c>v2raytun://</c>
+    /// и <c>sing-box://</c> перенесена с учётом Aclerr/netzapret-sub-ua-bridge, MIT.)
+    /// </remarks>
+    public static bool TryUnwrap(string? rawInput, out Uri? unwrapped)
     {
-        // OriginalString, а не ToString(): для custom-схем Uri вставляет «/»
-        // перед «?» («mihomo://install-config/?url=…»), и префикс без слеша не совпадал.
-        var text = url.OriginalString;
+        unwrapped = null;
 
-        // У happ://add/<url> ссылка идёт путём целиком — обрезать по '&' нельзя,
-        // иначе потеряются query-параметры самой подписки (?token=x&flag=1).
-        if (text.StartsWith("happ://add/", StringComparison.OrdinalIgnoreCase))
+        if (string.IsNullOrWhiteSpace(rawInput))
+            return false;
+
+        var candidate = rawInput.Trim().Trim('"', '\'', '<', '>');
+        if (candidate.Length == 0 || candidate.Any(char.IsControl))
+            return false;
+
+        for (int depth = 0; depth < 3; depth++)
         {
-            var inner = text["happ://add/".Length..];
-            if (Uri.TryCreate(inner, UriKind.Absolute, out var direct) && IsHttpUri(direct))
-                return direct;
+            var next = UnwrapSingleLayer(candidate);
+            if (next is null || string.Equals(next, candidate, StringComparison.Ordinal))
+                break;
 
-            return Uri.TryCreate(Uri.UnescapeDataString(inner), UriKind.Absolute, out var unescaped)
-                && IsHttpUri(unescaped)
-                    ? unescaped
-                    : url;
+            candidate = next.Trim();
         }
 
-        foreach (var prefix in new[]
+        if (Uri.TryCreate(candidate, UriKind.Absolute, out var parsed) && IsHttpUri(parsed))
         {
-            "clash://install-config?url=",
-            "clash://install-config/?url=",
-            "mihomo://install-config?url=",
-            "mihomo://install-config/?url=",
-            "sn://subscription?url=",
-            "sn://subscription/?url=",
-        })
+            unwrapped = parsed;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static string? UnwrapSingleLayer(string text)
+    {
+        if (text.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+        {
+            return text;
+        }
+
+        // Обёртки с query-параметром ?url= или ?sub= (clash, mihomo, sn, kabosu, happ, v2raytun, sing-box).
+        if (TryExtractWrappedQueryUrl(text, out var queryTarget))
+            return queryTarget;
+
+        // Префиксные обёртки: здесь внутренний URL идёт путём целиком — обрезать по '&' нельзя,
+        // иначе потеряются query-параметры самой подписки (?token=x&flag=1).
+        ReadOnlySpan<string> prefixes =
+        [
+            "happ://add/",
+            "kabosu://add/",
+            "kabosu://import/",
+            "kabosu://",
+            "v2raytun://import/",
+            "clash://install-config/",
+            "mihomo://install-config/",
+        ];
+
+        foreach (var prefix in prefixes)
         {
             if (!text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            var inner = text[prefix.Length..];
-            int amp = inner.IndexOf('&');
-            if (amp >= 0)
-                inner = inner[..amp];
+            var rest = text[prefix.Length..].Trim();
+            if (rest.Length == 0)
+                return null;
 
-            return Uri.TryCreate(Uri.UnescapeDataString(inner), UriKind.Absolute, out var parsed)
-                && IsHttpUri(parsed)
-                    ? parsed
-                    : url;
+            if (rest.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                || rest.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+            {
+                return rest;
+            }
+
+            if (rest.StartsWith("https%3A", StringComparison.OrdinalIgnoreCase)
+                || rest.StartsWith("http%3A", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var decoded = Uri.UnescapeDataString(rest);
+                    if (decoded.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                        || decoded.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return decoded;
+                    }
+                }
+                catch (UriFormatException)
+                {
+                    return null;
+                }
+            }
+
+            // Часть клиентов Mikan/Kabosu опускает схему после kabosu:// (например, kabosu://panel.example/sub/token).
+            if (prefix.Equals("kabosu://", StringComparison.OrdinalIgnoreCase)
+                && !rest.Contains("://", StringComparison.Ordinal))
+            {
+                var withoutLeadingSlash = rest.TrimStart('/');
+                if (withoutLeadingSlash.Length > 0 && !withoutLeadingSlash.Contains(' '))
+                    return "https://" + withoutLeadingSlash;
+            }
         }
 
-        return url;
+        return null;
+    }
+
+    private static bool TryExtractWrappedQueryUrl(string text, out string? target)
+    {
+        target = null;
+
+        int schemeEnd = text.IndexOf("://", StringComparison.Ordinal);
+        if (schemeEnd <= 0)
+            return false;
+
+        var scheme = text[..schemeEnd].ToLowerInvariant();
+        if (scheme is not ("clash" or "mihomo" or "sn" or "kabosu" or "happ" or "v2raytun" or "sing-box"))
+            return false;
+
+        int queryStart = text.IndexOf('?', schemeEnd + 3);
+        if (queryStart < 0 || queryStart >= text.Length - 1)
+            return false;
+
+        var query = text[(queryStart + 1)..];
+        int hashIdx = query.IndexOf('#');
+        if (hashIdx >= 0)
+            query = query[..hashIdx];
+
+        foreach (var part in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = part.IndexOf('=');
+            if (eq <= 0)
+                continue;
+
+            var key = part[..eq].Trim();
+            if (!key.Equals("url", StringComparison.OrdinalIgnoreCase)
+                && !key.Equals("sub", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var rawVal = part[(eq + 1)..];
+            try
+            {
+                var decoded = Uri.UnescapeDataString(rawVal.Replace('+', ' ')).Trim();
+                if (decoded.Length > 0)
+                {
+                    target = decoded;
+                    return true;
+                }
+            }
+            catch (UriFormatException)
+            {
+                return false;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsHttpUri(Uri uri) =>

@@ -64,7 +64,7 @@ public sealed class XhttpSettingsTests
     public void UnknownFieldsAndHostHeaderAreDropped()
     {
         var options = XhttpSettings.FromXrayText("""
-            {"xPaddingBytes":"1","downloadSettings":{"address":"x"},"someFutureKnob":7,
+            {"xPaddingBytes":"1","unknownBlock":{"address":"x"},"someFutureKnob":7,
              "headers":{"Host":"evil.example.com","X-Test":"1"}}
             """);
 
@@ -73,6 +73,177 @@ public sealed class XhttpSettingsTests
 
         Assert.Equal(["x_padding_bytes", "headers"], names);
         Assert.False(parsed.RootElement.GetProperty("headers").TryGetProperty("Host", out _));
+    }
+
+    /// <summary>
+    /// Mihomo YAML кладёт настройки мультиплексирования XHTTP в <c>reuse-settings</c>,
+    /// а <c>sing-box-extended</c> ждёт <c>xmux</c>.
+    /// </summary>
+    [Fact]
+    public void ReuseSettingsInMihomoYamlMapsToXmuxAndPassesSingBoxCheck()
+    {
+        const string yaml = """
+            proxies:
+              - name: "NL XHTTP"
+                type: vless
+                server: xh.example.com
+                port: 443
+                uuid: 00000000-0000-0000-0000-000000000000
+                tls: true
+                servername: xh.example.com
+                network: xhttp
+                xhttp-opts:
+                  path: /api
+                  mode: auto
+                  reuse-settings:
+                    max-concurrency: "16-32"
+                    max-connections: "2-4"
+                    h-keep-alive-period: 30
+            """;
+
+        var (servers, errors) = MihomoConfigParser.Parse(yaml);
+        Assert.Empty(errors);
+        var server = Assert.Single(servers);
+
+        var transport = Transport(server);
+        var xmux = transport.GetProperty("xmux");
+        Assert.Equal("16-32", xmux.GetProperty("max_concurrency").GetString());
+        // sing-box-extended отвергает одновременные max_concurrency и max_connections:
+        // конфликтный max_connections должен быть отброшен.
+        Assert.False(xmux.TryGetProperty("max_connections", out _));
+        Assert.Equal(30, xmux.GetProperty("h_keep_alive_period").GetInt64());
+
+        var engine = RuleSetLoader.Load("mode: selective\nrules: []");
+        var json = new SingBoxConfigCompiler().Compile(engine.RuleSet, [server], new SingBoxOptions()).Json;
+        var (ok, said) = SingBoxCheck.Run(json);
+        Assert.True(ok, said);
+    }
+
+    /// <summary>
+    /// Split XHTTP <c>downloadSettings</c> с TLS переносится в <c>transport.download</c>
+    /// и проходит проверку настоящим <c>sing-box check</c>.
+    /// </summary>
+    [Fact]
+    public void DownloadSettingsTlsReachesSingBoxAndPassesCheck()
+    {
+        const string extra = """
+            {
+              "xPaddingBytes": "100-1000",
+              "downloadSettings": {
+                "address": "dl.example.com",
+                "port": 443,
+                "security": "tls",
+                "tlsSettings": { "serverName": "dl.example.com", "fingerprint": "chrome" },
+                "xhttpSettings": {
+                  "path": "/dl",
+                  "headers": { "Host": "ignored.example", "X-Tag": "ok" },
+                  "reuseSettings": { "maxConnections": "1-2" }
+                }
+              }
+            }
+            """;
+
+        var server = Parse(Link) with { XhttpOptions = XhttpSettings.FromXrayText(extra) };
+        var transport = Transport(server);
+        var dl = transport.GetProperty("download");
+
+        Assert.Equal("dl.example.com", dl.GetProperty("server").GetString());
+        Assert.Equal(443, dl.GetProperty("server_port").GetInt32());
+        Assert.Equal("/dl", dl.GetProperty("path").GetString());
+        Assert.Equal("100-1000", dl.GetProperty("x_padding_bytes").GetString());
+        Assert.Equal("1-2", dl.GetProperty("xmux").GetProperty("max_connections").GetString());
+        Assert.Equal("ok", dl.GetProperty("headers").GetProperty("X-Tag").GetString());
+        Assert.False(dl.GetProperty("headers").TryGetProperty("Host", out _));
+        Assert.Equal("dl.example.com", dl.GetProperty("tls").GetProperty("server_name").GetString());
+        Assert.Equal("chrome", dl.GetProperty("tls").GetProperty("utls").GetProperty("fingerprint").GetString());
+
+        var engine = RuleSetLoader.Load("mode: selective\nrules: []");
+        var json = new SingBoxConfigCompiler().Compile(engine.RuleSet, [server], new SingBoxOptions()).Json;
+        var (ok, said) = SingBoxCheck.Run(json);
+        Assert.True(ok, said);
+    }
+
+    /// <summary>
+    /// Split XHTTP <c>downloadSettings</c> с REALITY обязан содержать <c>utls</c> (иначе
+    /// <c>sing-box-extended</c> отвергает весь конфиг) и не должен переписывать <c>mode=auto</c>
+    /// на <c>stream-one</c>.
+    /// </summary>
+    [Fact]
+    public void DownloadSettingsRealityAddsUtlsKeepsAutoModeAndPassesCheck()
+    {
+        const string extra = """
+            {
+              "downloadSettings": {
+                "address": "dl-r.example.com",
+                "port": 443,
+                "security": "reality",
+                "realitySettings": {
+                  "serverName": "dl-sni.example.com",
+                  "publicKey": "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0",
+                  "shortId": "1234",
+                  "mldsa65Verify": "dummy-pqv"
+                },
+                "xhttpSettings": { "path": "/dl" }
+              }
+            }
+            """;
+
+        var server = new ProxyServer
+        {
+            Protocol = ProxyProtocol.Vless,
+            Tag = "xh-reality-dl",
+            Host = "up.example.com",
+            Port = 443,
+            Credential = "00000000-0000-0000-0000-000000000000",
+            Transport = "xhttp",
+            Path = "/up",
+            XhttpMode = "auto",
+            XhttpOptions = XhttpSettings.FromXrayText(extra),
+            Security = "reality",
+            Sni = "up-sni.example.com",
+            RealityPublicKey = "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0",
+            RealityShortId = "abcd",
+            Fingerprint = "firefox",
+        };
+
+        var transport = Transport(server);
+        Assert.Equal("auto", transport.GetProperty("mode").GetString());
+
+        var dlTls = transport.GetProperty("download").GetProperty("tls");
+        Assert.True(dlTls.GetProperty("utls").GetProperty("enabled").GetBoolean());
+        Assert.Equal("firefox", dlTls.GetProperty("utls").GetProperty("fingerprint").GetString());
+        Assert.True(dlTls.GetProperty("reality").GetProperty("support_x25519mlkem768").GetBoolean());
+
+        var engine = RuleSetLoader.Load("mode: selective\nrules: []");
+        var json = new SingBoxConfigCompiler().Compile(engine.RuleSet, [server], new SingBoxOptions()).Json;
+        var (ok, said) = SingBoxCheck.Run(json);
+        Assert.True(ok, said);
+    }
+
+    /// <summary>
+    /// Если в <c>downloadSettings</c> указан REALITY без валидного 32-байтного ключа,
+    /// блок <c>download</c> безопасно отбрасывается вместо падения <c>sing-box</c>.
+    /// </summary>
+    [Fact]
+    public void DownloadSettingsRealityWithInvalidPublicKeyIsDroppedSafely()
+    {
+        const string extra = """
+            {
+              "xPaddingBytes": "100-500",
+              "downloadSettings": {
+                "address": "dl-bad.example.com",
+                "port": 443,
+                "security": "reality",
+                "realitySettings": { "serverName": "bad.example.com", "publicKey": "not-a-32-byte-key" }
+              }
+            }
+            """;
+
+        var options = XhttpSettings.FromXrayText(extra);
+        Assert.NotNull(options);
+        using var doc = JsonDocument.Parse(options!);
+        Assert.False(doc.RootElement.TryGetProperty("download", out _));
+        Assert.Equal("100-500", doc.RootElement.GetProperty("x_padding_bytes").GetString());
     }
 
     /// <summary>Битый extra не стоит сервера.</summary>
