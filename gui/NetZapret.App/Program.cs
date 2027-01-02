@@ -14,6 +14,7 @@ internal static class Program
 {
     internal const string QuitSwitch = "--quit";
     internal const string TraySwitch = "--tray";
+    internal const string StartSwitch = "--start";
 
     internal enum HeadlessKind
     {
@@ -32,7 +33,21 @@ internal static class Program
 
         ConfigurePaths();
         SupervisorJournal.Attach();
-        return RunAvalonia(args);
+
+        if (!SingleInstance.Claim())
+        {
+            SingleInstance.RequestShow();
+            return 0;
+        }
+
+        try
+        {
+            return RunAvalonia(args);
+        }
+        finally
+        {
+            SingleInstance.Release();
+        }
     }
 
     private static void ConfigurePaths()
@@ -89,8 +104,8 @@ internal static class Program
         return kind switch
         {
             HeadlessKind.Supervisor => RunSupervisor(args),
-            HeadlessKind.Stop => RunStop("--stop"),
-            HeadlessKind.Quit => RunStop("--quit"),
+            HeadlessKind.Stop => RunStop("--stop", quitGui: false),
+            HeadlessKind.Quit => RunStop("--quit", quitGui: true),
             _ => 1,
         };
     }
@@ -120,12 +135,16 @@ internal static class Program
         }
     }
 
-    private static int RunStop(string label)
+    private static int RunStop(string label, bool quitGui)
     {
         var message = SupervisorHost.StopAsync(CancellationToken.None, unloadDriver: true)
             .GetAwaiter()
             .GetResult();
         SupervisorJournal.Write("движки", $"остановка ({label}): {message}");
+
+        if (quitGui)
+            SingleInstance.RequestQuit(TimeSpan.FromSeconds(10));
+
         return 0;
     }
 }

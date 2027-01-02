@@ -288,6 +288,10 @@ function Stop-NetZapretInstance {
         }
     }
 
+    if (-not (Test-Path -LiteralPath $forkExe -PathType Leaf) -and (Test-Path -LiteralPath $forkAvaloniaExe -PathType Leaf)) {
+        $forkExe = $forkAvaloniaExe
+    }
+
     $prodSpec = @{ Exe = $prodExe; WorkDir = $ProdPath; Detected = $prodActive }
     $forkSpec = @{ Exe = $forkExe; WorkDir = $ForkPath; Detected = $forkActive }
 

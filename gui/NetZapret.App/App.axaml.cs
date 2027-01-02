@@ -2,10 +2,12 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using Avalonia.Threading;
 using NetZapret.App.Services;
 using NetZapret.App.Theme;
 using NetZapret.App.ViewModels;
 using NetZapret.App.Views;
+using NetZapret.Supervisor;
 using SkiaSharp;
 
 namespace NetZapret.App;
@@ -46,8 +48,11 @@ public partial class App : Application
             AppTheme.Apply(savedTheme, this);
 
             SetupTrayIcon(desktop);
-            bool startInTray = desktop.Args?.Contains(Program.TraySwitch, StringComparer.Ordinal) == true
+
+            var launchArgs = desktop.Args ?? Array.Empty<string>();
+            bool startInTray = launchArgs.Contains(Program.TraySwitch, StringComparer.Ordinal)
                 && _trayIcon is not null;
+            bool shouldAutoStart = ShouldAutoStartEngines(launchArgs);
 
             desktop.ShutdownMode = _trayIcon is not null
                 ? ShutdownMode.OnExplicitShutdown
@@ -58,11 +63,65 @@ public partial class App : Application
                 DisposeTrayIcon();
             };
 
+            SingleInstance.OnShowRequested(() =>
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (!_exiting)
+                        ShowMainWindow(desktop);
+                }));
+
+            SingleInstance.OnQuitRequested(() =>
+                Dispatcher.UIThread.Post(() =>
+                {
+                    _exiting = true;
+                    desktop.Shutdown();
+                }));
+
             if (!startInTray)
                 desktop.MainWindow = CreateMainWindow(service);
+
+            if (shouldAutoStart)
+                _ = StartEnginesOnLaunchAsync(service);
         }
 
         base.OnFrameworkInitializationCompleted();
+    }
+
+    internal static bool ShouldAutoStartEngines(IReadOnlyList<string> args)
+    {
+        for (int i = 0; i < args.Count; i++)
+        {
+            if (string.Equals(args[i], Program.TraySwitch, StringComparison.Ordinal) ||
+                string.Equals(args[i], Program.StartSwitch, StringComparison.Ordinal))
+                return true;
+        }
+
+        return false;
+    }
+
+    private async Task StartEnginesOnLaunchAsync(IEngineAppService service)
+    {
+        try
+        {
+            if (_exiting)
+                return;
+
+            // Если движки уже подняты (например, повторный запуск окна или системный демон на Linux),
+            // повторно не перезапускаем их.
+            if (service.GetStatus().IsRunning)
+                return;
+
+            var outcome = await service.StartAsync().ConfigureAwait(false);
+            SupervisorJournal.Write(
+                "автозапуск",
+                outcome.Ok
+                    ? $"окно Avalonia: {outcome.Message}"
+                    : $"окно Avalonia: не удалось запустить движки — {outcome.Message}");
+        }
+        catch (Exception ex)
+        {
+            SupervisorJournal.Write("автозапуск", $"окно Avalonia: сбой запуска — {ex.GetBaseException().Message}");
+        }
     }
 
     private MainWindow CreateMainWindow(IEngineAppService service)
@@ -95,6 +154,21 @@ public partial class App : Application
             var openItem = new NativeMenuItem { Header = "Открыть" };
             openItem.Click += (_, _) => ShowMainWindow(desktop);
 
+            var exitWithStopItem = new NativeMenuItem { Header = "Выход с остановкой" };
+            exitWithStopItem.Click += async (_, _) =>
+            {
+                _exiting = true;
+                try
+                {
+                    if (_service is not null)
+                        await _service.StopAsync().ConfigureAwait(true);
+                }
+                catch (Exception)
+                {
+                }
+                desktop.Shutdown();
+            };
+
             var exitItem = new NativeMenuItem { Header = "Выход" };
             exitItem.Click += (_, _) =>
             {
@@ -105,6 +179,7 @@ public partial class App : Application
             var menu = new NativeMenu();
             menu.Items.Add(openItem);
             menu.Items.Add(new NativeMenuItemSeparator());
+            menu.Items.Add(exitWithStopItem);
             menu.Items.Add(exitItem);
 
             var trayIcon = new TrayIcon

@@ -325,6 +325,15 @@ public sealed class AppShellTests
         Assert.Equal(Program.HeadlessKind.Stop, Program.ClassifyHeadless(["--stop"]));
         Assert.Equal(Program.HeadlessKind.Quit, Program.ClassifyHeadless(["--quit"]));
         Assert.Equal(Program.HeadlessKind.None, Program.ClassifyHeadless(["--tray"]));
+        Assert.Equal(Program.HeadlessKind.None, Program.ClassifyHeadless(["--start"]));
         Assert.Equal(Program.HeadlessKind.None, Program.ClassifyHeadless(Array.Empty<string>()));
+    }
+
+    [Fact]
+    public void App_ShouldAutoStartEngines_ForTrayAndStartSwitches()
+    {
+        Assert.True(App.ShouldAutoStartEngines(["--tray"]));
+        Assert.True(App.ShouldAutoStartEngines(["--start"]));
+        Assert.False(App.ShouldAutoStartEngines(Array.Empty<string>()));
     }
 }
