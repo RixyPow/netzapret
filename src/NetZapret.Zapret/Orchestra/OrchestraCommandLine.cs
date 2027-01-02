@@ -23,6 +23,30 @@ public sealed record OrchestraBuildOptions
     /// <summary>Файл адресов, закрытых по IP (<c>closed_ips=</c>); <c>null</c> — не задавать.</summary>
     public string? ClosedIpsPath { get; init; }
 
+    /// <summary>Локальный файл подсказок порядка проб (<c>hints=</c>, без телеметрии); <c>null</c> — не задавать.</summary>
+    public string? HintsPath { get; init; }
+
+    /// <summary>Часть фильтра WinDivert для <c>WN_REDIRECT</c> (<c>--wf-raw-part=@...</c>); <c>null</c> — без подмены.</summary>
+    public string? RedirectFilterPath { get; init; }
+
+    /// <summary>Число успехов подряд для закрепления стратегии (1–10).</summary>
+    public int LockSuccesses { get; init; } = OrchestraDefaults.DefaultLockSuccesses;
+
+    /// <summary>Число неудач подряд для снятия автозакрепления (1–10).</summary>
+    public int UnlockFails { get; init; } = OrchestraDefaults.DefaultUnlockFails;
+
+    /// <summary>Уровень домена группировки знаний (<c>nld=2</c> как в Zapret GUI).</summary>
+    public int Nld { get; init; } = OrchestraDefaults.DefaultNld;
+
+    /// <summary>Правило программ для самого оркестратора (все / только выбранные / кроме выбранных).</summary>
+    public OrchestraProgramsMode ProgramsMode { get; init; } = OrchestraProgramsMode.All;
+
+    /// <summary>Список имён процессов для <see cref="ProgramsMode"/>.</summary>
+    public IReadOnlyList<string>? Programs { get; init; }
+
+    /// <summary>Временный файл <c>--applist</c> для <see cref="Programs"/> (пишется при <see cref="ProgramsMode"/> != All).</summary>
+    public string? ProgramsAppListPath { get; init; }
+
     /// <summary>Поднимается ли рядом <c>sing-box</c> (туннель VPN или DNS-движок).</summary>
     public bool HasSingBox { get; init; }
 
@@ -109,25 +133,45 @@ public static class OrchestraCommandLine
     /// <summary>Имя списка процессов <c>sing-box.exe</c> для защиты VPN от оркестратора.</summary>
     public const string SingBoxShieldAppListName = "nz_app_singbox";
 
+    /// <summary>Имя списка процессов правила «Только выбранные программы» оркестратора.</summary>
+    public const string OrchestraOnlyAppListName = "nz_orch_only";
+
+    /// <summary>Имя списка процессов правила «Все, кроме выбранных программ» оркестратора.</summary>
+    public const string OrchestraSkipAppListName = "nz_orch_skip";
+
     /// <summary>Публичные адреса конечных точек Cloudflare WARP (выводить из десинка нельзя — см. tunnel.md).</summary>
     private const string WarpEndpointsIpSet = "162.159.198.1,162.159.198.2,2606:4700:d0::a29f:c601,2606:4700:d0::a29f:c602";
 
-    /// <summary>Списки заведомо заблокированных доменов для стартового <c>skip_pass</c>.</summary>
+    /// <summary>
+    /// Списки заведомо заблокированных доменов для стартового <c>skip_pass</c>
+    /// (по аналогии с <c>KNOWN_BLOCKED_LISTS</c> в Zapret GUI — <c>pass</c> пробуется последним, а не запрещается).
+    /// </summary>
     private static readonly string[] DefaultSkipPassLists =
     [
         "youtube.txt",
+        "youtube-media.txt",
         "discord.txt",
         "discord-api.txt",
         "discord-images.txt",
         "discord-media.txt",
+        "discord-updates.txt",
         "instagram.txt",
         "twitter.txt",
         "facebook.txt",
+        "twitch.txt",
+        "tiktok.txt",
+        "whatsapp.txt",
+        "telegram.txt",
         "soundcloud.txt",
         "rutracker.txt",
         "patreon.txt",
         "medium.txt",
         "bluesky.txt",
+        "roblox.txt",
+        "linkedin.txt",
+        "signal.txt",
+        "ntcparty.txt",
+        "spotify.txt",
     ];
 
     /// <summary>
@@ -153,7 +197,7 @@ public static class OrchestraCommandLine
 
         var closedIpsPath = Path.Combine(rtDir, "closed-ips.txt");
         if (!File.Exists(closedIpsPath))
-            AtomicFile.WriteAllText(closedIpsPath, "# Адреса, закрытые по IP (перечитывается оркестратором на лету)" + Environment.NewLine);
+            AtomicFile.WriteAllText(closedIpsPath, string.Empty);
 
         return (dbPath, singBoxPath, skipPassPath, closedIpsPath);
     }
@@ -164,7 +208,18 @@ public static class OrchestraCommandLine
     /// двоеточие разделяет аргументы Lua-функции (проверено <c>winws2 --dry-run</c>).
     /// </summary>
     public static string EscapeLuaArgPath(string path) =>
-        path.Replace('\\', '/').Replace(":", @"\:");
+        EscapeLuaArgValue(path);
+
+    /// <summary>
+    /// Экранирует произвольное значение параметра <c>orchestra:key=value</c> по правилам парсера
+    /// <c>zapret2-fork</c> (<c>native_pool.py:lua_arg_value</c>): обратные слэши → прямые,
+    /// двоеточие → <c>\:</c>, запрет запятой и апострофа.
+    /// </summary>
+    public static string EscapeLuaArgValue(string value)
+    {
+        var text = value.Replace('\\', '/').Replace(",", string.Empty).Replace("'", string.Empty);
+        return text.Replace(":", @"\:");
+    }
 
     /// <summary>
     /// Возвращает синтетический <see cref="ZapretPreset"/> с теми же Lua-модулями и образцами пакетов,
@@ -261,6 +316,10 @@ public static class OrchestraCommandLine
             AddRawPartIfPresent(args, root, "windivert_part.stun_bidirectional.txt");
         }
 
+        // Подмена проверенных закрытых по IP адресов (WN_REDIRECT): добираем их ответы целиком.
+        if (!string.IsNullOrWhiteSpace(options.RedirectFilterPath) && HasEntries(options.RedirectFilterPath))
+            args.Add($"--wf-raw-part=@{Forward(Path.GetFullPath(options.RedirectFilterPath))}");
+
         // 4. Образцы пакетов (--blob=), присутствующие на диске.
         AppendBlobs(args, root);
 
@@ -326,6 +385,28 @@ public static class OrchestraCommandLine
 
         foreach (var (listName, profile) in processUdpActive)
             args.Add($"--applist={listName}:@{Forward(profile.AppListPath)}");
+
+        // Правило программ самого оркестратора (как «Настройки оркестратора → Программы» в Zapret GUI).
+        var orchPrograms = OrchestraDefaults.NormalizeProgramNames(options.Programs);
+        bool hasOrchProgramRule = options.ProgramsMode != OrchestraProgramsMode.All && orchPrograms.Count > 0;
+        string? orchProgramListName = null;
+        if (hasOrchProgramRule)
+        {
+            orchProgramListName = options.ProgramsMode == OrchestraProgramsMode.Only
+                ? OrchestraOnlyAppListName
+                : OrchestraSkipAppListName;
+
+            if (!string.IsNullOrWhiteSpace(options.ProgramsAppListPath))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(options.ProgramsAppListPath))!);
+                AtomicFile.WriteAllText(options.ProgramsAppListPath, string.Join(Environment.NewLine, orchPrograms) + Environment.NewLine);
+                args.Add($"--applist={orchProgramListName}:@{Forward(Path.GetFullPath(options.ProgramsAppListPath))}");
+            }
+            else
+            {
+                args.Add($"--applist={orchProgramListName}:{string.Join(',', orchPrograms)}");
+            }
+        }
 
         // Разделяем доменные профили на DohDesync (идёт в Слой 1 до щита sing-box), pass и обычные ручные рецепты.
         OwnDesyncProfile? dohProfile = null;
@@ -594,6 +675,23 @@ public static class OrchestraCommandLine
                     .Concat(ipSetUdpActive.SelectMany(p => p.RequiredBlobs)));
         }
 
+        // ==================== СЛОЙ 4.2: Правило программ оркестратора ====================
+        // Стоит ПОСЛЕ щитов VPN/sing-box (Слой 1–2) и явных ручных рецептов (Слой 4),
+        // чтобы фильтр программ оркестратора никогда не ломал туннель, WARP или прямой DoH.
+        if (hasOrchProgramRule && orchProgramListName is not null)
+        {
+            StartProfile();
+            args.Add("--name=NetZapret: оркестратор — программы без обхода");
+            args.Add($"--filter-applist={orchProgramListName}");
+            if (options.ProgramsMode == OrchestraProgramsMode.Only)
+            {
+                args.Add("--filter-applist-neg");
+                StartProfile();
+                args.Add("--name=NetZapret: оркестратор — неузнанные программы без обхода");
+                args.Add("--filter-app-status=unknown");
+            }
+        }
+
         // ==================== СЛОЙ 4.5: Быстрый старт YouTube QUIC и голоса Discord ====================
         // Замер A/B 02.01.2027 (B4 vs B1–B3): закрепление лёгких UDP-секций поверх пулов оркестратора
         // снимает задержку прогрева на чувствительных к первой попытке YouTube QUIC и голосе Discord
@@ -675,22 +773,33 @@ public static class OrchestraCommandLine
         string escapedDb = EscapeLuaArgPath(Path.GetFullPath(options.DatabasePath));
         string? escapedPipe = string.IsNullOrWhiteSpace(options.EventsPipePath)
             ? null
-            : options.EventsPipePath.Trim();
+            : EscapeLuaArgValue(options.EventsPipePath.Trim());
         string? escapedSkipPass = HasEntries(options.SkipPassPath)
             ? EscapeLuaArgPath(Path.GetFullPath(options.SkipPassPath!))
             : null;
-        string? escapedClosedIps = !string.IsNullOrWhiteSpace(options.ClosedIpsPath) && File.Exists(options.ClosedIpsPath)
+        // Путь closed_ips передаётся всегда, когда задан: winws2 следит за файлом и перечитывает
+        // его на лету, как только координатор запишет туда закрытый по IP адрес.
+        string? escapedClosedIps = !string.IsNullOrWhiteSpace(options.ClosedIpsPath)
             ? EscapeLuaArgPath(Path.GetFullPath(options.ClosedIpsPath))
             : null;
-        string quietApps = string.Join(',', OrchestraDefaults.QuietApps);
+        string? escapedHints = !string.IsNullOrWhiteSpace(options.HintsPath) && File.Exists(options.HintsPath)
+            ? EscapeLuaArgPath(Path.GetFullPath(options.HintsPath))
+            : null;
+        // В zapret2-fork (orch_engine.c / orchestra_runner.py) списки quiet_apps и torrent_apps
+        // разделяются строго знаком «+» (запятая запрещена в значениях аргументов orchestra).
+        string quietApps = string.Join('+', OrchestraDefaults.QuietApps);
         var torrents = OrchestraDefaults.EffectiveTorrentApps(options.TorrentApps);
-        string? torrentApps = torrents.Count > 0 ? string.Join(',', torrents) : null;
+        string? torrentApps = torrents.Count > 0 ? string.Join('+', torrents) : null;
+
+        int lockSuccesses = OrchestraDefaults.ClampLockSuccesses(options.LockSuccesses);
+        int unlockFails = OrchestraDefaults.ClampUnlockFails(options.UnlockFails);
+        int nld = Math.Clamp(options.Nld <= 0 ? OrchestraDefaults.DefaultNld : options.Nld, 2, 4);
 
         string BuildOrchCall(
             string poolKey,
-            int lockSuccesses,
-            int unlockFails,
-            int nld,
+            int poolLockSuccesses,
+            int poolUnlockFails,
+            int poolNld,
             bool useSkipPass,
             bool useHomeIpset,
             string? extra = null)
@@ -702,9 +811,9 @@ public static class OrchestraCommandLine
             if (escapedPipe is not null)
                 sb.Append(":events=").Append(escapedPipe);
 
-            sb.Append(":lock_successes=").Append(lockSuccesses.ToString(CultureInfo.InvariantCulture));
-            sb.Append(":unlock_fails=").Append(unlockFails.ToString(CultureInfo.InvariantCulture));
-            sb.Append(":nld=").Append(nld.ToString(CultureInfo.InvariantCulture));
+            sb.Append(":lock_successes=").Append(poolLockSuccesses.ToString(CultureInfo.InvariantCulture));
+            sb.Append(":unlock_fails=").Append(poolUnlockFails.ToString(CultureInfo.InvariantCulture));
+            sb.Append(":nld=").Append(poolNld.ToString(CultureInfo.InvariantCulture));
 
             if (useHomeIpset && homeIpsetRel is not null)
                 sb.Append(":home_ipset=").Append(homeIpsetRel);
@@ -714,6 +823,9 @@ public static class OrchestraCommandLine
 
             if (escapedClosedIps is not null)
                 sb.Append(":closed_ips=").Append(escapedClosedIps);
+
+            if (escapedHints is not null)
+                sb.Append(":hints=").Append(escapedHints);
 
             if (quietApps.Length > 0)
                 sb.Append(":quiet_apps=").Append(quietApps);
@@ -757,14 +869,14 @@ public static class OrchestraCommandLine
             }
         }
 
-        // 5.1. TLS (HTTPS 443): lock_successes=2 ускоряет закрепление на холодном старте на ~33% (замеры B2–B4 02.01.2027).
+        // 5.1. TLS (HTTPS 443): nld=2 (регистрируемый домен) и настраиваемые lock_successes/unlock_fails.
         EmitPool(
             OrchestraCatalog.PoolTls,
             "TLS",
             ["--filter-tcp=443"],
             "--in-range=-d1000",
             "--out-range=-d10",
-            BuildOrchCall(OrchestraCatalog.PoolTls, lockSuccesses: 2, unlockFails: 3, nld: 3, useSkipPass: true, useHomeIpset: true));
+            BuildOrchCall(OrchestraCatalog.PoolTls, lockSuccesses, unlockFails, nld, useSkipPass: true, useHomeIpset: true));
 
         // 5.2. HTTP (порт 80)
         EmitPool(
@@ -773,7 +885,7 @@ public static class OrchestraCommandLine
             ["--filter-l7=http", "--filter-tcp=80"],
             "--in-range=-d1000",
             "--out-range=-d10",
-            BuildOrchCall(OrchestraCatalog.PoolHttp, lockSuccesses: 2, unlockFails: 3, nld: 3, useSkipPass: true, useHomeIpset: true),
+            BuildOrchCall(OrchestraCatalog.PoolHttp, lockSuccesses, unlockFails, nld, useSkipPass: true, useHomeIpset: true),
             "--payload=http_req");
 
         // 5.3. QUIC (UDP 443)
@@ -783,7 +895,7 @@ public static class OrchestraCommandLine
             ["--filter-l7=quic", "--filter-udp=443"],
             "--in-range=-d100",
             "--out-range=-d100",
-            BuildOrchCall(OrchestraCatalog.PoolQuic, lockSuccesses: 2, unlockFails: 3, nld: 3, useSkipPass: true, useHomeIpset: true, extra: "udp_out=3:udp_in=1"),
+            BuildOrchCall(OrchestraCatalog.PoolQuic, lockSuccesses, unlockFails, nld, useSkipPass: true, useHomeIpset: true, extra: "udp_out=3:udp_in=1"),
             "--payload=quic_initial");
 
         // 5.4–5.5. Discord Voice и STUN / WebRTC (если не закрыты быстрыми секциями Слоя 4.5).
@@ -795,7 +907,7 @@ public static class OrchestraCommandLine
                 ["--filter-l7=discord"],
                 "--in-range=-d100",
                 "--out-range=-d100",
-                BuildOrchCall(OrchestraCatalog.PoolDiscord, lockSuccesses: 2, unlockFails: 3, nld: 3, useSkipPass: false, useHomeIpset: false, extra: "udp_out=3:udp_in=1"),
+                BuildOrchCall(OrchestraCatalog.PoolDiscord, lockSuccesses, unlockFails, nld, useSkipPass: false, useHomeIpset: false, extra: "udp_out=3:udp_in=1"),
                 "--payload=discord_ip_discovery");
 
             EmitPool(
@@ -804,7 +916,7 @@ public static class OrchestraCommandLine
                 ["--filter-l7=stun"],
                 "--in-range=-d100",
                 "--out-range=-d100",
-                BuildOrchCall(OrchestraCatalog.PoolStun, lockSuccesses: 2, unlockFails: 3, nld: 3, useSkipPass: false, useHomeIpset: false, extra: "udp_out=3:udp_in=1"),
+                BuildOrchCall(OrchestraCatalog.PoolStun, lockSuccesses, unlockFails, nld, useSkipPass: false, useHomeIpset: false, extra: "udp_out=3:udp_in=1"),
                 "--payload=stun");
         }
 
@@ -815,12 +927,21 @@ public static class OrchestraCommandLine
             ["--filter-l7=mtproto", "--filter-tcp=443,5222"],
             "--in-range=-d1000",
             "--out-range=-d10",
-            BuildOrchCall(OrchestraCatalog.PoolMtproto, lockSuccesses: 2, unlockFails: 3, nld: 3, useSkipPass: false, useHomeIpset: false),
+            BuildOrchCall(OrchestraCatalog.PoolMtproto, lockSuccesses, unlockFails, nld, useSkipPass: false, useHomeIpset: false),
             "--payload=mtproto_initial");
 
-        // 5.7. Опционально: игровой UDP (unknown, 1024-65535) и прочий TCP (444-65535)
+        // 5.7. Опционально: WireGuard (UDP 51820), игровой UDP (unknown, 1024-65535) и прочий TCP (444-65535).
         if (options.IncludeGameUdp)
         {
+            EmitPool(
+                OrchestraCatalog.PoolWireguard,
+                "WireGuard",
+                ["--filter-l7=wireguard", "--filter-udp=51820"],
+                "--in-range=-d100",
+                "--out-range=-d100",
+                BuildOrchCall(OrchestraCatalog.PoolWireguard, lockSuccesses, unlockFails, nld, useSkipPass: false, useHomeIpset: false, extra: "udp_out=3:udp_in=1"),
+                "--payload=wireguard_initiation");
+
             var udpFilters = new List<string> { "--filter-l7=unknown", "--filter-udp=1024-65535" };
             if (useExcludeIpset)
                 udpFilters.Add("--ipset-exclude=lists/ipset-exclude.txt");
@@ -833,7 +954,7 @@ public static class OrchestraCommandLine
                 udpFilters,
                 "--in-range=-d100",
                 "--out-range=-d100",
-                BuildOrchCall(OrchestraCatalog.PoolUnknown, lockSuccesses: 2, unlockFails: 3, nld: 3, useSkipPass: false, useHomeIpset: false, extra: "udp_out=3:udp_in=1:udp_hold=3000"),
+                BuildOrchCall(OrchestraCatalog.PoolUnknown, lockSuccesses, unlockFails, nld, useSkipPass: false, useHomeIpset: false, extra: "udp_out=3:udp_in=1:udp_hold=3000"),
                 "--payload=all");
 
             var tcpOtherFilters = new List<string> { "--filter-tcp=444-65535" };
@@ -848,20 +969,26 @@ public static class OrchestraCommandLine
                 tcpOtherFilters,
                 "--in-range=-d1000",
                 "--out-range=-d10",
-                BuildOrchCall(OrchestraCatalog.PoolTcpOther, lockSuccesses: 3, unlockFails: 3, nld: 2, useSkipPass: false, useHomeIpset: true, extra: "judge=start"));
+                BuildOrchCall(OrchestraCatalog.PoolTcpOther, Math.Max(lockSuccesses, 3), unlockFails, nld, useSkipPass: false, useHomeIpset: true, extra: "judge=start"));
         }
 
         // 5.8. DNS (UDP 53) — строго только когда DNS-движок sing-box не запущен.
+        // Как в Zapret GUI (native_pool.py DNS_FORGED_DROP_LINES): сброс привязан строго к
+        // --payload=dns_response, чтобы движок отбрасывал только поддельные входящие ответы NXDOMAIN
+        // и никогда не сбрасывал исходящие dns_query.
         if (includeDnsPool)
         {
-            EmitPool(
-                OrchestraCatalog.PoolDns,
-                "DNS 53",
-                ["--filter-l7=dns", "--filter-udp=53"],
-                "--in-range=-d100",
-                "--out-range=-d100",
-                BuildOrchCall(OrchestraCatalog.PoolDns, lockSuccesses: 2, unlockFails: 3, nld: 3, useSkipPass: false, useHomeIpset: false, extra: "udp_out=3:udp_in=1"),
-                "--payload=dns_query");
+            StartProfile();
+            args.Add("--name=NetZapret: оркестратор (DNS 53)");
+            args.Add("--filter-l7=dns");
+            args.Add("--filter-udp=53");
+            args.Add("--in-range=-d100");
+            args.Add("--out-range=-d100");
+            args.Add(BuildOrchCall(OrchestraCatalog.PoolDns, lockSuccesses, unlockFails, nld, useSkipPass: false, useHomeIpset: false, extra: "udp_out=3:udp_in=1"));
+            args.Add("--payload=dns_query");
+            args.Add("--lua-desync=pass:strategy=pass:stier=r");
+            args.Add("--payload=dns_response");
+            args.Add("--lua-desync=drop:payload=all:strategy=dns_forged_drop:stier=k");
         }
 
         // 6. Исключения уровня WinDivert: FakeIP, TUN, серверы VPN, Riot UDP, локалки и порты пробы.

@@ -2,13 +2,14 @@ using System.Globalization;
 using System.IO.Pipes;
 using System.Net;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using NetZapret.Core;
 using NetZapret.Zapret.Orchestra;
 
 namespace NetZapret.Supervisor.Orchestra;
 
-/// <summary>Одно живое событие нативного C-оркестратора <c>winws2</c> из канала <c>events=</c>.</summary>
+/// <summary>Одно живое событие нативного C-оркестратора <c>winws2</c> из канала <c>events=</c> (или синтетическое событие сторожей).</summary>
 public sealed record OrchestraEvent(
     DateTimeOffset Timestamp,
     string Event,
@@ -24,53 +25,183 @@ public sealed record OrchestraEvent(
     string? Why,
     double? LatencyMs,
     double? SpeedMbit,
-    string RawLine)
+    string RawLine,
+    string? Sni = null,
+    string? FromStrategy = null,
+    double? TtfbMs = null,
+    long? BytesIn = null,
+    double? SpeedKbs = null,
+    double? DurationSeconds = null,
+    string? Location = null,
+    string? Driver = null,
+    string? ProbeVerdict = null,
+    string? GoodIp = null,
+    string? DetailNote = null)
 {
+    private static readonly HashSet<string> ImportantEvents = new(StringComparer.Ordinal)
+    {
+        "lock", "relock", "unlock", "dpi_changed", "fail", "unreach",
+        "addr_blocked", "addr_fallback", "dns_forged", "storm",
+        "server", "refused", "srv_refuses", "browser_refuses",
+        "line_down", "line_up", "provider_down", "provider_up",
+        "portal", "portal_over", "tunnel", "tunnel_over",
+        "part", "hung", "resumed", "direct_off",
+    };
+
+    /// <summary>Является ли событие важным для переключателя «Только важное» (как <c>IMPORTANT_KINDS</c> в Zapret GUI).</summary>
+    public bool IsImportant => ImportantEvents.Contains(Event);
+
+    /// <summary>Показывать ли событие в основной живой ленте (частый <c>choose</c> остаётся скрытым по умолчанию).</summary>
+    public bool IsFeedVisible => !string.Equals(Event, "choose", StringComparison.Ordinal);
+
+    /// <summary>Отображаемое имя сайта (полный SNI для видеосерверов, если отличается от базового домена).</summary>
+    public string DisplayHost
+    {
+        get
+        {
+            var raw = !string.IsNullOrWhiteSpace(Sni) ? Sni.Trim()
+                : !string.IsNullOrWhiteSpace(Host) ? Host.Trim()
+                : Ip ?? string.Empty;
+            if (raw.EndsWith("#6", StringComparison.Ordinal))
+                return raw[..^2] + " (IPv6)";
+            return raw;
+        }
+    }
+
     /// <summary>Уровень важности для подсветки в интерфейсе: <c>ok</c>, <c>warn</c>, <c>danger</c>, <c>info</c>, <c>muted</c>.</summary>
     public string Severity => Event switch
     {
-        "lock" or "relock" or "faster" or "success" or "line_up" or "portal_over" or "tunnel_over" => "ok",
-        "addr_blocked" or "dns_forged" or "line_down" or "direct_off" => "danger",
-        "fail" or "unlock" or "dpi_changed" or "unreach" or "syn_broken" or "portal" or "lag" or "refused" => "warn",
-        "direct" or "torrent" or "tunnel" or "load" => "info",
+        "lock" or "relock" or "faster" or "success" or "late" or "resumed"
+            or "line_up" or "provider_up" or "portal_over" or "tunnel_over" or "rest_over" => "ok",
+        "addr_blocked" or "dns_forged" or "line_down" or "direct_off" or "unreach" => "danger",
+        "fail" or "unlock" or "dpi_changed" or "syn_broken" or "portal" or "lag"
+            or "refused" or "srv_refuses" or "browser_refuses" or "provider_down"
+            or "addr_fallback" or "storm" or "server" or "part" or "hung" => "warn",
+        "direct" or "direct_over" or "torrent" or "tunnel" or "tunnel_past" or "load" => "info",
         _ => "muted",
     };
 
-    /// <summary>Человекопонятное русское описание события для вкладки «Десинк» и <c>nz orchestra events</c>.</summary>
+    /// <summary>Человекопонятное русское описание события (паритет с <c>event_view.py</c> Zapret GUI).</summary>
     public string Describe()
     {
         var pool = string.IsNullOrEmpty(Pool) ? string.Empty : $"[{OrchestraCatalog.PoolShortTitle(Pool)}] ";
-        var host = string.IsNullOrEmpty(Host) ? (string.IsNullOrEmpty(Ip) ? string.Empty : Ip) : Host;
+        var host = DisplayHost;
         var strat = string.IsNullOrEmpty(Strategy) ? string.Empty : OrchestraCatalog.StrategyTitle(Pool, Strategy);
+        var appTag = string.IsNullOrWhiteSpace(App) ? string.Empty : $" ‹{App}›";
+
+        var ttfb = TtfbMs ?? LatencyMs;
+        var metrics = new List<string>(3);
+        if (ttfb is > 0)
+            metrics.Add(ttfb.Value < 1000 ? $"{ttfb.Value:0} мс" : $"{ttfb.Value / 1000.0:0.0} с");
+        if (BytesIn is > 0)
+            metrics.Add(FormatBytes(BytesIn.Value));
+        if (SpeedKbs is > 0)
+            metrics.Add(SpeedKbs.Value >= 1024 ? $"{SpeedKbs.Value / 1024.0:0.0} МБ/с" : $"{SpeedKbs.Value:0} КБ/с");
+        var metricsSuffix = metrics.Count > 0 ? $" ({string.Join(", ", metrics)})" : string.Empty;
 
         return Event switch
         {
-            "choose" => $"{pool}{host}: пробую «{strat}»",
-            "success" => $"{pool}{host}: сработала «{strat}» (успехов {Ok:0.#})",
-            "fail" => $"{pool}{host}: не подошла «{strat}» (промахов {Fail:0.#})",
-            "lock" => $"{pool}{host}: закреплена «{strat}»",
-            "relock" => $"{pool}{host}: переключено на «{strat}»",
-            "faster" => $"{pool}{host}: найдена более быстрая «{strat}»",
-            "unlock" => $"{pool}{host}: снято закрепление «{strat}» — ищу заново",
-            "dpi_changed" => $"Обнаружена смена DPI — перепроверка стратегий",
-            "addr_blocked" => $"{pool}{host}: возможна блокировка по IP ({Ip ?? "?"}) — десинк здесь не поможет, нужен VPN",
-            "unreach" => $"{pool}{(string.IsNullOrEmpty(host) ? Ip : host)}: узел недоступен (таймаут TCP)",
-            "syn_broken" => $"{pool}{host}: сброс после SYN со стратегией «{strat}»",
-            "dns_forged" => $"[DNS] {host}: отброшен поддельный ответ от {Ip ?? "?"}",
-            "torrent" => $"{pool}{host}: распознан торрент ({App ?? "?"}) — пропущен мимо обучения",
-            "direct" => $"{pool}{host}: тяжёлая загрузка уведена в прямой обход (WN_DIRECT)",
+            "choose" => $"{pool}{host}{appTag}: пробую «{strat}»",
+            "success" => $"{pool}{host}{appTag}: сработала «{strat}» (✓{Ok:0.#} ✗{Fail:0.#}){metricsSuffix}",
+            "fail" => $"{pool}{host}{appTag}: не подошла «{strat}» — {OrchestraBlockKinds.Describe(Why, Pool)} (✓{Ok:0.#} ✗{Fail:0.#})",
+            "late" => $"{pool}{host}{appTag}: неудача снята — сервер всё же ответил{metricsSuffix}",
+            "lock" => $"{pool}{host}{appTag}: закреплена «{strat}»" + (Count > 0 ? $" (после {Count} проверок)" : string.Empty),
+            "relock" => $"{pool}{host}{appTag}: закрепление возвращено на «{strat}»",
+            "faster" => $"{pool}{host}{appTag}: найдена более быстрая «{strat}»"
+                + (!string.IsNullOrWhiteSpace(FromStrategy) ? $" вместо «{OrchestraCatalog.StrategyTitle(Pool, FromStrategy)}»" : string.Empty),
+            "unlock" => $"{pool}{host}{appTag}: снято закрепление «{strat}» — ищу заново",
+            "reset" => $"{pool}{host}: сайт забыт — подбор начнётся заново",
+            "dpi_changed" => $"Провайдер сменил блокировку — перепроверка стратегий" + (Count > 0 ? $" (сброшено закреплений: {Count})" : string.Empty),
+            "addr_blocked" => $"{pool}{host}{appTag}: адрес {Ip ?? "?"} молчит на всех стратегиях — проверяю уровень блокировки",
+            "addr_fallback" => DescribeAddrFallback(pool, host),
+            "unreach" => $"{pool}{(string.IsNullOrEmpty(host) ? Ip : host)}{appTag}: не принимает соединение TCP ({Ip ?? "?"}:{Port ?? 443})",
+            "syn_broken" => $"{pool}{host}{appTag}: стратегия «{strat}» сломала соединение на SYN",
+            "dns_forged" => $"[DNS] {host}: отброшен поддельный ответ DNS от {Ip ?? "?"}",
+            "storm" => $"{pool}{host}: поток соединений без ответа — пауза на перебор",
+            "peers" => $"{pool}{host}{appTag}: чужие узлы молчат (это не сайты)",
+            "torrent" => $"{pool}{host}{appTag}: торрент, пропущен без обхода",
+            "direct" => $"{pool}{host}{appTag}: тяжёлая передача идёт мимо движка (WN_DIRECT)",
             "direct_over" => $"Прямой обход (WN_DIRECT) завершён для {Ip ?? host}",
             "direct_off" => $"Прямой обход (WN_DIRECT) отключён системой ({Why ?? "ошибка WFP"})",
-            "tunnel" => $"Обнаружен активный VPN-туннель — обучение на этом интерфейсе на паузе",
-            "tunnel_over" => $"VPN-туннель завершён — обучение возобновлено",
-            "line_down" => $"Обрыв канала провайдера — обучение на паузе",
-            "line_up" => $"Канал провайдера восстановлен — обучение возобновлено",
-            "portal" => $"Обнаружен captive portal — обучение на паузе",
-            "portal_over" => $"Captive portal пройден — обучение возобновлено",
+            "server" => $"{pool}{host}: выделен отдельный подбор для сервера ({Ip ?? "?"})",
+            "part" => $"{pool}{host}: отдельный подбор для части сайта",
+            "refused" => $"{pool}{host}: сервер закрыт, переключение на запасной",
+            "srv_refuses" => $"{pool}{host}: сервер сам отказывает в соединении",
+            "browser_refuses" => $"{pool}{host}: браузер не принял сертификат сайта",
+            "rest" => $"{pool}{host}: адрес {Ip ?? "?"} молчит — перебор временно остановлен",
+            "rest_over" => $"{pool}{(string.IsNullOrEmpty(host) ? Ip : host)}: адрес снова отвечает — подбор возобновлён",
+            "hung" => $"{pool}{host}: зависшее соединение закрыто",
+            "resumed" => $"{pool}{host}: ответ сервера продолжился",
+            "chat_end" => $"{pool}{host}: служебный канал звонка закрыт",
+            "unjudged" => $"{pool}{host}: оценить стратегию не удалось",
+            "provider_down" => DetailNote ?? "Похоже, сбой у провайдера: не открываются даже обычные сайты без обхода. Стратегии ни при чём.",
+            "provider_up" => DetailNote ?? "Связь у провайдера восстановилась: обычные сайты снова открываются.",
+            "line_down" => "Линия провайдера не отвечает — обучение на паузе",
+            "line_up" => "Линия провайдера снова отвечает — обучение возобновлено",
+            "portal" => $"Провайдер показывает страницу входа/оплаты ({Location ?? "captive portal"}) — обучение на паузе",
+            "portal_over" => "Страница провайдера пройдена — сайты снова открываются",
+            "tunnel" or "tunnel_past" => $"Трафик идёт через VPN-туннель ({Driver ?? "TUN"}) — без обхода десинком",
+            "tunnel_over" => "VPN-туннель отключился — обход в штатном режиме",
             "load" when SpeedMbit is { } mb => $"Нагрузка перехвата: {mb:0} Мбит/с",
             "lag" when LatencyMs is { } ms => $"Задержка обработки пакетов: {ms:0} мс",
             _ => $"{pool}{Event}{(string.IsNullOrEmpty(host) ? string.Empty : " " + host)}{(string.IsNullOrEmpty(strat) ? string.Empty : " → " + strat)}",
         };
+    }
+
+    private string DescribeAddrFallback(string pool, string host)
+    {
+        if (!string.IsNullOrWhiteSpace(DetailNote))
+            return $"{pool}{host}: {DetailNote}";
+
+        if (!string.IsNullOrWhiteSpace(GoodIp))
+            return $"{pool}{host}: закрытый адрес {Ip ?? "?"} → найден рабочий сосед {GoodIp} (WN_REDIRECT на 24 ч)";
+
+        return ProbeVerdict switch
+        {
+            "ip_banned" => $"{pool}{host}: адрес {Ip ?? "?"} закрыт по IP (записан в closed-ips.txt на 1 ч, можно перевести в VPN)",
+            "tls_silent" => $"{pool}{host}: TLS к адресу {Ip ?? "?"} режут целиком (записан в closed-ips.txt на 1 ч, нужен VPN)",
+            "sni_block" => $"{pool}{host}: адрес {Ip ?? "?"} открыт, режут имя сайта (SNI) — продолжаю подбор стратегий",
+            "net_down" => $"{pool}{host}: молчат и контрольные адреса — сбой сети, адрес {Ip ?? "?"} не помечен закрытым",
+            _ => $"{pool}{host}: проверка адреса {Ip ?? "?"} завершена",
+        };
+    }
+
+    private static string FormatBytes(long bytes) =>
+        bytes < 1024 ? $"{bytes} Б"
+        : bytes < 1024 * 1024 ? $"{Math.Max(1, bytes / 1024)} КБ"
+        : $"{bytes / (1024.0 * 1024.0):0.1} МБ";
+
+    /// <summary>Сериализует синтетическое событие в JSONL-строку того же формата, что шлёт <c>winws2</c>.</summary>
+    public string ToJsonLine()
+    {
+        var payload = new Dictionary<string, object?>
+        {
+            ["t"] = Timestamp.ToUnixTimeSeconds(),
+            ["ev"] = Event,
+            ["pool"] = Pool,
+            ["host"] = Host,
+            ["strategy"] = Strategy,
+            ["ok"] = Ok,
+            ["fail"] = Fail,
+            ["n"] = Count,
+        };
+        if (Ip is not null) payload["ip"] = Ip;
+        if (Port is not null) payload["port"] = Port.Value;
+        if (App is not null) payload["app"] = App;
+        if (Why is not null) payload["why"] = Why;
+        if (Sni is not null) payload["sni"] = Sni;
+        if (FromStrategy is not null) payload["from"] = FromStrategy;
+        if (TtfbMs is not null) payload["ttfb"] = TtfbMs.Value;
+        if (BytesIn is not null) payload["in"] = BytesIn.Value;
+        if (SpeedKbs is not null) payload["kbs"] = SpeedKbs.Value;
+        if (DurationSeconds is not null) payload["sec"] = DurationSeconds.Value;
+        if (Location is not null) payload["loc"] = Location;
+        if (Driver is not null) payload["driver"] = Driver;
+        if (ProbeVerdict is not null) payload["probe"] = ProbeVerdict;
+        if (GoodIp is not null) payload["good_ip"] = GoodIp;
+        if (DetailNote is not null) payload["reason"] = DetailNote;
+
+        return JsonSerializer.Serialize(payload, OrchestraPipeListener.CompactJson);
     }
 }
 
@@ -81,7 +212,9 @@ public sealed record OrchestraBlockedHost(
     string? Ip,
     string Event,
     DateTimeOffset LastSeen,
-    int Count);
+    int Count,
+    string? Verdict = null,
+    string? RedirectGoodIp = null);
 
 /// <summary>
 /// Принимает поток JSONL-событий от нативного C-оркестратора <c>winws2</c> через Windows Named Pipe
@@ -90,9 +223,16 @@ public sealed record OrchestraBlockedHost(
 /// </summary>
 public sealed class OrchestraPipeListener : IAsyncDisposable
 {
+    internal static readonly JsonSerializerOptions CompactJson = new()
+    {
+        WriteIndented = false,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
     private readonly string _pipeName;
     private readonly string _liveEventsPath;
     private readonly int _maxEvents;
+    private readonly Action<OrchestraEvent>? _onEvent;
     private readonly object _sync = new();
     private readonly Queue<string> _recentLines = new();
     private readonly CancellationTokenSource _cts = new();
@@ -106,11 +246,13 @@ public sealed class OrchestraPipeListener : IAsyncDisposable
     public OrchestraPipeListener(
         string pipeName,
         string? liveEventsPath = null,
-        int maxEvents = 300)
+        int maxEvents = 300,
+        Action<OrchestraEvent>? onEvent = null)
     {
         _pipeName = pipeName;
         _liveEventsPath = Path.GetFullPath(liveEventsPath ?? OrchestraDefaults.LiveEventsPath);
         _maxEvents = Math.Clamp(maxEvents, 20, 2000);
+        _onEvent = onEvent;
     }
 
     public string PipeName => _pipeName;
@@ -205,19 +347,38 @@ public sealed class OrchestraPipeListener : IAsyncDisposable
         }
     }
 
-    /// <summary>Добавляет одну JSONL-строку в кольцевой буфер (публично для тестов).</summary>
+    /// <summary>Добавляет одну JSONL-строку в кольцевой буфер и передаёт разбор подписчику (публично для тестов).</summary>
     public void IngestLine(string line)
     {
         if (string.IsNullOrWhiteSpace(line))
             return;
 
         var trimmed = line.Trim();
-        if (TryParseLine(trimmed) is null)
+        var parsed = TryParseLine(trimmed);
+        if (parsed is null)
             return;
 
+        EnqueueRaw(trimmed);
+
+        if (_onEvent is not null)
+        {
+            try { _onEvent(parsed); }
+            catch (Exception) { }
+        }
+    }
+
+    /// <summary>Добавляет синтетическое событие (от <c>ProviderWatch</c>, <c>UnansweredWatch</c>, <c>AddressProbe</c>) без повторного рекурсивного вызова <c>_onEvent</c>.</summary>
+    public void EmitSyntheticEvent(OrchestraEvent ev)
+    {
+        ArgumentNullException.ThrowIfNull(ev);
+        EnqueueRaw(ev.ToJsonLine());
+    }
+
+    private void EnqueueRaw(string trimmedLine)
+    {
         lock (_sync)
         {
-            _recentLines.Enqueue(trimmed);
+            _recentLines.Enqueue(trimmedLine);
             while (_recentLines.Count > _maxEvents)
                 _recentLines.Dequeue();
 
@@ -291,7 +452,7 @@ public sealed class OrchestraPipeListener : IAsyncDisposable
         _cts.Dispose();
     }
 
-    /// <summary>Разбирает одну JSONL-строку, отправленную <c>winws2.exe</c>.</summary>
+    /// <summary>Разбирает одну JSONL-строку, отправленную <c>winws2.exe</c> или сторожами.</summary>
     public static OrchestraEvent? TryParseLine(string? line)
     {
         if (string.IsNullOrWhiteSpace(line))
@@ -334,7 +495,18 @@ public sealed class OrchestraPipeListener : IAsyncDisposable
                 Why: NonEmpty(ReadString(root, "why")) ?? NonEmpty(ReadString(root, "code")),
                 LatencyMs: ReadDouble(root, "ms"),
                 SpeedMbit: ReadDouble(root, "mbit"),
-                RawLine: trimmed);
+                RawLine: trimmed,
+                Sni: NonEmpty(ReadString(root, "sni")),
+                FromStrategy: NonEmpty(ReadString(root, "from")),
+                TtfbMs: ReadDouble(root, "ttfb"),
+                BytesIn: ReadLong(root, "in"),
+                SpeedKbs: ReadDouble(root, "kbs"),
+                DurationSeconds: ReadDouble(root, "sec"),
+                Location: NonEmpty(ReadString(root, "loc")),
+                Driver: NonEmpty(ReadString(root, "driver")) ?? NonEmpty(ReadString(root, "name")),
+                ProbeVerdict: NonEmpty(ReadString(root, "probe")),
+                GoodIp: NonEmpty(ReadString(root, "good_ip")),
+                DetailNote: NonEmpty(ReadString(root, "reason")));
         }
         catch (JsonException)
         {
@@ -374,7 +546,7 @@ public sealed class OrchestraPipeListener : IAsyncDisposable
 
     /// <summary>
     /// Возвращает домены, по которым оркестратор зафиксировал возможную блокировку по IP
-    /// (<c>addr_blocked</c> / <c>unreach</c>) — кандидаты для перевода в VPN в один клик.
+    /// (<c>addr_blocked</c> / <c>unreach</c> / <c>addr_fallback</c>) — кандидаты для перевода в VPN в один клик.
     /// </summary>
     public static IReadOnlyList<OrchestraBlockedHost> ReadBlockedHosts(string? liveEventsPath = null)
     {
@@ -386,10 +558,13 @@ public sealed class OrchestraPipeListener : IAsyncDisposable
 
         foreach (var ev in events)
         {
-            if (ev.Event is not ("addr_blocked" or "unreach"))
+            bool isFallbackBlock = ev.Event == "addr_fallback" && ev.ProbeVerdict is "ip_banned" or "tls_silent";
+            if (ev.Event is not ("addr_blocked" or "unreach") && !isFallbackBlock)
                 continue;
 
             var host = ev.Host.Trim();
+            if (host.EndsWith("#6", StringComparison.Ordinal))
+                host = host[..^2];
             if (host.Length == 0 || !host.Contains('.') || IPAddress.TryParse(host, out _))
                 continue;
 
@@ -401,7 +576,9 @@ public sealed class OrchestraPipeListener : IAsyncDisposable
                     Ip: ev.Ip,
                     Event: ev.Event,
                     LastSeen: ev.Timestamp,
-                    Count: 1);
+                    Count: 1,
+                    Verdict: ev.ProbeVerdict,
+                    RedirectGoodIp: ev.GoodIp);
             }
             else
             {
@@ -410,6 +587,8 @@ public sealed class OrchestraPipeListener : IAsyncDisposable
                     Count = existing.Count + 1,
                     LastSeen = ev.Timestamp > existing.LastSeen ? ev.Timestamp : existing.LastSeen,
                     Ip = existing.Ip ?? ev.Ip,
+                    Verdict = existing.Verdict ?? ev.ProbeVerdict,
+                    RedirectGoodIp = existing.RedirectGoodIp ?? ev.GoodIp,
                 };
             }
         }
@@ -449,6 +628,17 @@ public sealed class OrchestraPipeListener : IAsyncDisposable
 
         if (prop.ValueKind == JsonValueKind.Number && prop.TryGetInt32(out var i))
             return i;
+
+        return null;
+    }
+
+    private static long? ReadLong(JsonElement obj, string name)
+    {
+        if (!obj.TryGetProperty(name, out var prop))
+            return null;
+
+        if (prop.ValueKind == JsonValueKind.Number && prop.TryGetInt64(out var l))
+            return l;
 
         return null;
     }

@@ -72,6 +72,32 @@ public sealed record OrchestraKnowledgeExport
 
 public sealed record OrchestraLockRecord(string Pool, string Host, string StrategyId);
 
+/// <summary>Одна запрещённая пользователем стратегия для вкладки «Запреты».</summary>
+public sealed record OrchestraBanEntry(string Pool, string Host, string StrategyId, string StrategyTitle);
+
+/// <summary>Свидетель <c>pass</c> из базы знаний для детектора сбоев провайдера (<c>ProviderWatch</c>).</summary>
+public sealed record OrchestraPassWitness(string Host, double Ok, double Fail);
+
+/// <summary>Резервная копия знаний оркестратора перед сбросом или импортом (аналог <c>knowledge_copy.py</c>).</summary>
+public sealed record OrchestraKnowledgeCopy(
+    DateTimeOffset CreatedAt,
+    string Reason,
+    int Sites,
+    string FilePath)
+{
+    public const string ReasonReset = "reset";
+    public const string ReasonImport = "import";
+
+    public string ReasonWord => Reason switch
+    {
+        ReasonImport => "до импорта знаний",
+        _ => "до сброса обучения",
+    };
+
+    public string SummaryText =>
+        $"{CreatedAt.ToLocalTime():dd.MM HH:mm}, {ReasonWord}, сайтов: {Sites}";
+}
+
 /// <summary>
 /// Чтение и ручное управление SQLite-базой обучения нативного C-оркестратора <c>winws2</c>.
 /// </summary>
@@ -295,7 +321,6 @@ public static class OrchestraStore
             var allKeys = new HashSet<(string Pool, string Host)>(stats.Keys);
             allKeys.UnionWith(hostLocks.Keys);
             allKeys.UnionWith(userLocks.Keys);
-            allKeys.UnionWith(userBlocks.Keys);
 
             var needle = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
             var pool = string.IsNullOrWhiteSpace(poolFilter) ? null : poolFilter.Trim();
@@ -467,7 +492,7 @@ public static class OrchestraStore
         tx.Commit();
     }
 
-    /// <summary>Снимает ручное закрепление стратегии с хоста (оставляя автообучение).</summary>
+    /// <summary>Снимает закрепление стратегии (и ручное, и автоматическое) с хоста.</summary>
     public static void ClearUserLock(string pool, string host, string? dbPath = null)
     {
         var p = NormalizeToken(pool);
@@ -478,6 +503,7 @@ public static class OrchestraStore
         using var conn = OpenReadWrite(dbPath);
         using var tx = conn.BeginTransaction();
         Exec(conn, tx, "DELETE FROM user_lock WHERE pool=@p AND host=@h", p, h);
+        Exec(conn, tx, "DELETE FROM host_lock WHERE pool=@p AND host=@h", p, h);
         tx.Commit();
     }
 
@@ -500,7 +526,120 @@ public static class OrchestraStore
         tx.Commit();
     }
 
-    /// <summary>Полностью забывает сайт в указанном пуле (или во всех пулах, если <paramref name="pool"/> пуст) для переобучения с нуля.</summary>
+    /// <summary>Читает все запрещённые пользователем стратегии (для вкладки «Запреты»).</summary>
+    public static IReadOnlyList<OrchestraBanEntry> ReadUserBlocks(string? dbPath = null)
+    {
+        var path = Path.GetFullPath(dbPath ?? OrchestraDefaults.DatabasePath);
+        if (!File.Exists(path))
+            return [];
+
+        try
+        {
+            using var conn = OpenReadOnly(path);
+            var list = new List<OrchestraBanEntry>();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT pool, host, id FROM user_block ORDER BY host COLLATE NOCASE, pool, id";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                if (r.IsDBNull(0) || r.IsDBNull(1) || r.IsDBNull(2))
+                    continue;
+                var pool = r.GetString(0);
+                var host = r.GetString(1);
+                var id = r.GetString(2);
+                list.Add(new OrchestraBanEntry(pool, host, id, OrchestraCatalog.StrategyTitle(pool, id)));
+            }
+            return list;
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>Снимает запрет конкретной стратегии для хоста (<c>user_block</c>).</summary>
+    public static bool RemoveUserBlock(string pool, string host, string strategyId, string? dbPath = null)
+    {
+        var p = NormalizeToken(pool);
+        var h = NormalizeToken(host);
+        var s = NormalizeToken(strategyId);
+        if (p.Length == 0 || h.Length == 0 || s.Length == 0)
+            return false;
+
+        var path = Path.GetFullPath(dbPath ?? OrchestraDefaults.DatabasePath);
+        if (!File.Exists(path))
+            return false;
+
+        using var conn = OpenReadWrite(path);
+        using var tx = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "DELETE FROM user_block WHERE pool=@p AND host=@h AND id=@s";
+        cmd.Parameters.AddWithValue("@p", p);
+        cmd.Parameters.AddWithValue("@h", h);
+        cmd.Parameters.AddWithValue("@s", s);
+        int affected = cmd.ExecuteNonQuery();
+        tx.Commit();
+        return affected > 0;
+    }
+
+    /// <summary>Снимает все ручные запреты стратегий (<c>user_block</c>).</summary>
+    public static int ClearAllUserBlocks(string? dbPath = null)
+    {
+        var path = Path.GetFullPath(dbPath ?? OrchestraDefaults.DatabasePath);
+        if (!File.Exists(path))
+            return 0;
+
+        using var conn = OpenReadWrite(path);
+        using var tx = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "DELETE FROM user_block";
+        int affected = cmd.ExecuteNonQuery();
+        tx.Commit();
+        return affected;
+    }
+
+    /// <summary>Читает сайты, ранее открывавшиеся в пуле TLS без обхода (<c>pass*</c>), для <c>ProviderWatch</c>.</summary>
+    public static IReadOnlyList<OrchestraPassWitness> ReadProvenPassWitnesses(string? dbPath = null)
+    {
+        var path = Path.GetFullPath(dbPath ?? OrchestraDefaults.DatabasePath);
+        if (!File.Exists(path))
+            return [];
+
+        try
+        {
+            using var conn = OpenReadOnly(path);
+            var map = new Dictionary<string, (double Ok, double Fail)>(StringComparer.OrdinalIgnoreCase);
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT host, ok, fail FROM host_stat WHERE pool='tls' AND (id='pass' OR id LIKE 'pass_%')";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                if (r.IsDBNull(0))
+                    continue;
+                var host = r.GetString(0);
+                double ok = r.IsDBNull(1) ? 0 : r.GetDouble(1);
+                double fail = r.IsDBNull(2) ? 0 : r.GetDouble(2);
+                if (map.TryGetValue(host, out var cur))
+                    map[host] = (cur.Ok + ok, cur.Fail + fail);
+                else
+                    map[host] = (ok, fail);
+            }
+            return map.Select(kv => new OrchestraPassWitness(kv.Key, kv.Value.Ok, kv.Value.Fail)).ToList();
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>
+    /// Забывает изученные стратегии и закрепления для сайта (и его выделенных частей <c>*.host</c>)
+    /// в указанном пуле (или во всех пулах, если <paramref name="pool"/> пуст).
+    /// Ручные запреты стратегий (<c>user_block</c>) и ручные закрепления на отдельных поддоменах сохраняются
+    /// (как в <c>native_store.py:forget_host</c> Zapret GUI).
+    /// </summary>
     public static void ForgetHost(string? pool, string host, string? dbPath = null)
     {
         var h = NormalizeToken(host);
@@ -511,12 +650,16 @@ public static class OrchestraStore
         if (!File.Exists(path))
             return;
 
+        var escapedPart = "%." + h.Replace(@"\", @"\\", StringComparison.Ordinal)
+            .Replace("%", @"\%", StringComparison.Ordinal)
+            .Replace("_", @"\_", StringComparison.Ordinal);
+
         using var conn = OpenReadWrite(path);
         using var tx = conn.BeginTransaction();
 
         if (string.IsNullOrWhiteSpace(pool))
         {
-            foreach (var table in new[] { "host_stat", "host_lock", "user_lock", "user_block" })
+            foreach (var table in new[] { "host_stat", "host_lock", "user_lock" })
             {
                 using var cmd = conn.CreateCommand();
                 cmd.Transaction = tx;
@@ -524,36 +667,226 @@ public static class OrchestraStore
                 cmd.Parameters.AddWithValue("@h", h);
                 cmd.ExecuteNonQuery();
             }
+
+            foreach (var table in new[] { "host_stat", "host_lock" })
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = $"DELETE FROM {table} WHERE host LIKE @part ESCAPE '\\'";
+                cmd.Parameters.AddWithValue("@part", escapedPart);
+                cmd.ExecuteNonQuery();
+            }
         }
         else
         {
             var p = NormalizeToken(pool);
-            foreach (var table in new[] { "host_stat", "host_lock", "user_lock", "user_block" })
+            foreach (var table in new[] { "host_stat", "host_lock", "user_lock" })
                 Exec(conn, tx, $"DELETE FROM {table} WHERE pool=@p AND host=@h", p, h);
+
+            foreach (var table in new[] { "host_stat", "host_lock" })
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = $"DELETE FROM {table} WHERE pool=@p AND host LIKE @part ESCAPE '\\'";
+                cmd.Parameters.AddWithValue("@p", p);
+                cmd.Parameters.AddWithValue("@part", escapedPart);
+                cmd.ExecuteNonQuery();
+            }
         }
 
         tx.Commit();
     }
 
     /// <summary>
-    /// Сбрасывает всю базу обучения оркестратора, предварительно сохранив резервную копию
-    /// <c>orchestra.db.bak</c> рядом с базой.
+    /// Сохраняет самостоятельную SQLite-копию текущих знаний перед сбросом или импортом
+    /// (до 3 последних копий, аналог <c>knowledge_copy.py</c>). Возвращает путь к копии или <c>null</c>, если база пуста.
     /// </summary>
-    public static string? ResetAll(string? dbPath = null)
+    public static string? SaveKnowledgeBackup(string reason, string? dbPath = null, string? backupsDir = null)
+    {
+        var path = Path.GetFullPath(dbPath ?? OrchestraDefaults.DatabasePath);
+        if (!File.Exists(path) || IsEmpty(path))
+            return null;
+
+        var dir = Path.GetFullPath(backupsDir ?? ResolveBackupsDir(path));
+        Directory.CreateDirectory(dir);
+
+        var existing = ListBackupFiles(dir);
+        long epoch = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (existing.Count > 0 && epoch <= existing[0].Epoch)
+            epoch = existing[0].Epoch + 1;
+
+        var safeReason = string.Equals(reason, OrchestraKnowledgeCopy.ReasonImport, StringComparison.OrdinalIgnoreCase)
+            ? OrchestraKnowledgeCopy.ReasonImport
+            : OrchestraKnowledgeCopy.ReasonReset;
+
+        var finalPath = Path.Combine(dir, $"{epoch}-{safeReason}.sqlite");
+        var partPath = finalPath + ".part";
+
+        try
+        {
+            using (var source = OpenReadOnly(path))
+            using (var target = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = partPath,
+                Mode = SqliteOpenMode.ReadWriteCreate,
+                Pooling = false,
+            }.ToString()))
+            {
+                target.Open();
+                source.BackupDatabase(target);
+                using var cmd = target.CreateCommand();
+                cmd.CommandText = "PRAGMA journal_mode=DELETE;";
+                cmd.ExecuteNonQuery();
+            }
+
+            File.Move(partPath, finalPath, overwrite: true);
+
+            // Храним не больше 3 последних копий.
+            foreach (var old in ListBackupFiles(dir).Skip(3))
+            {
+                try { File.Delete(old.FilePath); }
+                catch (IOException) { }
+            }
+
+            return finalPath;
+        }
+        catch (Exception ex) when (ex is IOException or SqliteException or UnauthorizedAccessException)
+        {
+            try { if (File.Exists(partPath)) File.Delete(partPath); }
+            catch (IOException) { }
+            return null;
+        }
+    }
+
+    /// <summary>Возвращает последнюю сохранённую копию знаний для кнопки «Вернуть прежние знания».</summary>
+    public static OrchestraKnowledgeCopy? GetLastBackup(string? dbPath = null, string? backupsDir = null)
+    {
+        var path = Path.GetFullPath(dbPath ?? OrchestraDefaults.DatabasePath);
+        var dir = Path.GetFullPath(backupsDir ?? ResolveBackupsDir(path));
+        var files = ListBackupFiles(dir);
+        if (files.Count == 0)
+            return null;
+
+        var newest = files[0];
+        var summary = ReadSummary(newest.FilePath);
+        return new OrchestraKnowledgeCopy(
+            CreatedAt: DateTimeOffset.FromUnixTimeSeconds(newest.Epoch),
+            Reason: newest.Reason,
+            Sites: summary.TotalHosts,
+            FilePath: newest.FilePath);
+    }
+
+    /// <summary>
+    /// Восстанавливает знания из последней сохранённой копии одной транзакцией и удаляет использованную копию
+    /// (следующая по давности становится последней, как в <c>knowledge_copy.py:bring_back</c>).
+    /// </summary>
+    public static OrchestraKnowledgeCopy RestoreLastBackup(string? dbPath = null, string? backupsDir = null)
+    {
+        var path = Path.GetFullPath(dbPath ?? OrchestraDefaults.DatabasePath);
+        var dir = Path.GetFullPath(backupsDir ?? ResolveBackupsDir(path));
+        var copy = GetLastBackup(path, dir)
+            ?? throw new InvalidOperationException("Сохранённой копии прежних знаний нет.");
+
+        string[] tables = ["host_stat", "host_lock", "user_lock", "user_block", "strategy_stat"];
+
+        using (var conn = OpenReadWrite(path))
+        {
+            using (var attach = conn.CreateCommand())
+            {
+                attach.CommandText = "ATTACH DATABASE @old AS old_backup";
+                attach.Parameters.AddWithValue("@old", copy.FilePath);
+                attach.ExecuteNonQuery();
+            }
+
+            try
+            {
+                using var tx = conn.BeginTransaction();
+                foreach (var table in tables)
+                {
+                    var mainCols = ReadColumns(conn, tx, "main", table);
+                    var oldCols = ReadColumns(conn, tx, "old_backup", table);
+                    var common = mainCols.Where(c => oldCols.Contains(c, StringComparer.OrdinalIgnoreCase)).ToList();
+
+                    using (var del = conn.CreateCommand())
+                    {
+                        del.Transaction = tx;
+                        del.CommandText = $"DELETE FROM main.{table}";
+                        del.ExecuteNonQuery();
+                    }
+
+                    if (common.Count > 0)
+                    {
+                        var colList = string.Join(", ", common);
+                        using var ins = conn.CreateCommand();
+                        ins.Transaction = tx;
+                        ins.CommandText = $"INSERT INTO main.{table}({colList}) SELECT {colList} FROM old_backup.{table}";
+                        ins.ExecuteNonQuery();
+                    }
+                }
+                tx.Commit();
+            }
+            finally
+            {
+                using var detach = conn.CreateCommand();
+                detach.CommandText = "DETACH DATABASE old_backup";
+                detach.ExecuteNonQuery();
+            }
+        }
+
+        try { File.Delete(copy.FilePath); }
+        catch (IOException) { }
+
+        return copy;
+    }
+
+    /// <summary>
+    /// Сбрасывает обучение и закрепления, но сохраняет ручные запреты (<c>user_block</c>)
+    /// и предварительно делает копию знаний для отката (как «Сбросить обучение» в Zapret GUI).
+    /// </summary>
+    public static string? ClearLearned(string? dbPath = null, string? backupsDir = null)
     {
         var path = Path.GetFullPath(dbPath ?? OrchestraDefaults.DatabasePath);
         if (!File.Exists(path))
             return null;
 
-        string? backupPath = null;
-        try
+        var backupPath = SaveKnowledgeBackup(OrchestraKnowledgeCopy.ReasonReset, path, backupsDir);
+
+        using var conn = OpenReadWrite(path);
+        using var tx = conn.BeginTransaction();
+        foreach (var table in new[] { "host_stat", "host_lock", "user_lock", "strategy_stat" })
         {
-            backupPath = path + ".bak";
-            File.Copy(path, backupPath, overwrite: true);
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = $"DELETE FROM {table}";
+            cmd.ExecuteNonQuery();
         }
-        catch (IOException)
+        tx.Commit();
+
+        return backupPath;
+    }
+
+    /// <summary>
+    /// Сбрасывает всю базу обучения оркестратора (включая запреты), предварительно сохранив
+    /// резервную копию знаний для отката.
+    /// </summary>
+    public static string? ResetAll(string? dbPath = null, string? backupsDir = null)
+    {
+        var path = Path.GetFullPath(dbPath ?? OrchestraDefaults.DatabasePath);
+        if (!File.Exists(path))
+            return null;
+
+        var backupPath = SaveKnowledgeBackup(OrchestraKnowledgeCopy.ReasonReset, path, backupsDir);
+        if (backupPath is null)
         {
-            backupPath = null;
+            try
+            {
+                backupPath = path + ".bak";
+                File.Copy(path, backupPath, overwrite: true);
+            }
+            catch (IOException)
+            {
+                backupPath = null;
+            }
         }
 
         using var conn = OpenReadWrite(path);
@@ -599,12 +932,14 @@ public static class OrchestraStore
         return snapshot;
     }
 
-    /// <summary>Импортирует закреплённые стратегии и блокировки из JSON-файла в базу обучения.</summary>
-    public static (int ImportedLocks, int ImportedBlocks) ImportJson(string sourceFilePath, string? dbPath = null)
+    /// <summary>Импортирует закреплённые стратегии и блокировки из JSON-файла в базу обучения (с автокопией прежних знаний).</summary>
+    public static (int ImportedLocks, int ImportedBlocks) ImportJson(string sourceFilePath, string? dbPath = null, string? backupsDir = null)
     {
         var json = File.ReadAllText(sourceFilePath, Encoding.UTF8);
         var snapshot = JsonSerializer.Deserialize<OrchestraKnowledgeExport>(json, JsonOptions)
             ?? throw new InvalidDataException("Файл базы знаний оркестратора пуст или повреждён.");
+
+        SaveKnowledgeBackup(OrchestraKnowledgeCopy.ReasonImport, dbPath, backupsDir);
 
         using var conn = OpenReadWrite(dbPath);
         using var tx = conn.BeginTransaction();
@@ -656,10 +991,16 @@ public static class OrchestraStore
         var summary = ReadSummary(dbPath);
         var sb = new StringBuilder();
         sb.AppendLine($"Режим десинка: {OrchestraDefaults.Word(settings.DesyncEngine)}");
+        sb.AppendLine($"Правила закрепления: успехов {OrchestraDefaults.ClampLockSuccesses(settings.OrchestraLockSuccesses)}, неудач для снятия {OrchestraDefaults.ClampUnlockFails(settings.OrchestraUnlockFails)}");
+        sb.AppendLine($"Программы оркестратора: {OrchestraDefaults.ProgramsModeWord(settings.OrchestraProgramsMode)}"
+            + (settings.OrchestraProgramsMode != OrchestraProgramsMode.All
+                ? $" ({OrchestraDefaults.NormalizeProgramNames(settings.OrchestraPrograms).Count})"
+                : string.Empty));
         sb.AppendLine($"Быстрый YouTube QUIC и голос Discord: {(settings.OrchestraPinMediaUdp ? "вкл." : "выкл.")}");
         sb.AppendLine($"Игровой UDP / прочий TCP: {(settings.OrchestraGameUdp ? "вкл." : "выкл.")}");
         sb.AppendLine($"Прямой обход тяжёлых загрузок (WN_DIRECT): {(settings.OrchestraDirectBypass ? "вкл." : "выкл.")}");
         sb.AppendLine($"Возврат TCP-окна после wssize (WN_WINDOW): {(settings.OrchestraWindowRestore ? "вкл." : "выкл.")}");
+        sb.AppendLine($"Подмена закрытых по IP адресов (WN_REDIRECT): {(settings.OrchestraRedirectClosedIps ? "вкл." : "выкл.")}");
         sb.AppendLine($"База знаний: {(summary.DatabaseExists ? "есть" : "ещё не создавалась")}");
 
         if (summary.DatabaseExists)
@@ -813,4 +1154,79 @@ public static class OrchestraStore
         && !string.IsNullOrWhiteSpace(item.StrategyId);
 
     private static string NormalizeToken(string? value) => value?.Trim() ?? string.Empty;
+
+    private static bool IsEmpty(string path)
+    {
+        try
+        {
+            using var conn = OpenReadOnly(path);
+            foreach (var table in new[] { "host_stat", "host_lock", "user_lock", "user_block", "strategy_stat" })
+            {
+                if (QueryInt(conn, $"SELECT EXISTS(SELECT 1 FROM {table} LIMIT 1)") > 0)
+                    return false;
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException)
+        {
+            return true;
+        }
+    }
+
+    private static string ResolveBackupsDir(string dbFullPath)
+    {
+        var defaultDb = Path.GetFullPath(OrchestraDefaults.DatabasePath);
+        if (string.Equals(dbFullPath, defaultDb, StringComparison.OrdinalIgnoreCase))
+            return OrchestraDefaults.KnowledgeBackupsDirectory;
+
+        var parent = Path.GetDirectoryName(dbFullPath) ?? ".";
+        var grandParent = Path.GetDirectoryName(parent) ?? parent;
+        return Path.Combine(grandParent, "orchestra-copies");
+    }
+
+    private static List<(long Epoch, string Reason, string FilePath)> ListBackupFiles(string dir)
+    {
+        var result = new List<(long Epoch, string Reason, string FilePath)>();
+        if (!Directory.Exists(dir))
+            return result;
+
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(dir, "*.sqlite"))
+            {
+                var stem = Path.GetFileNameWithoutExtension(file);
+                var dash = stem.IndexOf('-');
+                if (dash <= 0 || dash >= stem.Length - 1)
+                    continue;
+
+                if (!long.TryParse(stem[..dash], NumberStyles.Integer, CultureInfo.InvariantCulture, out long epoch))
+                    continue;
+
+                var reason = stem[(dash + 1)..];
+                if (reason is OrchestraKnowledgeCopy.ReasonReset or OrchestraKnowledgeCopy.ReasonImport)
+                    result.Add((epoch, reason, file));
+            }
+        }
+        catch (IOException)
+        {
+        }
+
+        result.Sort(static (a, b) => b.Epoch.CompareTo(a.Epoch));
+        return result;
+    }
+
+    private static List<string> ReadColumns(SqliteConnection conn, SqliteTransaction tx, string schema, string table)
+    {
+        var cols = new List<string>();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = $"PRAGMA {schema}.table_info({table})";
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            if (!r.IsDBNull(1))
+                cols.Add(r.GetString(1));
+        }
+        return cols;
+    }
 }

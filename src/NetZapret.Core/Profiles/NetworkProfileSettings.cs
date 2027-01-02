@@ -36,6 +36,11 @@ public sealed record NetworkProfileSettings
     public bool OrchestraWindowRestore { get; init; } = true;
     public bool OrchestraPinMediaUdp { get; init; } = true;
     public IReadOnlyList<string>? OrchestraTorrentApps { get; init; }
+    public int OrchestraLockSuccesses { get; init; } = OrchestraDefaults.DefaultLockSuccesses;
+    public int OrchestraUnlockFails { get; init; } = OrchestraDefaults.DefaultUnlockFails;
+    public OrchestraProgramsMode OrchestraProgramsMode { get; init; } = OrchestraProgramsMode.All;
+    public IReadOnlyList<string>? OrchestraPrograms { get; init; }
+    public bool OrchestraRedirectClosedIps { get; init; } = true;
     public bool GameFilter { get; init; }
     public CaptureWidth Capture { get; init; }
     public bool OptimizeWinws { get; init; } = true;
@@ -146,6 +151,11 @@ public sealed record NetworkProfileSettings
             OrchestraWindowRestore = settings.OrchestraWindowRestore,
             OrchestraPinMediaUdp = settings.OrchestraPinMediaUdp,
             OrchestraTorrentApps = settings.OrchestraTorrentApps?.ToList(),
+            OrchestraLockSuccesses = OrchestraDefaults.ClampLockSuccesses(settings.OrchestraLockSuccesses),
+            OrchestraUnlockFails = OrchestraDefaults.ClampUnlockFails(settings.OrchestraUnlockFails),
+            OrchestraProgramsMode = settings.OrchestraProgramsMode,
+            OrchestraPrograms = settings.OrchestraPrograms?.ToList(),
+            OrchestraRedirectClosedIps = settings.OrchestraRedirectClosedIps,
             GameFilter = settings.GameFilter,
             Capture = settings.Capture,
             OptimizeWinws = settings.OptimizeWinws,
@@ -267,6 +277,11 @@ public sealed record NetworkProfileSettings
             OrchestraTorrentApps = OrchestraTorrentApps is null
                 ? null
                 : OrchestraDefaults.EffectiveTorrentApps(OrchestraTorrentApps).ToList(),
+            OrchestraLockSuccesses = OrchestraDefaults.ClampLockSuccesses(OrchestraLockSuccesses),
+            OrchestraUnlockFails = OrchestraDefaults.ClampUnlockFails(OrchestraUnlockFails),
+            OrchestraPrograms = OrchestraPrograms is null
+                ? null
+                : OrchestraDefaults.NormalizeProgramNames(OrchestraPrograms).ToList(),
             FakeSwaps = (FakeSwaps ?? []).Where(s => s is not null).ToList(),
             DnsServer = dns,
             DirectDnsServer = CleanOptDns(DirectDnsServer),
@@ -331,6 +346,11 @@ public sealed record NetworkProfileSettings
             OrchestraWindowRestore = norm.OrchestraWindowRestore,
             OrchestraPinMediaUdp = norm.OrchestraPinMediaUdp,
             OrchestraTorrentApps = norm.OrchestraTorrentApps?.ToList(),
+            OrchestraLockSuccesses = norm.OrchestraLockSuccesses,
+            OrchestraUnlockFails = norm.OrchestraUnlockFails,
+            OrchestraProgramsMode = norm.OrchestraProgramsMode,
+            OrchestraPrograms = norm.OrchestraPrograms?.ToList(),
+            OrchestraRedirectClosedIps = norm.OrchestraRedirectClosedIps,
             GameFilter = norm.GameFilter,
             Capture = norm.Capture,
             OptimizeWinws = norm.OptimizeWinws,

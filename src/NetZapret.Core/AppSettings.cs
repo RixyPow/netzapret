@@ -534,6 +534,24 @@ public sealed record AppSettings
     /// </summary>
     public IReadOnlyList<string>? OrchestraTorrentApps { get; init; }
 
+    /// <summary>Число успехов подряд для закрепления стратегии за сайтом (1–10, по умолчанию 2).</summary>
+    public int OrchestraLockSuccesses { get; init; } = OrchestraDefaults.DefaultLockSuccesses;
+
+    /// <summary>Число неудач подряд для снятия автозакрепления стратегии (1–10, по умолчанию 3).</summary>
+    public int OrchestraUnlockFails { get; init; } = OrchestraDefaults.DefaultUnlockFails;
+
+    /// <summary>Режим фильтрации программ для оркестратора (все / только выбранные / кроме выбранных).</summary>
+    public OrchestraProgramsMode OrchestraProgramsMode { get; init; } = OrchestraProgramsMode.All;
+
+    /// <summary>Имена процессов для правила <see cref="OrchestraProgramsMode"/> (например <c>steam.exe</c>).</summary>
+    public IReadOnlyList<string>? OrchestraPrograms { get; init; }
+
+    /// <summary>
+    /// Разрешить живую подмену проверенных закрытых по IP адресов (<c>WN_REDIRECT</c> + <c>closed-ips.txt</c>).
+    /// Не трогает системный файл <c>hosts</c>; пары действуют 24 ч только внутри <c>winws2</c>.
+    /// </summary>
+    public bool OrchestraRedirectClosedIps { get; init; } = true;
+
     /// <summary>Поддерживается ли нативный C-оркестратор <c>winws2</c> на текущей платформе (только Windows).</summary>
     [JsonIgnore]
     public bool OrchestraSupported => OperatingSystem.IsWindows();

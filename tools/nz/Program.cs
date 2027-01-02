@@ -1639,16 +1639,29 @@ int OrchestraCmd(List<string> subArgs)
         case "status" or "состояние":
         {
             var summary = NetZapret.Zapret.Orchestra.OrchestraStore.ReadSummary();
+            var live = NetZapret.Zapret.Orchestra.OrchestraLiveStatus.Load();
+            var backup = NetZapret.Zapret.Orchestra.OrchestraStore.GetLastBackup();
             Console.WriteLine($"движок десинка:     {OrchestraDefaults.Word(settings.DesyncEngine)}");
             Console.WriteLine($"активен сейчас:     {(settings.OrchestraActive ? "да" : "нет")}");
+            Console.WriteLine($"закрепление:        {OrchestraDefaults.ClampLockSuccesses(settings.OrchestraLockSuccesses)} успехов / снятие после {OrchestraDefaults.ClampUnlockFails(settings.OrchestraUnlockFails)} неудач");
+            Console.WriteLine($"программы:          {OrchestraDefaults.ProgramsModeWord(settings.OrchestraProgramsMode)}");
             Console.WriteLine($"быстрый QUIC/голос: {(settings.OrchestraPinMediaUdp ? "вкл" : "выкл")}");
             Console.WriteLine($"игровой UDP/TCP:    {(settings.OrchestraGameUdp ? "вкл" : "выкл")}");
             Console.WriteLine($"прямой обход:       {(settings.OrchestraDirectBypass ? "вкл (WN_DIRECT=1)" : "выкл")}");
             Console.WriteLine($"возврат TCP-окна:   {(settings.OrchestraWindowRestore ? "вкл (WN_WINDOW=1)" : "выкл")}");
+            Console.WriteLine($"подмена закрытых:   {(settings.OrchestraRedirectClosedIps ? "вкл (WN_REDIRECT)" : "выкл")}");
             Console.WriteLine($"база знаний:        {(summary.DatabaseExists ? Path.GetFullPath(OrchestraDefaults.DatabasePath) : "ещё не создана")}");
             Console.WriteLine($"изучено сайтов:     {summary.TotalHosts}");
             Console.WriteLine($"закреплено всего:   {summary.LockedHosts} (вручную: {summary.UserLockedHosts})");
             Console.WriteLine($"запрещено вручную:  {summary.UserBlockedCount}");
+            if (live is not null)
+            {
+                Console.WriteLine($"сессия (живое):     успехов {live.Session.Opened}, неудач {live.Session.Failed} ({live.Session.SuccessPercent}%), медиана {live.Session.MedianAnswerMs} мс, закрытых IP {live.ActiveClosedIps}, подмен {live.ActiveRedirects}");
+            }
+            if (backup is not null)
+            {
+                Console.WriteLine($"резервная копия:    {backup.SummaryText}");
+            }
             if (summary.LockedByPool.Count > 0)
             {
                 Console.WriteLine("по пулам:           " + string.Join(", ",
@@ -1770,12 +1783,87 @@ int OrchestraCmd(List<string> subArgs)
             return 0;
         }
 
+        case "bans" or "запреты":
+        {
+            var bans = NetZapret.Zapret.Orchestra.OrchestraStore.ReadUserBlocks();
+            if (bans.Count == 0)
+            {
+                Console.WriteLine("Запрещённых стратегий нет.");
+                return 0;
+            }
+            Console.WriteLine($"{"пул",-9} {"сайт",-34} {"стратегия",-32} название");
+            foreach (var b in bans)
+                Console.WriteLine($"{b.Pool,-9} {b.Host,-34} {b.StrategyId,-32} {b.StrategyTitle}");
+            return 0;
+        }
+
+        case "unban" or "разрешить":
+        {
+            if (subArgs.Count < 4)
+            {
+                Console.Error.WriteLine("Использование: nz orchestra unban <пул> <сайт> <стратегия>");
+                return 2;
+            }
+            bool ok = NetZapret.Zapret.Orchestra.OrchestraStore.RemoveUserBlock(subArgs[1], subArgs[2], subArgs[3]);
+            Console.WriteLine(ok
+                ? $"Стратегия «{subArgs[3]}» снова разрешена для [{subArgs[1]}] {subArgs[2]}. Перезапустите движки: nz restart"
+                : "Такой запрет не найден.");
+            return 0;
+        }
+
+        case "clear-bans":
+        {
+            int removed = NetZapret.Zapret.Orchestra.OrchestraStore.ClearAllUserBlocks();
+            Console.WriteLine(removed > 0
+                ? $"Снято запретов: {removed}. Перезапустите движки: nz restart"
+                : "Запретов не было.");
+            return 0;
+        }
+
+        case "restore" or "вернуть":
+        {
+            try
+            {
+                var copy = NetZapret.Zapret.Orchestra.OrchestraStore.RestoreLastBackup();
+                Console.WriteLine($"Прежние знания возвращены ({copy.SummaryText}). Перезапустите движки: nz restart");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(ex.Message);
+                return 1;
+            }
+        }
+
+        case "home" or "сети":
+        {
+            var homePath = NetZapret.Zapret.Orchestra.OrchestraHomeNetworks.ResolvePath();
+            var info = NetZapret.Zapret.Orchestra.OrchestraHomeNetworks.ReadSummary(homePath);
+            if (!info.Found)
+            {
+                Console.WriteLine("Файл российских сетей ipset-ru-white.txt не найден.");
+                return 1;
+            }
+            Console.WriteLine($"файл:     {info.Path}");
+            Console.WriteLine($"подсетей: IPv4 {info.IPv4Count}, IPv6 {info.IPv6Count}" + (info.Updated.Length > 0 ? $" (обновлён {info.Updated})" : string.Empty));
+            if (subArgs.Count >= 2)
+            {
+                var set = NetZapret.Zapret.Orchestra.OrchestraHomeNetworks.Load(homePath);
+                var results = set.CheckAsync(subArgs[1]).GetAwaiter().GetResult();
+                if (results.Count == 0)
+                    Console.WriteLine($"Не удалось разрешить «{subArgs[1]}».");
+                foreach (var r in results)
+                    Console.WriteLine($"  {r.Address,-40} {(r.IsHome ? "российская сеть (сначала pass)" : "зарубежная / вне списка")}");
+            }
+            return 0;
+        }
+
         case "reset" or "сброс":
         {
-            var backup = NetZapret.Zapret.Orchestra.OrchestraStore.ResetAll();
+            var backup = NetZapret.Zapret.Orchestra.OrchestraStore.ClearLearned();
             Console.WriteLine(backup is null
                 ? "База обучения оркестратора уже пуста."
-                : $"База обучения очищена (резервная копия: {backup}). Перезапустите движки: nz restart");
+                : $"Обучение сброшено (запреты сохранены, резервная копия: {backup}). Вернуть: nz orchestra restore");
             return 0;
         }
 
@@ -1794,7 +1882,7 @@ int OrchestraCmd(List<string> subArgs)
         }
 
         default:
-            Console.Error.WriteLine($"не знаю подкоманду «{LogSecrets.Scrub(action)}». Используйте: nz orchestra [status|on|off|hosts|lock|unlock|block|forget|reset|events]");
+            Console.Error.WriteLine($"не знаю подкоманду «{LogSecrets.Scrub(action)}». Используйте: nz orchestra [status|on|off|hosts|bans|lock|unlock|block|unban|clear-bans|forget|reset|restore|home|events]");
             return 2;
     }
 }

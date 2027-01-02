@@ -237,6 +237,36 @@ public static partial class PendingChangesDiff
         AddBool(items, "desync.orchestra_direct", CategoryDesync, "Оркестратор: прямой обход загрузок", a.OrchestraDirectBypass, b.OrchestraDirectBypass);
         AddBool(items, "desync.orchestra_window", CategoryDesync, "Оркестратор: возврат окна (wssize)", a.OrchestraWindowRestore, b.OrchestraWindowRestore);
         AddBool(items, "desync.orchestra_pin_media_udp", CategoryDesync, "Оркестратор: быстрый YouTube QUIC и Discord UDP", a.OrchestraPinMediaUdp, b.OrchestraPinMediaUdp);
+        AddBool(items, "desync.orchestra_redirect", CategoryDesync, "Оркестратор: подмена закрытых IP (WN_REDIRECT)", a.OrchestraRedirectClosedIps, b.OrchestraRedirectClosedIps);
+
+        int aLock = OrchestraDefaults.ClampLockSuccesses(a.OrchestraLockSuccesses);
+        int bLock = OrchestraDefaults.ClampLockSuccesses(b.OrchestraLockSuccesses);
+        int aUnlock = OrchestraDefaults.ClampUnlockFails(a.OrchestraUnlockFails);
+        int bUnlock = OrchestraDefaults.ClampUnlockFails(b.OrchestraUnlockFails);
+        if (aLock != bLock || aUnlock != bUnlock)
+        {
+            items.Add(new PendingChange(
+                "desync.orchestra_rules",
+                CategoryDesync,
+                "Оркестратор: правила закрепления",
+                $"{aLock} усп. / {aUnlock} неуд.",
+                $"{bLock} усп. / {bUnlock} неуд."));
+        }
+
+        var aProgs = OrchestraDefaults.NormalizeProgramNames(a.OrchestraPrograms);
+        var bProgs = OrchestraDefaults.NormalizeProgramNames(b.OrchestraPrograms);
+        if (a.OrchestraProgramsMode != b.OrchestraProgramsMode || !StringSetEqual(aProgs, bProgs))
+        {
+            static string DescribeProgs(OrchestraProgramsMode mode, IReadOnlyList<string> list) =>
+                mode == OrchestraProgramsMode.All ? "Все программы" : $"{OrchestraDefaults.ProgramsModeWord(mode)} ({list.Count})";
+
+            items.Add(new PendingChange(
+                "desync.orchestra_programs",
+                CategoryDesync,
+                "Оркестратор: программы",
+                DescribeProgs(a.OrchestraProgramsMode, aProgs),
+                DescribeProgs(b.OrchestraProgramsMode, bProgs)));
+        }
 
         if (!Eq(a.PresetName, b.PresetName))
         {
@@ -606,6 +636,9 @@ public static partial class PendingChangesDiff
             "desync.orchestra_direct" => b with { OrchestraDirectBypass = a.OrchestraDirectBypass },
             "desync.orchestra_window" => b with { OrchestraWindowRestore = a.OrchestraWindowRestore },
             "desync.orchestra_pin_media_udp" => b with { OrchestraPinMediaUdp = a.OrchestraPinMediaUdp },
+            "desync.orchestra_redirect" => b with { OrchestraRedirectClosedIps = a.OrchestraRedirectClosedIps },
+            "desync.orchestra_rules" => b with { OrchestraLockSuccesses = a.OrchestraLockSuccesses, OrchestraUnlockFails = a.OrchestraUnlockFails },
+            "desync.orchestra_programs" => b with { OrchestraProgramsMode = a.OrchestraProgramsMode, OrchestraPrograms = a.OrchestraPrograms?.ToList() },
             "desync.preset" => b with { PresetName = a.PresetName },
             "desync.game_filter" => b with { GameFilter = a.GameFilter },
             "desync.optimize" => b with { OptimizeWinws = a.OptimizeWinws },
@@ -708,6 +741,11 @@ public static partial class PendingChangesDiff
             OrchestraWindowRestore = a.OrchestraWindowRestore,
             OrchestraPinMediaUdp = a.OrchestraPinMediaUdp,
             OrchestraTorrentApps = a.OrchestraTorrentApps?.ToList(),
+            OrchestraLockSuccesses = a.OrchestraLockSuccesses,
+            OrchestraUnlockFails = a.OrchestraUnlockFails,
+            OrchestraProgramsMode = a.OrchestraProgramsMode,
+            OrchestraPrograms = a.OrchestraPrograms?.ToList(),
+            OrchestraRedirectClosedIps = a.OrchestraRedirectClosedIps,
             PresetName = a.PresetName,
             GameFilter = a.GameFilter,
             OptimizeWinws = a.OptimizeWinws,

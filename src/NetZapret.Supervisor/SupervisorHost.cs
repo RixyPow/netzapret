@@ -624,11 +624,15 @@ public static class SupervisorHost
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            Orchestra.OrchestraPipeListener? orchestraPipe = null;
+            Orchestra.OrchestraRuntimeCoordinator? orchestraCoordinator = null;
             if (options.Orchestra && OperatingSystem.IsWindows())
             {
-                orchestraPipe = new Orchestra.OrchestraPipeListener(OrchestraDefaults.PipeName(Environment.ProcessId));
-                orchestraPipe.Start();
+                var zapretPaths = ZapretPaths.Discover();
+                orchestraCoordinator = new Orchestra.OrchestraRuntimeCoordinator(
+                    pipeName: OrchestraDefaults.PipeName(Environment.ProcessId),
+                    zapretRoot: zapretPaths?.Root,
+                    enableRedirects: startupSettings.OrchestraRedirectClosedIps);
+                orchestraCoordinator.Start();
             }
 
             try
@@ -638,7 +642,7 @@ public static class SupervisorHost
                 // (WinwsService.Ready). Всё, что туннель откроет следом, — уже
                 // под десинком. Прежде sing-box шёл первым, и первое соединение
                 // WARP уходило мимо десинка и замерзало (01.10).
-                AddWinws(options, services, modHost, startupSettings, modDirectApps, orchestraPipe?.PipePath);
+                AddWinws(options, services, modHost, startupSettings, modDirectApps, orchestraCoordinator?.PipePath);
 
             var singBoxDnsLoopbackPorts = !options.NoProxy && modServices.Count > 0
                 ? ReadSingBoxLoopbackPorts(options.ProxyConfig)
@@ -804,8 +808,8 @@ public static class SupervisorHost
             }
             finally
             {
-                if (orchestraPipe is not null)
-                    await orchestraPipe.DisposeAsync();
+                if (orchestraCoordinator is not null)
+                    await orchestraCoordinator.DisposeAsync();
             }
         }
         catch (Exception ex)
@@ -1683,6 +1687,14 @@ public static class SupervisorHost
         bool hasSingBox = !options.NoProxy;
         bool includeDnsPool = !hasSingBox && !settings.UseRouterDns;
 
+        // Проверенные пары подмены закрытых по IP адресов (WN_REDIRECT, без правки hosts).
+        // При большом числе серверов VPN в TunnelCapture ужимаем лимит пар ради запаса BPF WinDivert.
+        int redirectLimit = servers.Count > 15 || settings.OrchestraGameUdp ? 6 : NetZapret.Zapret.Orchestra.OrchestraRedirects.MaxPairs;
+        var redirectPairs = settings.OrchestraRedirectClosedIps
+            ? NetZapret.Zapret.Orchestra.OrchestraRedirects.ReadActive(limit: redirectLimit)
+            : [];
+        var redirectFilterPath = NetZapret.Zapret.Orchestra.OrchestraRedirects.WriteFilterFile(redirectPairs);
+
         var built = NetZapret.Zapret.Orchestra.OrchestraCommandLine.Build(new NetZapret.Zapret.Orchestra.OrchestraBuildOptions
         {
             ZapretRoot = paths.Root,
@@ -1690,6 +1702,13 @@ public static class SupervisorHost
             EventsPipePath = orchestraPipePath,
             SkipPassPath = skipPassPath,
             ClosedIpsPath = closedIpsPath,
+            HintsPath = OrchestraDefaults.HintsPath,
+            RedirectFilterPath = redirectFilterPath,
+            LockSuccesses = settings.OrchestraLockSuccesses,
+            UnlockFails = settings.OrchestraUnlockFails,
+            ProgramsMode = settings.OrchestraProgramsMode,
+            Programs = settings.OrchestraPrograms,
+            ProgramsAppListPath = OrchestraDefaults.ProgramsAppListPath,
             HasSingBox = hasSingBox,
             SingBoxShieldAppListPath = singBoxShieldPath,
             WarpEnabled = settings.WarpEnabled,
@@ -1714,11 +1733,13 @@ public static class SupervisorHost
 
         Console.WriteLine(
             $"Оркестратор десинка: база {dbPath}, аргументов {built.Count}, "
+            + $"закрепление={OrchestraDefaults.ClampLockSuccesses(settings.OrchestraLockSuccesses)}/{OrchestraDefaults.ClampUnlockFails(settings.OrchestraUnlockFails)}, "
             + $"быстрый QUIC/голос={(settings.OrchestraPinMediaUdp ? "да" : "нет")}, "
             + $"игровой UDP={(settings.OrchestraGameUdp ? "да" : "нет")}, "
             + $"DNS 53={(includeDnsPool ? "да" : "нет")}, "
             + $"WN_DIRECT={(settings.OrchestraDirectBypass ? "1" : "0")}, "
             + $"WN_WINDOW={(settings.OrchestraWindowRestore ? "1" : "0")}"
+            + (redirectPairs.Count > 0 ? $", WN_REDIRECT={redirectPairs.Count}" : string.Empty)
             + (hasSingBox ? ", щит sing-box.exe=да" : string.Empty));
 
         WinwsCommandLine.WriteArgsSnapshot("Оркестратор", built, allServers);
@@ -1729,6 +1750,8 @@ public static class SupervisorHost
             ["WN_WINDOW"] = settings.OrchestraWindowRestore ? "1" : "0",
             ["WN_DIRECT"] = settings.OrchestraDirectBypass ? "1" : "0",
         };
+        if (redirectPairs.Count > 0 && redirectFilterPath is not null)
+            env["WN_REDIRECT"] = NetZapret.Zapret.Orchestra.OrchestraRedirects.BuildEnvValue(redirectPairs);
 
         services.Add(new WinwsService(paths.ExecutablePath, built, paths.Root)
         {

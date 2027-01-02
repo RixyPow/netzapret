@@ -45,6 +45,7 @@ public static class OrchestraCatalog
     public const string PoolHttp = "http";
     public const string PoolQuic = "quic";
     public const string PoolDiscord = "discord";
+    public const string PoolWireguard = "wireguard";
     public const string PoolStun = "stun";
     public const string PoolMtproto = "mtproto";
     public const string PoolUnknown = "unknown";
@@ -58,6 +59,7 @@ public static class OrchestraCatalog
         new(PoolHttp, "HTTP (порт 80)", "HTTP"),
         new(PoolQuic, "QUIC / HTTP3 (UDP 443)", "QUIC"),
         new(PoolDiscord, "Голос Discord (UDP)", "Discord"),
+        new(PoolWireguard, "WireGuard (UDP 51820)", "WireGuard", Optional: true),
         new(PoolStun, "Звонки и WebRTC (STUN)", "STUN"),
         new(PoolMtproto, "Telegram (MTProto)", "MTProto"),
         new(PoolUnknown, "Игровой и прочий UDP", "Игры UDP", Optional: true),
@@ -326,6 +328,16 @@ public static class OrchestraCatalog
         new(PoolDiscord, "discord_zero_udp", "k", "Подделка нулями UDP ×6",
             ["fake:blob=hex_zeros16:repeats=6:out_range=-d10"]),
 
+        // ==================== WireGuard (UDP 51820, опционально; sing-box и WARP защищены выше) ====================
+        new(PoolWireguard, "pass", "r", "Без обхода (pass)",
+            ["pass"]),
+        new(PoolWireguard, "wg_quic_google_autottl", "r", "Подделка QUIC Google (autoTTL)",
+            ["fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:payload=all:out_range=-n2"]),
+        new(PoolWireguard, "wg_zero_udp", "s", "Подделка нулями UDP",
+            ["fake:blob=hex_zeros16:repeats=6:payload=all:out_range=-n4"]),
+        new(PoolWireguard, "wg_udplen_inc4", "s", "Удлинение пакетов WireGuard (+4 Б)",
+            ["udplen:increment=4"]),
+
         // ==================== STUN / WebRTC ====================
         // Замер 02.01.2027 (5 STUN-серверов, A/B/A): ACTIVE_DISCORD_UDP прошёл 15/15 (включая
         // Cloudflare, Azure, AWS и Hetzner), QUIC Google — 9/15 (Cloudflare/Azure/AWS 3/3),
@@ -395,10 +407,12 @@ public static class OrchestraCatalog
             ["send:repeats=2", "syndata"]),
 
         // ==================== DNS (UDP 53 — только без DNS-движка sing-box) ====================
+        // В пуле dns «dns_forged_drop» всегда привязывается к --payload=dns_response в OrchestraCommandLine:
+        // движок отбрасывает только поддельные входящие ответы NXDOMAIN, не трогая исходящие dns_query.
         new(PoolDns, "pass", "r", "Без обхода (pass)",
             ["pass"]),
-        new(PoolDns, "drop", "r", "Отбрасывать поддельные ответы DNS",
-            ["drop"]),
+        new(PoolDns, "dns_forged_drop", "k", "Отбрасывать поддельные ответы DNS",
+            ["drop:payload=all"]),
     ];
 
     private static readonly Dictionary<string, IReadOnlyList<OrchestraStrategy>> ByPoolMap =

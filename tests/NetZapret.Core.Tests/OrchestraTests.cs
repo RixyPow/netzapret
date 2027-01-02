@@ -88,6 +88,11 @@ public sealed class OrchestraTests : IDisposable
             OrchestraDirectBypass = false,
             OrchestraWindowRestore = false,
             OrchestraTorrentApps = ["qbittorrent.exe", "transmission.exe"],
+            OrchestraLockSuccesses = 4,
+            OrchestraUnlockFails = 5,
+            OrchestraProgramsMode = OrchestraProgramsMode.Skip,
+            OrchestraPrograms = ["steam.exe", "tankix.exe"],
+            OrchestraRedirectClosedIps = false,
         };
 
         var profile = NetworkProfileSettings.FromSettings(src);
@@ -97,6 +102,11 @@ public sealed class OrchestraTests : IDisposable
         Assert.False(profile.OrchestraDirectBypass);
         Assert.False(profile.OrchestraWindowRestore);
         Assert.Equal(["qbittorrent.exe", "transmission.exe"], profile.OrchestraTorrentApps);
+        Assert.Equal(4, profile.OrchestraLockSuccesses);
+        Assert.Equal(5, profile.OrchestraUnlockFails);
+        Assert.Equal(OrchestraProgramsMode.Skip, profile.OrchestraProgramsMode);
+        Assert.Equal(["steam.exe", "tankix.exe"], profile.OrchestraPrograms);
+        Assert.False(profile.OrchestraRedirectClosedIps);
         if (OperatingSystem.IsWindows())
             Assert.Contains("Оркестратор", profile.Describe(rulesCount: 0), StringComparison.Ordinal);
         else
@@ -109,6 +119,11 @@ public sealed class OrchestraTests : IDisposable
         Assert.False(applied.OrchestraDirectBypass);
         Assert.False(applied.OrchestraWindowRestore);
         Assert.Equal(["qbittorrent.exe", "transmission.exe"], applied.OrchestraTorrentApps);
+        Assert.Equal(4, applied.OrchestraLockSuccesses);
+        Assert.Equal(5, applied.OrchestraUnlockFails);
+        Assert.Equal(OrchestraProgramsMode.Skip, applied.OrchestraProgramsMode);
+        Assert.Equal(["steam.exe", "tankix.exe"], applied.OrchestraPrograms);
+        Assert.False(applied.OrchestraRedirectClosedIps);
     }
 
     [Fact]
@@ -130,6 +145,11 @@ public sealed class OrchestraTests : IDisposable
             OrchestraPinMediaUdp = false,
             OrchestraDirectBypass = false,
             OrchestraWindowRestore = false,
+            OrchestraRedirectClosedIps = false,
+            OrchestraLockSuccesses = 5,
+            OrchestraUnlockFails = 4,
+            OrchestraProgramsMode = OrchestraProgramsMode.Only,
+            OrchestraPrograms = ["chrome.exe"],
         };
 
         var runningSnap = new ConfigSnapshot { Settings = running };
@@ -141,6 +161,9 @@ public sealed class OrchestraTests : IDisposable
         Assert.Contains(diff, i => i.Key == "desync.orchestra_pin_media_udp");
         Assert.Contains(diff, i => i.Key == "desync.orchestra_direct");
         Assert.Contains(diff, i => i.Key == "desync.orchestra_window");
+        Assert.Contains(diff, i => i.Key == "desync.orchestra_redirect");
+        Assert.Contains(diff, i => i.Key == "desync.orchestra_rules");
+        Assert.Contains(diff, i => i.Key == "desync.orchestra_programs");
 
         var revertedMode = PendingChangesDiff.RevertOne(runningSnap, currentSnap, "desync.engine_mode").Settings;
         Assert.Equal(DesyncEngineMode.Preset, revertedMode.DesyncEngine);
@@ -153,6 +176,10 @@ public sealed class OrchestraTests : IDisposable
         Assert.True(revertedAll.OrchestraPinMediaUdp);
         Assert.True(revertedAll.OrchestraDirectBypass);
         Assert.True(revertedAll.OrchestraWindowRestore);
+        Assert.True(revertedAll.OrchestraRedirectClosedIps);
+        Assert.Equal(OrchestraDefaults.DefaultLockSuccesses, revertedAll.OrchestraLockSuccesses);
+        Assert.Equal(OrchestraDefaults.DefaultUnlockFails, revertedAll.OrchestraUnlockFails);
+        Assert.Equal(OrchestraProgramsMode.All, revertedAll.OrchestraProgramsMode);
     }
 
     [Fact]
@@ -200,7 +227,8 @@ public sealed class OrchestraTests : IDisposable
         Assert.NotNull(OrchestraCatalog.Find(OrchestraCatalog.PoolTls, "fake_multisplit_google"));
         Assert.NotNull(OrchestraCatalog.Find(OrchestraCatalog.PoolQuic, "quic_google2_upgrade"));
         Assert.NotNull(OrchestraCatalog.Find(OrchestraCatalog.PoolQuic, "drop"));
-        Assert.NotNull(OrchestraCatalog.Find(OrchestraCatalog.PoolDns, "drop"));
+        Assert.NotNull(OrchestraCatalog.Find(OrchestraCatalog.PoolDns, "dns_forged_drop"));
+        Assert.NotNull(OrchestraCatalog.Find(OrchestraCatalog.PoolWireguard, "wg_quic_google_autottl"));
     }
 
     [Fact]
@@ -502,12 +530,404 @@ public sealed class OrchestraTests : IDisposable
         Assert.Equal("198.51.100.9", host.Ip);
     }
 
+    [Fact]
+    public void Build_UsesPlusDelimiter_Nld2_DnsForgedDrop_ProgramsRule_Hints_AndRedirectFilter()
+    {
+        var repoRoot = FindRepoRoot();
+        Assert.NotNull(repoRoot);
+        var zapretRoot = StageZapretRoot(repoRoot!);
+
+        var rtDir = Path.Combine(_tempRoot, "rt-parity");
+        var dbPath = Path.Combine(_tempRoot, "db-parity", "orchestra.db");
+        var (_, singBoxShield, skipPass, closedIps) = OrchestraCommandLine.PrepareFiles(
+            dbPath, rtDir, Path.Combine(repoRoot!, "config", "lists"));
+
+        var hintsPath = Path.Combine(rtDir, "hints.tsv");
+        File.WriteAllText(hintsPath, "T\ttls\tyoutube.com\tseqovl_4pda\n");
+
+        var redirFilter = OrchestraRedirects.WriteFilterFile(
+            [new OrchestraRedirectPair("198.51.100.41", "198.51.100.40", DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds(), "example.com")],
+            Path.Combine(rtDir, "redirect.filter.txt"));
+
+        var args = OrchestraCommandLine.Build(new OrchestraBuildOptions
+        {
+            ZapretRoot = zapretRoot,
+            DatabasePath = dbPath,
+            SkipPassPath = skipPass,
+            ClosedIpsPath = closedIps,
+            HintsPath = hintsPath,
+            RedirectFilterPath = redirFilter,
+            LockSuccesses = 4,
+            UnlockFails = 5,
+            ProgramsMode = OrchestraProgramsMode.Only,
+            Programs = ["chrome.exe", "discord.exe"],
+            ProgramsAppListPath = Path.Combine(rtDir, "programs.txt"),
+            HasSingBox = false,
+            SingBoxShieldAppListPath = singBoxShield,
+            IncludeDnsPool = true,
+            IncludeGameUdp = true,
+        });
+
+        var tlsCall = Assert.Single(args, a => a.StartsWith("--lua-desync=orchestra:key=tls:", StringComparison.Ordinal));
+        Assert.Contains(":quiet_apps=NetZapret.exe+nz.exe+sing-box.exe", tlsCall, StringComparison.Ordinal);
+        Assert.DoesNotContain(":quiet_apps=NetZapret.exe,", tlsCall, StringComparison.Ordinal);
+        Assert.Contains(":torrent_apps=qbittorrent.exe+", tlsCall, StringComparison.Ordinal);
+        Assert.Contains("torrserver.exe", tlsCall, StringComparison.Ordinal);
+        Assert.Contains("stremio-runtime.exe", tlsCall, StringComparison.Ordinal);
+        Assert.Contains(":nld=2:", tlsCall, StringComparison.Ordinal);
+        Assert.Contains(":lock_successes=4:unlock_fails=5:", tlsCall, StringComparison.Ordinal);
+        Assert.Contains(":hints=", tlsCall, StringComparison.Ordinal);
+
+        // Пул DNS 53: drop привязан строго к --payload=dns_response как dns_forged_drop (не трогает dns_query!).
+        int idxDns = args.FindIndex(a => a == "--name=NetZapret: оркестратор (DNS 53)");
+        Assert.True(idxDns >= 0);
+        int idxDnsQuery = args.IndexOf("--payload=dns_query", idxDns);
+        int idxDnsResp = args.IndexOf("--payload=dns_response", idxDns);
+        int idxDnsDrop = args.FindIndex(idxDns, a => a == "--lua-desync=drop:payload=all:strategy=dns_forged_drop:stier=k");
+        Assert.True(idxDnsQuery > idxDns && idxDnsResp > idxDnsQuery && idxDnsDrop == idxDnsResp + 1);
+
+        // Правило программ Only: neg + unknown перед пулами.
+        Assert.Contains(args, a => a.StartsWith("--applist=nz_orch_only:@", StringComparison.Ordinal));
+        Assert.Contains("--filter-applist=nz_orch_only", args);
+        Assert.Contains("--filter-applist-neg", args);
+        Assert.Contains("--filter-app-status=unknown", args);
+
+        // Пул WireGuard при IncludeGameUdp=true.
+        Assert.Contains(args, a => a.StartsWith("--lua-desync=orchestra:key=wireguard:", StringComparison.Ordinal));
+
+        // Фильтр WN_REDIRECT подключён как --wf-raw-part=@...
+        Assert.Contains(args, a => a.StartsWith("--wf-raw-part=@", StringComparison.Ordinal) && a.EndsWith("redirect.filter.txt", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void Status_StateMachine_CoversAllStatesAndPriorityOrder()
+    {
+        var now = DateTimeOffset.FromUnixTimeSeconds(1_750_000_000);
+
+        Assert.Equal(OrchestraStatusKind.Stopped,
+            OrchestraStatus.Evaluate(new OrchestraStatusFacts { Running = false, Now = now }).Kind);
+        Assert.Equal(OrchestraStatusKind.Failed,
+            OrchestraStatus.Evaluate(new OrchestraStatusFacts { Running = false, StartError = "WinDivert error", Now = now }).Kind);
+        Assert.Equal(OrchestraStatusKind.Waiting,
+            OrchestraStatus.Evaluate(new OrchestraStatusFacts { Running = true, ProviderPage = "pay.isp.ru", Now = now }).Kind);
+        Assert.Equal(OrchestraStatusKind.ProviderDown,
+            OrchestraStatus.Evaluate(new OrchestraStatusFacts { Running = true, ProviderDownSince = now.AddMinutes(-3), Now = now }).Kind);
+        Assert.Equal(OrchestraStatusKind.Relearning,
+            OrchestraStatus.Evaluate(new OrchestraStatusFacts { Running = true, LastDpiChangeAt = now.AddSeconds(-30), LockedSites = 10, Now = now }).Kind);
+        Assert.Equal(OrchestraStatusKind.Waiting,
+            OrchestraStatus.Evaluate(new OrchestraStatusFacts { Running = true, EventsTotal = 0, LockedSites = 0, Now = now }).Kind);
+        Assert.Equal(OrchestraStatusKind.Working,
+            OrchestraStatus.Evaluate(new OrchestraStatusFacts { Running = true, EventsTotal = 0, LockedSites = 5, Now = now }).Kind);
+        Assert.Equal(OrchestraStatusKind.Relearning,
+            OrchestraStatus.Evaluate(new OrchestraStatusFacts { Running = true, EventsTotal = 10, LastUnlockAt = now.AddSeconds(-40), LockedSites = 5, Now = now }).Kind);
+        Assert.Equal(OrchestraStatusKind.Learning,
+            OrchestraStatus.Evaluate(new OrchestraStatusFacts { Running = true, EventsTotal = 10, LockedSites = 0, LocksSession = 0, Now = now }).Kind);
+        Assert.Equal(OrchestraStatusKind.Working,
+            OrchestraStatus.Evaluate(new OrchestraStatusFacts { Running = true, EventsTotal = 10, LocksSession = 1, Now = now }).Kind);
+    }
+
+    [Fact]
+    public async Task HomeNetworks_ParsesMergesAndChecksShippedRuWhiteList()
+    {
+        var set = OrchestraHomeNetworks.ParseLines([
+            "# updated: 2026-12-20",
+            "# source: yandex: 2",
+            "77.88.55.0/24",
+            "77.88.56.0/24",
+            "2a02:6b8::/32",
+        ]);
+
+        Assert.Equal(1, set.IPv4RangeCount); // два смежных /24 схлопнуты в один интервал
+        Assert.Equal(1, set.IPv6RangeCount);
+        Assert.True(set.Contains("77.88.55.242"));
+        Assert.True(set.Contains("77.88.56.1"));
+        Assert.True(set.Contains("2a02:6b8::1"));
+        Assert.False(set.Contains("1.1.1.1"));
+
+        var checkedRes = await set.CheckAsync("https://77.88.55.242/test");
+        var item = Assert.Single(checkedRes);
+        Assert.True(item.IsHome);
+
+        // Проверяем реальный поставляемый файл vendor/zapret-gui/lists/ipset-ru-white.txt.
+        var repoRoot = FindRepoRoot();
+        Assert.NotNull(repoRoot);
+        var shipped = Path.Combine(repoRoot!, "vendor", "zapret-gui", "lists", "ipset-ru-white.txt");
+        if (File.Exists(shipped))
+        {
+            var summary = OrchestraHomeNetworks.ReadSummary(shipped);
+            Assert.True(summary.Found);
+            Assert.True(summary.IPv4Count > 100);
+            var ru = OrchestraHomeNetworks.Load(shipped);
+            Assert.True(ru.Contains("77.88.55.242")); // Яндекс
+            Assert.False(ru.Contains("1.1.1.1"));     // Cloudflare
+        }
+    }
+
+    [Fact]
+    public async Task ClosedAddresses_WritesEngineFormatAndReopensAliveIps()
+    {
+        var path = Path.Combine(_tempRoot, "closed-ips.txt");
+        var now = DateTimeOffset.FromUnixTimeSeconds(1_750_000_000);
+
+        Assert.True(OrchestraClosedAddresses.Add("198.51.100.10", tlsOnly: false, path, now));
+        Assert.True(OrchestraClosedAddresses.Add("198.51.100.20", tlsOnly: true, path, now));
+
+        var raw = File.ReadAllText(path);
+        Assert.Contains("198.51.100.10 1750003600\n", raw, StringComparison.Ordinal);
+        Assert.Contains("198.51.100.20 1750003600 tls\n", raw, StringComparison.Ordinal);
+
+        var active = OrchestraClosedAddresses.ReadActive(path, now.AddMinutes(30));
+        Assert.Equal(2, active.Count);
+        Assert.Empty(OrchestraClosedAddresses.ReadActive(path, now.AddHours(2)));
+
+        var reopened = await OrchestraClosedAddresses.FindReopenedAsync(
+            path,
+            tcpProbe: (ip, _, _) => Task.FromResult(ip == "198.51.100.10"),
+            tlsProbe: (ip, _, _) => Task.FromResult(false),
+            now: now.AddMinutes(10));
+        Assert.Equal(["198.51.100.10"], reopened);
+
+        Assert.True(OrchestraClosedAddresses.Remove(reopened, path, now.AddMinutes(10)));
+        var remaining = OrchestraClosedAddresses.ReadActive(path, now.AddMinutes(10));
+        Assert.Single(remaining, r => r.Ip == "198.51.100.20" && r.IsTlsOnly);
+    }
+
+    [Fact]
+    public void Redirects_RespectsCapAndBuildsEnvAndWinDivertFilter()
+    {
+        var jsonPath = Path.Combine(_tempRoot, "redirects.json");
+        var now = DateTimeOffset.FromUnixTimeSeconds(1_750_000_000);
+
+        // IPv6 и одинаковые пары отклоняются.
+        Assert.False(OrchestraRedirects.AddVerified("2001:db8::1", "2001:db8::2", "v6.example", jsonPath, now));
+        Assert.False(OrchestraRedirects.AddVerified("198.51.100.1", "198.51.100.1", "same.example", jsonPath, now));
+
+        for (int i = 1; i <= 15; i++)
+            Assert.True(OrchestraRedirects.AddVerified($"198.51.100.{i}", $"198.51.100.{100 + i}", $"site{i}.example", jsonPath, now.AddSeconds(i)));
+
+        var active = OrchestraRedirects.ReadActive(jsonPath, now.AddMinutes(5));
+        Assert.Equal(OrchestraRedirects.MaxPairs, active.Count);
+
+        var env = OrchestraRedirects.BuildEnvValue(active.Take(2).ToList());
+        Assert.Contains(">", env, StringComparison.Ordinal);
+        Assert.Contains(";", env, StringComparison.Ordinal);
+
+        var filter = OrchestraRedirects.BuildFilterText(active.Take(2).ToList());
+        Assert.Contains("ip.DstAddr==", filter, StringComparison.Ordinal);
+        Assert.Contains("ip.SrcAddr==", filter, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ProviderWatch_DetectsIspOutageWithHomeWitnessAndRecoversCalmly()
+    {
+        double clock = 1_750_000_000;
+        var witnesses = new[]
+        {
+            new OrchestraPassWitness("vk.com", 10, 0),
+            new OrchestraPassWitness("ya.ru", 8, 0),
+            new OrchestraPassWitness("ozon.ru", 6, 0),
+        };
+        var watch = new OrchestraProviderWatch(
+            witnesses,
+            isHome: ip => ip.StartsWith("77.88.55.", StringComparison.Ordinal),
+            clock: () => clock);
+
+        OrchestraEvent MakeEv(string ev, string host, string ip, string? why = null) => new(
+            DateTimeOffset.FromUnixTimeSeconds((long)clock), ev, "tls", host, "pass",
+            ev == "success" ? 5 : 0, ev == "fail" ? 1 : 0, 1, ip, 443, null, why, null, null, string.Empty);
+
+        // 3 разные сети замолкают, включая домашнюю (77.88.55.x) — сначала держится 120 с.
+        Assert.Null(watch.Note(MakeEv("fail", "vk.com", "87.240.132.78", "silent")));
+        Assert.Null(watch.Note(MakeEv("fail", "ya.ru", "77.88.55.242", "silent")));
+        Assert.Null(watch.Note(MakeEv("fail", "ozon.ru", "185.71.76.1", "retrans")));
+        Assert.Null(watch.DownSince);
+
+        clock += 125;
+        var down = watch.Note(MakeEv("fail", "vk.com", "87.240.132.78", "silent"));
+        Assert.NotNull(down);
+        Assert.Equal("provider_down", down!.Event);
+        Assert.Equal("bad", watch.GetState());
+
+        // Восстановление: 2+ сети отвечают спокойно в течение 120 с.
+        clock += 190; // окно тишины истекло
+        Assert.Null(watch.Note(MakeEv("success", "vk.com", "87.240.132.78")));
+        Assert.Null(watch.Note(MakeEv("success", "ya.ru", "77.88.55.242")));
+        clock += 125;
+        var up = watch.Note(MakeEv("success", "ya.ru", "77.88.55.242"));
+        Assert.NotNull(up);
+        Assert.Equal("provider_up", up!.Event);
+        Assert.Equal("good", watch.GetState());
+    }
+
+    [Fact]
+    public async Task AddressProbe_VerdictsAndSpareServersAndNeighbours_MatchZapretGui()
+    {
+        Assert.True(OrchestraAddressProbe.HasSpareServers("rr1---sn-test.googlevideo.com"));
+        Assert.True(OrchestraAddressProbe.HasSpareServers("rr5---sn-abc.c.youtube.com"));
+        Assert.False(OrchestraAddressProbe.HasSpareServers("youtube.com"));
+
+        Assert.False(OrchestraAddressProbe.IsProbeableGlobalIp("100.64.0.1"));  // Tailscale
+        Assert.False(OrchestraAddressProbe.IsProbeableGlobalIp("198.18.0.10")); // FakeIP
+        Assert.False(OrchestraAddressProbe.IsProbeableGlobalIp("172.19.0.1"));  // sing-box TUN
+        Assert.True(OrchestraAddressProbe.IsProbeableGlobalIp("66.254.114.41"));
+
+        var neighbours = OrchestraAddressProbe.SameSubnetNeighbours("66.254.114.41", span: 2);
+        Assert.Equal(["66.254.114.40", "66.254.114.42", "66.254.114.39", "66.254.114.43"], neighbours);
+
+        var ipBanned = await OrchestraAddressProbe.ProbeAddressAsync(
+            "66.254.114.41",
+            recheckDelay: TimeSpan.Zero,
+            tcpConnectMs: (ip, _, _, _) => Task.FromResult(ip == "66.254.114.41" ? -1 : 15),
+            neutralTls: (_, _, _, _) => Task.FromResult(false));
+        Assert.Equal(AddressProbeVerdict.IpBanned, ipBanned.Verdict);
+
+        var netDown = await OrchestraAddressProbe.ProbeAddressAsync(
+            "66.254.114.41",
+            recheckDelay: TimeSpan.Zero,
+            tcpConnectMs: (_, _, _, _) => Task.FromResult(-1),
+            neutralTls: (_, _, _, _) => Task.FromResult(false));
+        Assert.Equal(AddressProbeVerdict.NetDown, netDown.Verdict);
+
+        var tlsSilent = await OrchestraAddressProbe.ProbeAddressAsync(
+            "65.109.41.220",
+            recheckDelay: TimeSpan.Zero,
+            tcpConnectMs: (_, _, _, _) => Task.FromResult(20),
+            neutralTls: (_, _, _, _) => Task.FromResult(false));
+        Assert.Equal(AddressProbeVerdict.TlsSilent, tlsSilent.Verdict);
+
+        var sniBlock = await OrchestraAddressProbe.ProbeAddressAsync(
+            "65.109.41.220",
+            recheckDelay: TimeSpan.Zero,
+            tcpConnectMs: (_, _, _, _) => Task.FromResult(20),
+            neutralTls: (_, _, _, _) => Task.FromResult(true));
+        Assert.Equal(AddressProbeVerdict.SniBlock, sniBlock.Verdict);
+
+        var alt = await OrchestraAddressProbe.FindAlternativeIpv4Async(
+            "example.com",
+            "66.254.114.41",
+            resolver: (_, _) => Task.FromResult<IPAddress[]>([IPAddress.Parse("66.254.114.41")]),
+            tcpConnectMs: (ip, _, _, _) => Task.FromResult(ip == "66.254.114.40" ? 25 : -1),
+            tlsHostVerify: (ip, _, _, _) => Task.FromResult(ip == "66.254.114.40"));
+        Assert.Equal("66.254.114.40", alt);
+    }
+
+    [Fact]
+    public void UnansweredWatch_DetectsStuckSynSentAndRespectsNetworkDown()
+    {
+        double mono = 100.0;
+        var emitted = new List<OrchestraEvent>();
+        IReadOnlyList<TcpSynRow> rows =
+        [
+            new(OrchestraUnansweredWatch.SynSentState, "66.254.114.41", 443, 50001, 4242),
+            new(OrchestraUnansweredWatch.SynSentState, "127.0.0.1", 443, 50002, 4242), // loopback — игнор
+            new(OrchestraUnansweredWatch.SynSentState, "66.254.114.42", 443, 50003, 9999), // свой PID — игнор
+        ];
+
+        var watch = new OrchestraUnansweredWatch(
+            tableReader: () => rows,
+            namesFor: ip => ip == "66.254.114.41" ? ["blocked.example"] : [],
+            emit: emitted.Add,
+            ownPid: 9999,
+            processNameFor: _ => "chrome.exe",
+            monotonicClock: () => mono,
+            wallClock: () => DateTimeOffset.FromUnixTimeSeconds(1_750_000_000));
+
+        Assert.Empty(watch.Scan()); // t=100: первое наблюдение
+        mono = 106.5;
+        Assert.Empty(watch.Scan()); // < 7 с
+        mono = 107.5;
+        var found = watch.Scan();
+        var ev = Assert.Single(found);
+        Assert.Equal("unreach", ev.Event);
+        Assert.Equal("blocked.example", ev.Host);
+        Assert.Equal("66.254.114.41", ev.Ip);
+        Assert.Equal("chrome.exe", ev.App);
+
+        // Повтор в течение 10 минут подавляется.
+        mono = 120.0;
+        Assert.Empty(watch.Scan());
+
+        // Если одновременно висят >= 8 разных IP — пропала сеть, событий нет.
+        rows = Enumerable.Range(1, 9)
+            .Select(i => new TcpSynRow(OrchestraUnansweredWatch.SynSentState, $"203.0.113.{i}", 443, 51000 + i, 4242))
+            .ToList();
+        mono = 900.0;
+        Assert.Empty(watch.Scan());
+        mono = 910.0;
+        Assert.Empty(watch.Scan());
+    }
+
+    [Fact]
+    public void SessionStats_TracksBarsLateUndoAndTroubledSites()
+    {
+        double now = 1_750_000_000;
+        var stats = new OrchestraSessionStats(() => now);
+
+        stats.Record("success", "tls", "youtube.com", "seqovl_4pda", 120, null, "chrome.exe");
+        stats.Record("success", "tls", "youtube.com", "seqovl_4pda", 180, null, "chrome.exe");
+        stats.Record("fail", "tls", "troubled.example", "pass", null, "cut", "chrome.exe");
+        stats.Record("fail", "tls", "troubled.example", "seqovl_4pda", null, "cut", "chrome.exe");
+        stats.Record("fail", "tls", "slow.example", "pass", null, "no_answer", "chrome.exe");
+        stats.Record("late", "tls", "slow.example", "pass", 6500, null, "chrome.exe");
+        // Безымянная подсеть торрента не портит статистику сайтов.
+        stats.Record("fail", "unknown", "198.51.100.0/24", "pass", null, "udp_no_answer", "qbittorrent.exe");
+
+        var snap = stats.Snapshot();
+        Assert.Equal(2, snap.Opened);
+        Assert.Equal(2, snap.Failed); // 3 fail - 1 late = 2
+        Assert.Equal(50, snap.SuccessPercent);
+        Assert.Equal(OrchestraSessionStats.HourBars, snap.Bars.Count);
+        Assert.Single(snap.Favourites, f => f.Host == "youtube.com" && f.Count == 2 && f.UsesBypass);
+        Assert.Single(snap.Troubled, t => t.Host == "troubled.example" && t.ShortReason == "обрывают ответ");
+    }
+
+    [Fact]
+    public void Store_BansSubdomainForgetClearLearnedAndBackupRestore_WorkEndToEnd()
+    {
+        var dbPath = Path.Combine(_tempRoot, "copies-test", "orchestra", "orchestra.db");
+        var backupsDir = Path.Combine(_tempRoot, "copies-test", "orchestra-copies");
+
+        OrchestraStore.SetUserLock("tls", "youtube.com", "seqovl_4pda", dbPath);
+        OrchestraStore.SetUserLock("tls", "cdn.youtube.com", "hostfakesplit_ozon", dbPath);
+        OrchestraStore.AddUserBlock("tls", "youtube.com", "pass", dbPath);
+
+        // Запреты читаются и снимаются поштучно / целиком.
+        var bans = OrchestraStore.ReadUserBlocks(dbPath);
+        Assert.Single(bans, b => b.Host == "youtube.com" && b.StrategyId == "pass");
+
+        // ClearLearned очищает обучение/закрепления, НО сохраняет user_block и делает копию для отката.
+        var copyPath = OrchestraStore.ClearLearned(dbPath, backupsDir);
+        Assert.NotNull(copyPath);
+        Assert.True(File.Exists(copyPath));
+        Assert.Empty(OrchestraStore.ReadHosts(dbPath: dbPath));
+        Assert.Single(OrchestraStore.ReadUserBlocks(dbPath)); // запрет остался!
+
+        var lastCopy = OrchestraStore.GetLastBackup(dbPath, backupsDir);
+        Assert.NotNull(lastCopy);
+        Assert.Equal(2, lastCopy!.Sites);
+
+        // «Вернуть прежние знания» восстанавливает закрепления и удаляет использованную копию.
+        var restored = OrchestraStore.RestoreLastBackup(dbPath, backupsDir);
+        Assert.Equal(2, restored.Sites);
+        Assert.Null(OrchestraStore.GetLastBackup(dbPath, backupsDir));
+        Assert.Contains(OrchestraStore.ReadHosts(dbPath: dbPath), h => h.Host == "youtube.com" && h.LockedStrategy == "seqovl_4pda");
+
+        // RemoveUserBlock & ClearAllUserBlocks.
+        Assert.True(OrchestraStore.RemoveUserBlock("tls", "youtube.com", "pass", dbPath));
+        Assert.Empty(OrchestraStore.ReadUserBlocks(dbPath));
+        OrchestraStore.AddUserBlock("tls", "a.example", "pass", dbPath);
+        OrchestraStore.AddUserBlock("tls", "b.example", "pass", dbPath);
+        Assert.Equal(2, OrchestraStore.ClearAllUserBlocks(dbPath));
+        Assert.Empty(OrchestraStore.ReadUserBlocks(dbPath));
+    }
+
     [Theory]
     [InlineData("DesyncOnly", false, false, false, false, true)]
     [InlineData("DesyncPureOrchNoPin", false, false, false, false, false)]
     [InlineData("DesyncWithDnsPool", false, false, false, true, true)]
     [InlineData("Hybrid", true, false, false, false, true)]
     [InlineData("HybridWarpGameUdpStress", true, true, true, false, true)]
+    [InlineData("HybridRedirectProgramsHints", true, false, false, false, true)]
     public void Winws2DryRun_AcceptsAllOrchestraMatricesWithZeroWarningsAndValidWinDivertFilter(
         string scenario,
         bool hasSingBox,
@@ -540,6 +960,25 @@ public sealed class OrchestraTests : IDisposable
         var tunnelServerIpPath = Path.Combine(rtDir, "vpn-ips.txt");
         File.WriteAllText(tunnelServerIpPath, "198.51.100.7\n");
 
+        bool withExtraFeatures = scenario == "HybridRedirectProgramsHints";
+        string? hintsPath = null;
+        string? redirectFilterPath = null;
+        string? programsAppListPath = null;
+        if (withExtraFeatures)
+        {
+            hintsPath = Path.Combine(rtDir, "hints.tsv");
+            File.WriteAllText(hintsPath, "T\ttls\tyoutube.com\tseqovl_4pda,hostfakesplit_ozon\n");
+
+            var redirJson = Path.Combine(rtDir, "redirects.json");
+            OrchestraRedirects.AddVerified("198.51.100.41", "198.51.100.40", "example.com", redirJson);
+            OrchestraRedirects.AddVerified("198.51.100.51", "198.51.100.50", "example.org", redirJson);
+            redirectFilterPath = OrchestraRedirects.WriteFilterFile(
+                OrchestraRedirects.ReadActive(redirJson),
+                Path.Combine(rtDir, "redirect.filter.txt"));
+
+            programsAppListPath = Path.Combine(rtDir, "programs-rule.txt");
+        }
+
         // В стресс-сценарии проверяем максимальное заполнение фильтра WinDivert (38 серверов VPN + 22 подсети Riot +
         // 3 виртуальные локалки + широкий игровой UDP), чтобы не ловить переполнение лимита BPF (error 87 в B5).
         IReadOnlyList<IPAddress> tunnelServers = hasSingBox
@@ -558,6 +997,13 @@ public sealed class OrchestraTests : IDisposable
             EventsPipePath = @"\\.\pipe\nz-orchestra-dry-" + scenario,
             SkipPassPath = skipPass,
             ClosedIpsPath = closedIps,
+            HintsPath = hintsPath,
+            RedirectFilterPath = redirectFilterPath,
+            LockSuccesses = withExtraFeatures ? 3 : OrchestraDefaults.DefaultLockSuccesses,
+            UnlockFails = withExtraFeatures ? 4 : OrchestraDefaults.DefaultUnlockFails,
+            ProgramsMode = withExtraFeatures ? OrchestraProgramsMode.Only : OrchestraProgramsMode.All,
+            Programs = withExtraFeatures ? ["chrome.exe", "discord.exe"] : null,
+            ProgramsAppListPath = programsAppListPath,
             HasSingBox = hasSingBox,
             SingBoxShieldAppListPath = singBoxShield,
             WarpEnabled = warpEnabled,
