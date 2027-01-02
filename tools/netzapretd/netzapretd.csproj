@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Фоновый демон управления движками NetZapret поверх Unix Domain Socket.
+    Единая кроссплатформенная точка входа (Linux и Windows), не зависящая от GUI.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>netzapretd</AssemblyName>
+    <RootNamespace>NetZapret.Daemon</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\NetZapret.Core\NetZapret.Core.csproj" />
+    <ProjectReference Include="..\..\src\NetZapret.Subscriptions\NetZapret.Subscriptions.csproj" />
+    <ProjectReference Include="..\..\src\NetZapret.Proxy\NetZapret.Proxy.csproj" />
+    <ProjectReference Include="..\..\src\NetZapret.Zapret\NetZapret.Zapret.csproj" />
+    <ProjectReference Include="..\..\src\NetZapret.Supervisor\NetZapret.Supervisor.csproj" />
+    <ProjectReference Include="..\..\src\NetZapret.Platform.Linux\NetZapret.Platform.Linux.csproj" />
+  </ItemGroup>
+
+</Project>

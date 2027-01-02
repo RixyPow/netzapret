@@ -35,6 +35,10 @@ tools/*
 # от консоли оставил бы разбор неисправностей на честном слове.
 !tools/nz/
 tools/nz/bin/
+tools/nz/obj/
+!tools/netzapretd/
+tools/netzapretd/bin/
+tools/netzapretd/obj/
 
 # Переключатель Prod <-> Fork для локальной проверки веток рядом с рабочей установкой.
 !tools/dev/

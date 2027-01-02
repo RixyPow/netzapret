@@ -17,6 +17,7 @@
     <ProjectReference Include="..\..\src\NetZapret.Proxy\NetZapret.Proxy.csproj" />
     <ProjectReference Include="..\..\src\NetZapret.Zapret\NetZapret.Zapret.csproj" />
     <ProjectReference Include="..\..\src\NetZapret.Supervisor\NetZapret.Supervisor.csproj" />
+    <ProjectReference Include="..\..\src\NetZapret.Platform.Linux\NetZapret.Platform.Linux.csproj" />
   </ItemGroup>
 
 </Project>

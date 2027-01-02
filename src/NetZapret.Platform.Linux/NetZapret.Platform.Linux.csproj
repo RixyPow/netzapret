@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\NetZapret.Core\NetZapret.Core.csproj" />
+    <ProjectReference Include="..\NetZapret.Proxy\NetZapret.Proxy.csproj" />
+    <ProjectReference Include="..\NetZapret.Zapret\NetZapret.Zapret.csproj" />
+    <ProjectReference Include="..\NetZapret.Supervisor\NetZapret.Supervisor.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="NetZapret.Core.Tests" />
+  </ItemGroup>
+
+</Project>
