@@ -202,16 +202,18 @@ public static class EngineErrors
 
         if (ContainsAny(fatal, "configure tun interface", "inbound/tun", "wintun"))
         {
-            // Другой VPN-клиент (Happ, v2rayN, Hiddify и др.) уже держит подсеть 172.19.0.1/30
-            // (отчёт NZ-C2BC4E, 12.12: happ-xray с DNS 172.19.0.2). Повторять старт бессмысленно.
+            // Другой VPN-клиент (Happ, v2rayN, Hiddify и др.) или второй экземпляр NetZapret / sing-box.exe
+            // (например, параллельно запущенные WPF и Avalonia) уже держит подсеть 172.19.0.1/30
+            // (отчёт NZ-C2BC4E 12.12; живой случай 02.01.2027). Повторять старт бессмысленно.
             if (ContainsAny(fatal, "set ipv4 address", "set ipv6 address")
                 && ContainsAny(fatal, "The object already exists", "already exists"))
             {
                 return new EngineErrorMatch(
                     "NZ-SB-TUN-ADDR-INUSE",
-                    "sing-box: адрес адаптера TUN (172.19.0.1/30) уже занят другим VPN-клиентом",
-                    "адрес адаптера TUN уже занят другим VPN (например, Happ, v2rayN или Hiddify) — "
-                        + "отключите другой VPN-клиент и запустите движки снова",
+                    "sing-box: адрес адаптера TUN (172.19.0.1/30) уже занят другим VPN или копией NetZapret",
+                    "адрес адаптера TUN уже занят другим VPN (например, Happ, v2rayN или Hiddify) "
+                        + "либо вторым запущенным экземпляром NetZapret / sing-box.exe — "
+                        + "закройте второй NetZapret или отключите другой VPN-клиент и запустите движки снова",
                     Permanent: true);
             }
 
@@ -496,9 +498,10 @@ public static class EngineErrors
             "winws2: неперехваченная ошибка LuaJIT",
             "движок winws2 аварийно завершился из-за неперехваченной ошибки LuaJIT — обновите NetZapret до сборки с исправленным winws2"),
         "NZ-SB-TUN-ADDR-INUSE" => (
-            "sing-box: адрес адаптера TUN (172.19.0.1/30) уже занят другим VPN-клиентом",
-            "адрес адаптера TUN уже занят другим VPN (например, Happ, v2rayN или Hiddify) — "
-                + "отключите другой VPN-клиент и запустите движки снова"),
+            "sing-box: адрес адаптера TUN (172.19.0.1/30) уже занят другим VPN или копией NetZapret",
+            "адрес адаптера TUN уже занят другим VPN (например, Happ, v2rayN или Hiddify) "
+                + "либо вторым запущенным экземпляром NetZapret / sing-box.exe — "
+                + "закройте второй NetZapret или отключите другой VPN-клиент и запустите движки снова"),
         "NZ-SB-TUN-PARAM" => (
             "sing-box: Windows отклонила параметры маршрутов TUN (ERROR_INVALID_PARAMETER)",
             "Windows отвергла один из маршрутов адаптера TUN (часто из-за некорректной подсети в своих списках "

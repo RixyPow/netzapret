@@ -286,6 +286,12 @@ public sealed class ProblemDetectorTests
         Assert.Equal("NZ-SB-TUN-ADDR-INUSE", match.Code);
         Assert.True(match.Permanent);
         Assert.Contains("Happ", match.Advice);
+        Assert.Contains("sing-box.exe", match.Advice);
+        Assert.Contains("NetZapret", match.Advice);
+
+        var (title, advice) = EngineErrors.DescribeKnownCode("NZ-SB-TUN-ADDR-INUSE");
+        Assert.Contains("NetZapret", title);
+        Assert.Contains("sing-box.exe", advice);
 
         var scan = EngineErrors.ScanReport(null, null, [("sing-box.log", fatal)]);
         Assert.Single(scan, f => f.Code == "NZ-SB-TUN-ADDR-INUSE");
