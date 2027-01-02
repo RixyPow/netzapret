@@ -474,7 +474,13 @@ internal sealed class TrayIcon : IDisposable
                 _subscriptionNotice = notice.Id;
                 // Заголовок уведомления Windows режет на 63 знаках — прежний текст
                 // в 85 знаков обрывался на полуслове.
-                RestartOffer.Show("Подписка перечитана: серверы в ней сменились");
+                RestartOffer.ShowExternal(
+                    key: "ext:vpn:sub-recheck",
+                    category: Core.PendingChanges.PendingChangesDiff.CategoryVpn,
+                    label: "Подписка перечитана",
+                    oldValue: string.Empty,
+                    newValue: "серверы в ней сменились",
+                    balloonTitle: "Подписка перечитана: серверы в ней сменились");
             }
 
             if (snapshot.alive && snapshot.state is not null)

@@ -253,24 +253,20 @@ public sealed class PendingChangesGuiTests
     }
 
     [Fact]
-    public void MainWindowSyncsRailCompactAndDetachesTrackedOfferFromOldToast()
+    public void MainWindowSyncsRailCompactAndHasNoLegacyRestartToast()
     {
         Sta.Run(() =>
         {
             var main = new MainWindow();
             Assert.NotNull(main.PendingBar);
-            Assert.Equal(Visibility.Collapsed, main.Toast.Visibility);
+            // Старый всплывающий тост перезапуска удалён: все уведомления идут в PendingBar слева.
+            Assert.Null(main.FindName("Toast"));
 
             main.ShowRailParts(compact: true);
             Assert.Equal(Visibility.Visible, main.PendingBar.CollapsedPanel.Visibility);
 
             main.ShowRailParts(compact: false);
             Assert.Equal(Visibility.Visible, main.PendingBar.ExpandedPanel.Visibility);
-
-            // RestartOffer.Offer больше не поднимает старый Toast.
-            var view = new StatusView();
-            view.Offer("Тест настройки");
-            Assert.Equal(Visibility.Collapsed, main.Toast.Visibility);
         });
     }
 
@@ -744,5 +740,161 @@ public sealed class PendingChangesGuiTests
             if (File.Exists(staged)) File.Delete(staged);
             if (File.Exists(external)) File.Delete(external);
         }
+    }
+
+    [Fact]
+    public async Task ExternalRestartChangesAutoClearOnToggleBackSurviveRevertAllAndClearOnRestart()
+    {
+        using var ws = new TempWorkspace();
+        var initial = AppSettings.Fresh with { GameFilter = false };
+        initial.Save(ws.SettingsPath);
+
+        int? pid = null;
+        var service = new PendingChangesService(
+            ws.SettingsPath,
+            ws.RulesPath,
+            ws.SnapshotPath,
+            liveSupervisorPid: () => pid,
+            restartAsync: _ => Task.FromResult(new EngineOutcome(true, "ok")),
+            successHold: TimeSpan.FromMilliseconds(30));
+
+        // При остановленных движках внешние уведомления не показывают виджет.
+        service.RecordExternalChange("ext:mod:nz-bench", PendingChangesDiff.CategoryMods, "Мод «NZ Bench»", "Выкл", "Вкл");
+        Assert.Equal(PendingWidgetPhase.Hidden, service.Phase);
+        Assert.Empty(service.Changes);
+
+        // Движки запущены — включение мода сразу переводит виджет в Dirty.
+        pid = 5100;
+        service.InitializeOnStartup();
+        service.RecordExternalChange("ext:mod:nz-bench", PendingChangesDiff.CategoryMods, "Мод «NZ Bench»", "Выкл", "Вкл");
+        Assert.Equal(PendingWidgetPhase.Dirty, service.Phase);
+        var modItem = Assert.Single(service.Changes);
+        Assert.Equal(PendingChangesDiff.CategoryMods, modItem.Category);
+        Assert.Equal("Выкл → Вкл", modItem.Transition);
+        Assert.False(modItem.CanRevert);
+
+        // Обратное выключение того же мода до перезапуска автоматически снимает пункт.
+        service.RecordExternalChange("ext:mod:nz-bench", PendingChangesDiff.CategoryMods, "Мод «NZ Bench»", "Вкл", "Выкл");
+        Assert.Equal(PendingWidgetPhase.Exiting, service.Phase);
+        Assert.Empty(service.Changes);
+        service.CompleteExit();
+        Assert.Equal(PendingWidgetPhase.Hidden, service.Phase);
+
+        // Повторное включение + дедупликация повторного события по тому же ключу.
+        service.RecordExternalChange("ext:mod:nz-bench", PendingChangesDiff.CategoryMods, "Мод «NZ Bench»", "Выкл", "Вкл");
+        service.RecordExternalChange("ext:hosts:pins", PendingChangesDiff.CategoryHosts, "Пины в hosts", "", "изменены");
+        service.RecordExternalChange("ext:hosts:pins", PendingChangesDiff.CategoryHosts, "Пины в hosts", "", "изменены");
+        Assert.Equal(2, service.Count);
+
+        // Неоткатываемые пункты не откатываются ни по одному, ни через RevertAll.
+        int revertedEvents = 0;
+        service.ConfigReverted += () => revertedEvents++;
+        Assert.False(service.RevertChange("ext:mod:nz-bench"));
+        Assert.False(service.RevertAll());
+        Assert.Equal(0, revertedEvents);
+        Assert.Equal(2, service.Count);
+
+        // Смешиваем с обычной правкой: RevertAll откатит только настройку, оставив внешние пункты.
+        (initial with { GameFilter = true }).Save(ws.SettingsPath);
+        service.Refresh(force: true);
+        Assert.Equal(3, service.Count);
+
+        Assert.True(service.RevertAll());
+        Assert.Equal(1, revertedEvents);
+        Assert.False(AppSettings.Load(ws.SettingsPath).GameFilter);
+        Assert.Equal(2, service.Count);
+        Assert.Equal(PendingWidgetPhase.Dirty, service.Phase);
+
+        // Перезапуск движков очищает все внешние пункты.
+        var outcome = await service.RestartAsync();
+        Assert.True(outcome.Ok);
+        Assert.Equal(PendingWidgetPhase.Hidden, service.Phase);
+        Assert.Empty(service.Changes);
+    }
+
+    [Fact]
+    public async Task ExternalChangeDuringRestartReappearsAfterExit()
+    {
+        using var ws = new TempWorkspace();
+        AppSettings.Fresh.Save(ws.SettingsPath);
+
+        int? pid = 6100;
+        var restartStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var restartGate = new TaskCompletionSource<EngineOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var service = new PendingChangesService(
+            ws.SettingsPath,
+            ws.RulesPath,
+            ws.SnapshotPath,
+            liveSupervisorPid: () => pid,
+            restartWithSnapshotAsync: (_, _) =>
+            {
+                restartStarted.TrySetResult();
+                return restartGate.Task;
+            },
+            successHold: TimeSpan.FromMilliseconds(30));
+
+        service.InitializeOnStartup();
+        service.RecordExternalChange("ext:mod:a", PendingChangesDiff.CategoryMods, "Мод «A»", "Выкл", "Вкл");
+        Assert.Single(service.Changes);
+
+        service.StateChanged += () => { };
+        var restartTask = service.RestartAsync();
+        await restartStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        // Во время перезапуска включили другой мод — он должен пережить текущий перезапуск.
+        service.RecordExternalChange("ext:mod:b", PendingChangesDiff.CategoryMods, "Мод «B»", "Выкл", "Вкл");
+
+        pid = 6101;
+        service.OnEnginesStarted(new ConfigSnapshot { Settings = AppSettings.Fresh, UserRules = [], SupervisorProcessId = 6101 });
+        restartGate.SetResult(new EngineOutcome(true, "ok"));
+
+        var outcome = await restartTask;
+        Assert.True(outcome.Ok);
+        Assert.Equal(PendingWidgetPhase.Exiting, service.Phase);
+
+        service.CompleteExit();
+        service.Refresh(force: true);
+
+        Assert.Equal(PendingWidgetPhase.Dirty, service.Phase);
+        var remaining = Assert.Single(service.Changes);
+        Assert.Equal("ext:mod:b", remaining.Key);
+    }
+
+    [Fact]
+    public void PendingChangesBarHidesCancelAllWhenOnlyExternalItemsArePending()
+    {
+        using var ws = new TempWorkspace();
+        var initial = AppSettings.Fresh with { GameFilter = false };
+        initial.Save(ws.SettingsPath);
+
+        var service = new PendingChangesService(
+            ws.SettingsPath,
+            ws.RulesPath,
+            ws.SnapshotPath,
+            liveSupervisorPid: () => 7100,
+            restartAsync: _ => Task.FromResult(new EngineOutcome(true, "ok")));
+
+        service.InitializeOnStartup();
+        service.RecordExternalChange("ext:mod:nz-bench", PendingChangesDiff.CategoryMods, "Мод «NZ Bench»", "Выкл", "Вкл");
+
+        Sta.Run(() =>
+        {
+            var bar = new PendingChangesBar();
+            bar.BindService(service);
+
+            Assert.Equal(Visibility.Visible, bar.Visibility);
+            Assert.Equal("1", bar.ExpandedCountText.Text);
+            Assert.Equal("Изменения (1)", bar.PopupHeaderText.Text);
+            Assert.Equal(Visibility.Collapsed, bar.CancelAllButton.Visibility);
+
+            // Как только добавляется откатываемая настройка, «Отменить всё» возвращается.
+            (initial with { GameFilter = true }).Save(ws.SettingsPath);
+            service.Refresh(force: true);
+            bar.SyncFromService();
+
+            Assert.Equal("2", bar.ExpandedCountText.Text);
+            Assert.Equal(Visibility.Visible, bar.CancelAllButton.Visibility);
+        });
     }
 }

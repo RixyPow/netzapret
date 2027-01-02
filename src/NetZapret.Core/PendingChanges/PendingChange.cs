@@ -36,8 +36,14 @@ public sealed record PendingChange(
     string NewValue,
     bool CanRevert = true)
 {
-    /// <summary>Компактная строка перехода «Было → Стало» для привязки в XAML.</summary>
-    public string Transition => $"{OldValue} \u2192 {NewValue}";
+    /// <summary>
+    /// Компактная строка перехода «Было → Стало» для привязки в XAML.
+    /// Для внешних уведомлений без исходного значения (<see cref="OldValue"/> пусто)
+    /// выводит только <see cref="NewValue"/> без ведущей стрелки.
+    /// </summary>
+    public string Transition => string.IsNullOrEmpty(OldValue)
+        ? NewValue
+        : $"{OldValue} \u2192 {NewValue}";
 }
 
 /// <summary>Группа неприменённых изменений одной категории для отображения в Popover.</summary>

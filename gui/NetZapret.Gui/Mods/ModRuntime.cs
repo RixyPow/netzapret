@@ -89,6 +89,14 @@ internal sealed record ModEntryState
 /// <summary>Итог попытки включить мод.</summary>
 internal sealed record ModToggleResult(bool Ok, bool NeedsConfirmation, string Message);
 
+/// <summary>Структурированное уведомление мода о необходимости перезапустить движки.</summary>
+internal readonly record struct ModRestartNotice(
+    string Key,
+    string Label,
+    string OldValue,
+    string NewValue,
+    string BalloonTitle);
+
 /// <summary>
 /// Загрузчик и менеджер жизненного цикла модов NetZapret.
 /// </summary>
@@ -120,6 +128,7 @@ internal sealed class ModRuntime
     private readonly Action<string> _log;
     private readonly Action<string>? _openSection;
     private readonly Action<string>? _offerRestart;
+    private readonly Action<ModRestartNotice>? _offerRestartNotice;
     private readonly Func<bool> _isDarkTheme;
 
     private readonly object _loadedSync = new();
@@ -139,7 +148,8 @@ internal sealed class ModRuntime
         Action<string>? openSection = null,
         Func<bool>? isDarkTheme = null,
         Action<string>? offerRestart = null,
-        string? stagedServicesPath = null)
+        string? stagedServicesPath = null,
+        Action<ModRestartNotice>? offerRestartNotice = null)
     {
         _modsDirectory = Path.GetFullPath(modsDirectory ?? ModDiscovery.DefaultDirectory);
         _statePath = Path.GetFullPath(statePath ?? ModsState.DefaultPath);
@@ -149,6 +159,7 @@ internal sealed class ModRuntime
         _log = log ?? (msg => Journal.Write("моды", msg));
         _openSection = openSection;
         _offerRestart = offerRestart;
+        _offerRestartNotice = offerRestartNotice;
         _isDarkTheme = isDarkTheme ?? (() => Themes.IsDark);
         _automation = new Lazy<ModAutomationHost>(() => new ModAutomationHost(_log));
     }
@@ -163,10 +174,12 @@ internal sealed class ModRuntime
     public static ModRuntime Current { get; private set; } = new();
 
     /// <summary>Заменяет общий экземпляр при запуске приложения (с привязкой к окну).</summary>
-    internal static void AttachApplicationHost(Action<string> openSection, Action<string> offerRestart)
+    internal static void AttachApplicationHost(
+        Action<string> openSection,
+        Action<ModRestartNotice> offerRestartNotice)
     {
         GuiEngineModBridge.Install();
-        Current = new ModRuntime(openSection: openSection, offerRestart: offerRestart);
+        Current = new ModRuntime(openSection: openSection, offerRestartNotice: offerRestartNotice);
     }
 
     /// <summary>Временно подменяет <see cref="Current"/> в тестах и возвращает прежний экземпляр.</summary>
@@ -574,6 +587,7 @@ internal sealed class ModRuntime
         bool notifyChanged = false;
         bool notifyTabs = false;
         string? restartReason = null;
+        ModRestartNotice? pendingRestartNotice = null;
 
         lock (_lifecycleSync)
         {
@@ -657,12 +671,24 @@ internal sealed class ModRuntime
             notifyChanged = true;
             notifyTabs = true;
 
+            ModRestartNotice? restartNotice = null;
             if (error is null && NeedsEngineRestart(mod))
+            {
                 restartReason = $"Мод «{mod.DisplayName}» включён";
+                restartNotice = new ModRestartNotice(
+                    Key: $"ext:mod:{RestartOffer.NormalizeKeyPart(mod.Id)}",
+                    Label: $"Мод «{mod.DisplayName}»",
+                    OldValue: "Выкл",
+                    NewValue: "Вкл",
+                    BalloonTitle: restartReason);
+            }
 
             result = error is null
                 ? new ModToggleResult(true, false, $"Мод «{mod.DisplayName}» включён.")
                 : new ModToggleResult(false, false, $"Ошибка запуска мода: {error}");
+
+            if (restartNotice is not null)
+                pendingRestartNotice = restartNotice;
         }
 
     Done:
@@ -670,6 +696,8 @@ internal sealed class ModRuntime
             RaiseChanged();
         if (notifyTabs)
             RaiseTabsChanged();
+        if (pendingRestartNotice is { } notice)
+            _offerRestartNotice?.Invoke(notice);
         if (restartReason is not null)
             _offerRestart?.Invoke(restartReason);
 
@@ -680,11 +708,16 @@ internal sealed class ModRuntime
     public string Disable(string modId)
     {
         bool hadEngineHooks = false;
+        string displayName = modId;
         string resultMessage;
         IMod? instanceToStop = null;
 
         lock (_lifecycleSync)
         {
+            var prevEntry = _entries.FirstOrDefault(e => string.Equals(e.Installed.Id, modId, StringComparison.OrdinalIgnoreCase))?.Installed;
+            if (prevEntry is not null && !string.IsNullOrWhiteSpace(prevEntry.DisplayName))
+                displayName = prevEntry.DisplayName;
+
             var state = ModsState.Load(_statePath).WithEnabled(modId, enabled: false);
 
             // Если для мода висит отложенное обновление, снимаем его автовключение,
@@ -741,13 +774,8 @@ internal sealed class ModRuntime
                 try { dnsResolver.OnPrepareActive?.Invoke(null); } catch (Exception) { }
             }
 
-            if (!hadEngineHooks)
-            {
-                var prev = _entries.FirstOrDefault(e => string.Equals(e.Installed.Id, modId, StringComparison.OrdinalIgnoreCase))?.Installed;
-
-                if (prev is not null)
-                    hadEngineHooks = NeedsEngineRestart(prev);
-            }
+            if (!hadEngineHooks && prevEntry is not null)
+                hadEngineHooks = NeedsEngineRestart(prevEntry);
 
             if (toStop is not null)
             {
@@ -782,7 +810,16 @@ internal sealed class ModRuntime
         RaiseTabsChanged();
 
         if (hadEngineHooks)
-            _offerRestart?.Invoke($"Мод «{modId}» выключен");
+        {
+            var reason = $"Мод «{displayName}» выключен";
+            _offerRestartNotice?.Invoke(new ModRestartNotice(
+                Key: $"ext:mod:{RestartOffer.NormalizeKeyPart(modId)}",
+                Label: $"Мод «{displayName}»",
+                OldValue: "Вкл",
+                NewValue: "Выкл",
+                BalloonTitle: reason));
+            _offerRestart?.Invoke(reason);
+        }
 
         return resultMessage;
     }
@@ -2379,7 +2416,14 @@ internal sealed class ModRuntime
             if (string.IsNullOrWhiteSpace(reason))
                 return;
 
-            _runtime._offerRestart?.Invoke(reason);
+            var trimmed = reason.Trim();
+            _runtime._offerRestartNotice?.Invoke(new ModRestartNotice(
+                Key: $"ext:mod-msg:{RestartOffer.NormalizeKeyPart(_installed.Id)}:{RestartOffer.NormalizeKeyPart(trimmed)}",
+                Label: trimmed,
+                OldValue: string.Empty,
+                NewValue: "применится после перезапуска",
+                BalloonTitle: trimmed));
+            _runtime._offerRestart?.Invoke(trimmed);
         }
 
         public IModAutomation Automation => _runtime._automation.Value;

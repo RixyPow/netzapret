@@ -372,38 +372,6 @@
                 </Border>
             </Grid>
 
-            <!--
-                Предложение перезапустить движки. Внизу справа и само уходит:
-                почти всё, что меняется в окне, применяется перезапуском,
-                и говорить об этом строкой в глубине раздела значит не сказать
-                вовсе. Но и держать перед глазами нельзя — правок за один
-                заход бывает десяток.
-            -->
-            <Grid x:Name="Toast" Visibility="Collapsed" MaxWidth="460">
-                <Border CornerRadius="14" Background="{DynamicResource Backdrop}" Margin="2" CacheMode="BitmapCache">
-                    <Border.Effect>
-                        <DropShadowEffect po:Freeze="True" BlurRadius="24" ShadowDepth="6" Direction="270" Opacity="0.38" Color="Black" />
-                    </Border.Effect>
-                </Border>
-                <Border CornerRadius="14" Background="{DynamicResource Backdrop}" />
-                <Border Background="{DynamicResource Surface}"
-                        BorderBrush="{DynamicResource Accent}" BorderThickness="1.5"
-                        CornerRadius="14" Padding="18,16">
-                    <StackPanel>
-                        <TextBlock x:Name="ToastTitle" FontWeight="SemiBold" TextWrapping="Wrap" />
-                        <TextBlock x:Name="ToastBody" Style="{StaticResource Caption}"
-                                   Margin="0,6,0,0" TextWrapping="Wrap" />
-
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
-                            <Button x:Name="ToastLater" Style="{StaticResource Ghost}" Content="Позже"
-                                    Padding="16,8" Margin="0,0,8,0" Click="OnToastLater" />
-                            <Button x:Name="ToastAct" Style="{StaticResource Primary}"
-                                    Content="Перезапустить" Padding="18,8" Click="OnToastRestart" />
-                        </StackPanel>
-                    </StackPanel>
-                </Border>
-            </Grid>
-
             </StackPanel>
         </Grid>
 

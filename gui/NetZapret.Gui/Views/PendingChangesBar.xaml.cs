@@ -220,7 +220,8 @@ public partial class PendingChangesBar : UserControl
         if (countBumped && badgeVisibility == Visibility.Visible && Motion.Enabled && IsLoaded)
             PopBadge();
 
-        CancelAllButton.Visibility = !_hoverHoldActive && count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        bool hasRevertible = groups.Any(g => g.Items.Any(i => i.CanRevert));
+        CancelAllButton.Visibility = !_hoverHoldActive && hasRevertible ? Visibility.Visible : Visibility.Collapsed;
         CancelAllButton.IsEnabled = !restarting;
         GroupsList.IsEnabled = !restarting;
 
@@ -307,7 +308,7 @@ public partial class PendingChangesBar : UserControl
                     FooterWarning.Visibility = Visibility.Visible;
                     FooterNoticeText.Visibility = Visibility.Visible;
                     FooterDonePanel.Visibility = Visibility.Collapsed;
-                    CancelAllButton.Visibility = Visibility.Visible;
+                    CancelAllButton.Visibility = hasRevertible ? Visibility.Visible : Visibility.Collapsed;
                 }
 
                 Visibility = Visibility.Visible;

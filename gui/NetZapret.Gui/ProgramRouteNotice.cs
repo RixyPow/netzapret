@@ -38,7 +38,14 @@ internal static class ProgramRouteNotice
 
         _offeredAt = DateTime.UtcNow;
 
-        RestartOffer.Show($"{learned.Program}: в маршрут дописано {learned.Value}");
+        var offerText = $"{learned.Program}: в маршрут дописано {learned.Value}";
+        RestartOffer.ShowExternal(
+            key: $"ext:program-route:{RestartOffer.NormalizeKeyPart(learned.Program)}",
+            category: Core.PendingChanges.PendingChangesDiff.CategoryRoutes,
+            label: offerText,
+            oldValue: string.Empty,
+            newValue: "применится после перезапуска",
+            balloonTitle: offerText);
     }
 
     /// <summary>Включён ли маршрут этого списка.</summary>

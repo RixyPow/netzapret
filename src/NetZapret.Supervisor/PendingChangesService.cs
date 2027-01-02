@@ -34,8 +34,12 @@ public sealed class PendingChangesService
     private readonly object _gate = new();
     private readonly object _ioLock = new();
 
+    private sealed record ExternalChangeRecord(PendingChange Change, long Epoch);
+
     private ConfigSnapshot? _baseline;
     private PendingWidgetPhase _phase = PendingWidgetPhase.Hidden;
+    private IReadOnlyList<PendingChange> _fileChanges = [];
+    private readonly List<ExternalChangeRecord> _externalChanges = [];
     private IReadOnlyList<PendingChange> _changes = [];
     private IReadOnlyList<PendingChangeGroup> _groups = [];
     private string _restartStageText = "Перезапуск…";
@@ -43,6 +47,7 @@ public sealed class PendingChangesService
     private (DateTime WriteUtc, long Length) _lastRulesStamp;
     private (DateTime WriteUtc, long Length) _lastProfilesStamp;
     private int _successHoldGen;
+    private long _restartEpoch;
     private bool _baselineUpdatedDuringRestart;
     private bool _engineRestartInFlight;
     private int _refreshScheduled;
@@ -224,6 +229,15 @@ public sealed class PendingChangesService
         {
             hadPending = _changes.Count > 0;
             _baseline = snapshot;
+
+            // Внешние уведомления (моды, подписки, пины hosts и т. д.), пришедшие ДО старта
+            // перезапуска, уже применены новым супервизором; пришедшие ВО ВРЕМЯ перезапуска
+            // имеют Epoch == _restartEpoch и сохраняются, чтобы снова появиться после выхода.
+            if (_phase == PendingWidgetPhase.Restarting || _engineRestartInFlight)
+                _externalChanges.RemoveAll(e => e.Epoch < _restartEpoch);
+            else
+                _externalChanges.Clear();
+
             if (_phase == PendingWidgetPhase.Restarting)
                 _baselineUpdatedDuringRestart = true;
             // Во время перезапуска из виджета переход в Success/Exiting ведёт сам RestartAsync;
@@ -274,6 +288,9 @@ public sealed class PendingChangesService
         bool changed = false;
         lock (_gate)
         {
+            if (!_engineRestartInFlight && Volatile.Read(ref _restartClaimed) == 0)
+                _restartEpoch++;
+
             _engineRestartInFlight = true;
 
             if (Volatile.Read(ref _restartClaimed) == 0
@@ -309,6 +326,8 @@ public sealed class PendingChangesService
             {
                 if (ok)
                 {
+                    _externalChanges.RemoveAll(e => e.Epoch < _restartEpoch);
+                    _fileChanges = [];
                     _phase = PendingWidgetPhase.Success;
                     holdGen = ++_successHoldGen;
                     _restartStageText = "Применено";
@@ -317,6 +336,8 @@ public sealed class PendingChangesService
                 }
                 else
                 {
+                    _changes = MergeChanges(_fileChanges, _externalChanges);
+                    _groups = PendingChangesDiff.Group(_changes);
                     _phase = _changes.Count > 0 ? PendingWidgetPhase.Dirty : PendingWidgetPhase.Hidden;
                     _restartStageText = string.Empty;
                 }
@@ -389,8 +410,10 @@ public sealed class PendingChangesService
         bool changed = false;
         lock (_gate)
         {
-            bool hadState = _baseline is not null || _changes.Count > 0;
+            bool hadState = _baseline is not null || _changes.Count > 0 || _externalChanges.Count > 0;
             _baseline = null;
+            _fileChanges = [];
+            _externalChanges.Clear();
             _changes = [];
             _groups = [];
             _successHoldGen++;
@@ -408,6 +431,104 @@ public sealed class PendingChangesService
 
         if (changed)
             RaiseStateChanged();
+    }
+
+    /// <summary>
+    /// Регистрирует внешнее изменение (мод, подписки, пины hosts, модуль пресета,
+    /// фоновое автообучение), которое не попадает в diff <c>netzapret.json</c>/<c>rules.user.yaml</c>,
+    /// чтобы показать его в виджете «Неприменённые изменения» слева.
+    /// </summary>
+    /// <remarks>
+    /// При остановленных движках ничего не записывает (перезапускать нечего).
+    /// При повторном переключении по тому же <paramref name="key"/> обратно к исходному
+    /// <paramref name="oldValue"/> запись автоматически снимается, как у обычных настроек.
+    /// </remarks>
+    public void RecordExternalChange(
+        string key,
+        string category,
+        string label,
+        string oldValue,
+        string newValue)
+    {
+        if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(label))
+            return;
+
+        var normKey = key.Trim();
+        var normCategory = string.IsNullOrWhiteSpace(category) ? PendingChangesDiff.CategoryOther : category.Trim();
+        var normLabel = label.Trim();
+        var normOld = oldValue?.Trim() ?? string.Empty;
+        var normNew = newValue?.Trim() ?? string.Empty;
+
+        bool restartActive;
+        lock (_gate)
+            restartActive = _phase == PendingWidgetPhase.Restarting || _engineRestartInFlight;
+
+        if (!restartActive && _liveSupervisorPid() is null)
+            return;
+
+        bool changed = false;
+        bool hintsStale = false;
+        bool needsBaseline = false;
+
+        lock (_gate)
+        {
+            bool inRestartOrSuccess = _phase is PendingWidgetPhase.Restarting or PendingWidgetPhase.Success || _engineRestartInFlight;
+            long epoch = _restartEpoch;
+
+            int existingIdx = _externalChanges.FindIndex(e =>
+                e.Epoch == epoch && string.Equals(e.Change.Key, normKey, StringComparison.OrdinalIgnoreCase));
+
+            if (existingIdx >= 0)
+            {
+                var prev = _externalChanges[existingIdx].Change;
+                if (!string.IsNullOrEmpty(prev.OldValue)
+                    && string.Equals(prev.OldValue, normNew, StringComparison.Ordinal))
+                {
+                    // Переключили обратно к состоянию до правок — снимаем пункт автоматически.
+                    _externalChanges.RemoveAt(existingIdx);
+                    hintsStale = true;
+                }
+                else
+                {
+                    var effectiveOld = !string.IsNullOrEmpty(prev.OldValue) ? prev.OldValue : normOld;
+                    _externalChanges[existingIdx] = new ExternalChangeRecord(
+                        new PendingChange(normKey, normCategory, normLabel, effectiveOld, normNew, CanRevert: false),
+                        epoch);
+                }
+            }
+            else
+            {
+                _externalChanges.Add(new ExternalChangeRecord(
+                    new PendingChange(normKey, normCategory, normLabel, normOld, normNew, CanRevert: false),
+                    epoch));
+            }
+
+            if (inRestartOrSuccess)
+                return;
+
+            var merged = MergeChanges(_fileChanges, _externalChanges);
+            bool listChanged = !DiffEquals(_changes, merged);
+            _changes = merged;
+            _groups = PendingChangesDiff.Group(merged);
+
+            var prevPhase = _phase;
+            if (merged.Count > 0)
+                _phase = PendingWidgetPhase.Dirty;
+            else if (_phase == PendingWidgetPhase.Dirty)
+                _phase = PendingWidgetPhase.Exiting;
+
+            changed = listChanged || _phase != prevPhase;
+            needsBaseline = _baseline is null;
+        }
+
+        if (hintsStale)
+            SettingHintsStale?.Invoke();
+
+        if (changed)
+            RaiseStateChanged();
+
+        if (needsBaseline)
+            ScheduleRefresh(force: true);
     }
 
     /// <summary>Немедленно пересчитывает diff после правки настроек или маршрутов (в пуле, без блокировки UI-потока).</summary>
@@ -469,7 +590,7 @@ public sealed class PendingChangesService
             {
                 if (_phase is PendingWidgetPhase.Restarting or PendingWidgetPhase.Success || _engineRestartInFlight)
                     return;
-                hadState = _baseline is not null || _changes.Count > 0 || _phase == PendingWidgetPhase.Dirty;
+                hadState = _baseline is not null || _changes.Count > 0 || _externalChanges.Count > 0 || _phase == PendingWidgetPhase.Dirty;
             }
 
             if (hadState)
@@ -508,6 +629,9 @@ public sealed class PendingChangesService
                 if (_phase is PendingWidgetPhase.Restarting or PendingWidgetPhase.Success)
                     return;
 
+                if (pidChanged)
+                    _externalChanges.Clear();
+
                 if (pidChanged || _baseline is null)
                     _baseline = fresh;
                 baseline = _baseline;
@@ -540,8 +664,7 @@ public sealed class PendingChangesService
         if (pending is null)
             return;
 
-        var diff = PendingChangesDiff.Compute(baseline, pending, FormatDnsName);
-        var groups = PendingChangesDiff.Group(diff);
+        var fileDiff = PendingChangesDiff.Compute(baseline, pending, FormatDnsName);
 
         bool changed = false;
         bool hintsStale = false;
@@ -554,12 +677,16 @@ public sealed class PendingChangesService
             _lastRulesStamp = rulesStamp;
             _lastProfilesStamp = profilesStamp;
 
+            _fileChanges = fileDiff;
+            var merged = MergeChanges(_fileChanges, _externalChanges);
+            var groups = PendingChangesDiff.Group(merged);
+
             bool keyRemoved = false;
             if (_changes.Count > 0)
             {
                 foreach (var prev in _changes)
                 {
-                    if (!diff.Any(n => string.Equals(n.Key, prev.Key, StringComparison.Ordinal)))
+                    if (!merged.Any(n => string.Equals(n.Key, prev.Key, StringComparison.Ordinal)))
                     {
                         keyRemoved = true;
                         break;
@@ -567,14 +694,14 @@ public sealed class PendingChangesService
                 }
             }
 
-            hintsStale = keyRemoved || (force && diff.Count == 0);
+            hintsStale = keyRemoved || (force && merged.Count == 0);
 
-            bool listChanged = !DiffEquals(_changes, diff);
-            _changes = diff;
+            bool listChanged = !DiffEquals(_changes, merged);
+            _changes = merged;
             _groups = groups;
 
             var prevPhase = _phase;
-            if (diff.Count > 0)
+            if (merged.Count > 0)
             {
                 _phase = PendingWidgetPhase.Dirty;
             }
@@ -608,10 +735,15 @@ public sealed class PendingChangesService
             if (_phase == PendingWidgetPhase.Restarting || _baseline is null)
                 return false;
 
+            // Внешние и неоткатываемые пункты (CanRevert = false) не откатываем и диск не трогаем.
+            var target = _changes.FirstOrDefault(c => string.Equals(c.Key, key, StringComparison.Ordinal));
+            if (target is { CanRevert: false })
+                return false;
+
             baseline = _baseline;
             touchTgProxy = key.StartsWith("tgproxy.", StringComparison.Ordinal)
                 || (string.Equals(key, PendingChangesDiff.ActiveProfileKey, StringComparison.Ordinal)
-                    && _changes.Any(c => c.Key.StartsWith("tgproxy.", StringComparison.Ordinal)));
+                    && _fileChanges.Any(c => c.Key.StartsWith("tgproxy.", StringComparison.Ordinal)));
         }
 
         bool syncShield = false;
@@ -661,8 +793,11 @@ public sealed class PendingChangesService
             if (_phase == PendingWidgetPhase.Restarting || _baseline is null)
                 return false;
 
+            if (!_fileChanges.Any(c => c.CanRevert))
+                return false;
+
             baseline = _baseline;
-            touchTgProxy = _changes.Any(c => c.Key.StartsWith("tgproxy.", StringComparison.Ordinal));
+            touchTgProxy = _fileChanges.Any(c => c.Key.StartsWith("tgproxy.", StringComparison.Ordinal));
         }
 
         bool syncShield = false;
@@ -733,6 +868,7 @@ public sealed class PendingChangesService
             int holdGen;
             lock (_gate)
             {
+                _restartEpoch++;
                 _phase = PendingWidgetPhase.Restarting;
                 _restartStageText = "Останавливаю…";
                 _baselineUpdatedDuringRestart = false;
@@ -758,6 +894,8 @@ public sealed class PendingChangesService
             {
                 lock (_gate)
                 {
+                    _changes = MergeChanges(_fileChanges, _externalChanges);
+                    _groups = PendingChangesDiff.Group(_changes);
                     _phase = _changes.Count > 0 ? PendingWidgetPhase.Dirty : PendingWidgetPhase.Hidden;
                     _restartStageText = string.Empty;
                 }
@@ -793,6 +931,8 @@ public sealed class PendingChangesService
                 if (!_baselineUpdatedDuringRestart && applied is not null)
                     _baseline = applied;
 
+                _externalChanges.RemoveAll(e => e.Epoch < _restartEpoch);
+                _fileChanges = [];
                 _phase = PendingWidgetPhase.Success;
                 holdGen = ++_successHoldGen;
                 _restartStageText = "Применено";
@@ -1106,6 +1246,20 @@ public sealed class PendingChangesService
         {
             return default;
         }
+    }
+
+    private static IReadOnlyList<PendingChange> MergeChanges(
+        IReadOnlyList<PendingChange> fileChanges,
+        List<ExternalChangeRecord> externalChanges)
+    {
+        if (externalChanges.Count == 0)
+            return fileChanges;
+
+        var merged = new List<PendingChange>(fileChanges.Count + externalChanges.Count);
+        merged.AddRange(fileChanges);
+        foreach (var ext in externalChanges)
+            merged.Add(ext.Change);
+        return merged;
     }
 
     private static bool DiffEquals(IReadOnlyList<PendingChange> a, IReadOnlyList<PendingChange> b)

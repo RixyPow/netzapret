@@ -139,7 +139,14 @@ internal sealed class LogLearnWatch
                 var networks = string.Join(", ", added);
 
                 Journal.Write(_journalTag, string.Format(_journalAddedFormat, networks));
-                RestartOffer.Show(string.Format(_offerFormat, networks));
+                var offerText = string.Format(_offerFormat, networks);
+                RestartOffer.ShowExternal(
+                    key: $"ext:learn:{RestartOffer.NormalizeKeyPart(_journalTag)}",
+                    category: Core.PendingChanges.PendingChangesDiff.CategoryRoutes,
+                    label: offerText,
+                    oldValue: string.Empty,
+                    newValue: "применится после перезапуска",
+                    balloonTitle: offerText);
 
                 _lastFailure = null;
             }

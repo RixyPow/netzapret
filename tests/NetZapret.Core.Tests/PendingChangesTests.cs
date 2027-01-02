@@ -525,4 +525,20 @@ public sealed class PendingChangesTests
             Directory.Delete(dir, recursive: true);
         }
     }
+
+    [Fact]
+    public void PendingChangeTransitionOmitsArrowWhenOldValueIsEmptyAndOrdersExternalCategories()
+    {
+        var single = new PendingChange("ext:hosts:pins", PendingChangesDiff.CategoryHosts, "Пины в hosts", "", "изменены", CanRevert: false);
+        var pair = new PendingChange("ext:mod:nz-bench", PendingChangesDiff.CategoryMods, "Мод «NZ Bench»", "Выкл", "Вкл", CanRevert: false);
+        var other = new PendingChange("ext:notice:x", PendingChangesDiff.CategoryOther, "Прочее событие", "", "применится после перезапуска", CanRevert: false);
+
+        Assert.Equal("изменены", single.Transition);
+        Assert.Equal("Выкл → Вкл", pair.Transition);
+
+        var groups = PendingChangesDiff.Group([other, single, pair]);
+        Assert.Equal(
+            [PendingChangesDiff.CategoryMods, PendingChangesDiff.CategoryHosts, PendingChangesDiff.CategoryOther],
+            groups.Select(g => g.Category).ToArray());
+    }
 }

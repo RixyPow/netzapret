@@ -104,7 +104,13 @@ internal static class SubscriptionRecheck
             }
 
             if (changed && SupervisorHost.IsRunning())
-                RestartOffer.Show("Подписка перечитана: серверы в ней сменились");
+                RestartOffer.ShowExternal(
+                    key: "ext:vpn:sub-recheck",
+                    category: Core.PendingChanges.PendingChangesDiff.CategoryVpn,
+                    label: "Подписка перечитана",
+                    oldValue: string.Empty,
+                    newValue: "серверы в ней сменились",
+                    balloonTitle: "Подписка перечитана: серверы в ней сменились");
         }
         catch (Exception ex)
         {

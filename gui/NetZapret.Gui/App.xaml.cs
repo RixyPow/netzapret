@@ -330,12 +330,18 @@ public partial class App : Application
                     Windows.OfType<MainWindow>().FirstOrDefault()?.Open(section);
                 });
             },
-            offerRestart: reason =>
+            offerRestartNotice: notice =>
             {
                 if (Exiting || Dispatcher.HasShutdownStarted)
                     return;
 
-                RestartOffer.Show(reason);
+                RestartOffer.ShowExternal(
+                    notice.Key,
+                    Core.PendingChanges.PendingChangesDiff.CategoryMods,
+                    notice.Label,
+                    notice.OldValue,
+                    notice.NewValue,
+                    notice.BalloonTitle);
             });
         Mods.ModRuntime.Current.Prepare(noMods);
 

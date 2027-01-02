@@ -138,8 +138,6 @@ public partial class MainWindow : Window
             WindowAutomation.WatchSettingChange(this);
         };
 
-        _toastTimer.Tick += (_, _) => HideToast();
-
         // Подписка на статическое событие держала бы закрытое окно живым:
         // с 15.10 окно в трее закрывается по-настоящему (Release).
         _onUpdate = () => Dispatcher.InvokeAsync(() =>
@@ -182,7 +180,6 @@ public partial class MainWindow : Window
 
         Closed += (_, _) =>
         {
-            _toastTimer.Stop();
             _pendingPoll.Stop();
             _release.Stop();
             UpdateNotice.Changed -= _onUpdate;
@@ -957,56 +954,6 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>Сколько уведомление висит, прежде чем уйти само.</summary>
-    private static readonly TimeSpan ToastLife = TimeSpan.FromSeconds(14);
-
-    private readonly DispatcherTimer _toastTimer = new();
-
-    /// <summary>
-    /// Предлагает перезапустить движки — если им есть что перезапускать.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Почти всё, что меняется в окне, вступает в силу перезапуском: маршрут,
-    /// пресет, резолвер, сервер. Сказать об этом строкой в глубине раздела
-    /// значит не сказать вовсе — её прочитают после того, как решат, что
-    /// программа не работает.
-    /// </para>
-    /// <para>
-    /// При остановленных движках уведомление не показывается: перезапускать
-    /// нечего, и предложение сделать это было бы предложением без смысла.
-    /// </para>
-    /// <para>
-    /// Само не перезапускает никогда. Движки несут весь трафик машины, и решать
-    /// за человека, когда его оборвать, программа не вправе.
-    /// </para>
-    /// </remarks>
-    public void OfferRestart(string what)
-    {
-        var state = SupervisorState.Load(SupervisorState.DefaultPath);
-
-        if (state is null || !state.IsSupervisorAlive())
-            return;
-
-        ToastTitle.Text = what;
-        ToastBody.Text = "Движки работают со старой настройкой. Перезапуск оборвёт соединения "
-            + "на пару секунд — всё, что качается, придётся начать заново.";
-
-        ToastAct.IsEnabled = true;
-        ToastAct.Visibility = Visibility.Visible;
-        ToastLater.Content = "Позже";
-
-        // Угасание от прошлого «Позже» снимает сам Motion.Arrive через поколение.
-        Toast.Visibility = Visibility.Visible;
-        Motion.Arrive(Toast, dy: 16);
-
-        _toastTimer.Stop();
-        _toastTimer.Interval = ToastLife;
-        _toastTimer.Start();
-    }
-
-    private void OnToastLater(object sender, RoutedEventArgs e) => HideToast();
-
     /// <summary>
     /// Уведомление после обновления — звезда и канал, один раз на версию
     /// и всем (UpdateGreeting, с 08.11).
@@ -1183,66 +1130,6 @@ public partial class MainWindow : Window
 
         _problemNotice = null;
         Motion.Leave(ProblemToast, dy: 10);
-    }
-
-    private void HideToast()
-    {
-        _toastTimer.Stop();
-        Motion.Leave(Toast, dy: 10);
-    }
-
-    /// <summary>
-    /// Останавливает движки и поднимает их заново.
-    /// </summary>
-    /// <remarks>
-    /// Пауза между остановкой и запуском не для красоты: супервизор
-    /// освобождает TUN и снимает фильтр не мгновенно, и запуск, начатый
-    /// сразу, наткнулся бы на ещё живой адаптер.
-    /// </remarks>
-    private async void OnToastRestart(object sender, RoutedEventArgs e)
-    {
-        if (!VanguardGuard.ConfirmRestart())
-            return;
-
-        ToastAct.IsEnabled = false;
-        ToastTitle.Text = "Перезапускаю движки…";
-        _toastTimer.Stop();
-
-        EngineOutcome outcome;
-        try
-        {
-            outcome = await EngineControl.RestartAsync("«Перезапустить» во всплывающем сообщении", CancellationToken.None);
-        }
-        catch (Exception ex)
-        {
-            outcome = new EngineOutcome(false, ex.GetBaseException().Message);
-        }
-
-        if (!IsLoaded)
-            return;
-
-        if (!outcome.Ok)
-        {
-            ToastTitle.Text = "Перезапустить не вышло";
-            ToastBody.Text = outcome.Message;
-            ToastAct.IsEnabled = true;
-
-            return;
-        }
-
-        // Перезапуск применил настройку, но не к уже открытой вкладке:
-        // браузер держит прежние соединения (HTTP/2, QUIC) и прежние ответы
-        // DNS, и страница, открытая до перезапуска, ходит старой дорогой.
-        // Человек смотрит на неё и решает, что смена маршрута не сработала.
-        // Совет из вики Zapret GUI, 27.09.
-        ToastTitle.Text = "Движки перезапущены";
-        ToastBody.Text = "Уже открытые вкладки ходят по старым соединениям. Чтобы увидеть "
-            + "изменение, обновите страницу через Ctrl+F5 или откройте её в окне инкогнито.";
-        ToastAct.Visibility = Visibility.Collapsed;
-        ToastLater.Content = "Понятно";
-
-        _toastTimer.Interval = ToastLife;
-        _toastTimer.Start();
     }
 
     internal static string Version()

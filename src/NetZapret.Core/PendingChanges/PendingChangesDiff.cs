@@ -22,7 +22,10 @@ public static partial class PendingChangesDiff
     public const string CategoryRoutes = "Маршруты";
     public const string CategoryVpn = "VPN и туннель";
     public const string CategoryTgProxy = "TG Proxy";
+    public const string CategoryMods = "Моды";
+    public const string CategoryHosts = "Файл hosts";
     public const string CategoryLogs = "Журнал";
+    public const string CategoryOther = "Прочее";
 
     public const string ActiveProfileKey = "profile.active";
 
@@ -36,7 +39,10 @@ public static partial class PendingChangesDiff
         CategoryRoutes,
         CategoryVpn,
         CategoryTgProxy,
+        CategoryMods,
+        CategoryHosts,
         CategoryLogs,
+        CategoryOther,
     ];
 
     /// <summary>Вычисляет список всех неприменённых изменений между базовым и текущим снимком.</summary>

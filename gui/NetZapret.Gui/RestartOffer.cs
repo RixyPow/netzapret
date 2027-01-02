@@ -1,22 +1,24 @@
 using System.Windows;
 using System.Windows.Controls;
+using NetZapret.Core.PendingChanges;
 using NetZapret.Supervisor;
 
 namespace NetZapret.Gui;
 
 /// <summary>
-/// Уведомления о необходимости перезапустить движки.
+/// Единая точка для уведомлений о необходимости перезапустить движки.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Отслеживаемые настройки (<c>netzapret.json</c>) и маршруты (<c>rules.user.yaml</c>)
-/// обновляют виджет «Неприменённые изменения» (<see cref="PendingChangesService"/>) через
-/// <see cref="Offer"/> без всплывающего тоста.
+/// Все уведомления о перезапуске в окне (отслеживаемые настройки <c>netzapret.json</c>,
+/// маршруты <c>rules.user.yaml</c>, моды, подписки, пины <c>hosts</c>, модули пресета,
+/// фоновое автообучение) идут в виджет «Неприменённые изменения» слева
+/// (<see cref="PendingChangesService"/>) — без отдельного всплывающего тоста в окне.
 /// </para>
 /// <para>
-/// Фоновые и внешние события (подписки, автообучение адресов игр, пины hosts, моды,
-/// DNS адаптеров, модули пресетов) продолжают использовать прежний тост окна
-/// (<see cref="Show"/> и <see cref="OfferToast"/>) и уведомление трея, когда окно скрыто.
+/// Для фоновых событий (<see cref="Show"/>, <see cref="ShowExternal"/>,
+/// <see cref="NotifyBackgroundSetting"/>), когда окно скрыто в трее, свёрнуто или неактивно,
+/// дополнительно отправляется системное уведомление трея (<see cref="TrayIcon.OfferRestart"/>).
 /// </para>
 /// </remarks>
 public static class RestartOffer
@@ -29,50 +31,131 @@ public static class RestartOffer
         PendingChangesService.Current.SettingHintsStale += ClearStaleSettingHint;
     }
 
-    /// <summary>Внешнее или фоновое событие: обновляет виджет, показывает тост в видимом окне и шлёт уведомление трея, если окно не в фокусе.</summary>
-    public static void Show(string what) => Application.Current?.Dispatcher.BeginInvoke(() =>
+    /// <summary>
+    /// Внешнее или фоновое событие с произвольной строкой причины: добавляет пункт
+    /// в виджет слева, а при скрытом/неактивном окне шлёт уведомление трея.
+    /// </summary>
+    public static void Show(string what)
     {
-        var app = Application.Current;
-        if (app is null || App.Exiting)
+        if (string.IsNullOrWhiteSpace(what))
             return;
 
-        PendingChangesService.Current.NotifyChanged();
+        var trimmed = what.Trim();
+        ShowExternal(
+            key: $"ext:notice:{NormalizeKeyPart(trimmed)}",
+            category: InferCategory(trimmed),
+            label: trimmed,
+            oldValue: string.Empty,
+            newValue: "применится после перезапуска",
+            balloonTitle: trimmed);
+    }
 
-        var window = app.Windows.OfType<MainWindow>().FirstOrDefault();
-        bool seen = window is { IsVisible: true, IsActive: true } && window.WindowState != WindowState.Minimized;
+    /// <summary>
+    /// Структурированное внешнее или фоновое событие: сразу регистрирует пункт в виджете слева,
+    /// а если окно скрыто, свёрнуто или не в фокусе — дополнительно шлёт уведомление трея.
+    /// </summary>
+    public static void ShowExternal(
+        string key,
+        string category,
+        string label,
+        string oldValue,
+        string newValue,
+        string? balloonTitle = null)
+    {
+        PendingChangesService.Current.RecordExternalChange(key, category, label, oldValue, newValue);
 
-        if (window is { IsVisible: true } && window.WindowState != WindowState.Minimized)
-            window.OfferRestart(what);
+        var title = string.IsNullOrWhiteSpace(balloonTitle) ? label : balloonTitle.Trim();
+        NotifyTrayIfWindowNotSeen(title);
+    }
 
-        if (!seen)
-            TrayIcon.Current?.OfferRestart(what);
-    });
+    /// <summary>
+    /// Внешнее изменение, сделанное прямо в окне (модальное окно, кнопка на вкладке):
+    /// добавляет пункт в виджет слева без всплывающего тоста и без балуна трея.
+    /// </summary>
+    public static void OfferExternal(
+        string key,
+        string category,
+        string label,
+        string oldValue,
+        string newValue)
+    {
+        PendingChangesService.Current.RecordExternalChange(key, category, label, oldValue, newValue);
+    }
+
+    /// <summary>Внешнее изменение в разделе окна (подписки, ключи, модули пресета) — только виджет слева.</summary>
+    public static void OfferExternal(
+        this UserControl view,
+        string key,
+        string category,
+        string label,
+        string oldValue,
+        string newValue)
+    {
+        RememberSettingHint(view);
+        PendingChangesService.Current.RecordExternalChange(key, category, label, oldValue, newValue);
+    }
 
     /// <summary>
     /// Фоновое изменение отслеживаемой настройки (например автовыбор DNS):
     /// обновляет виджет без тоста в окне, а при скрытом/неактивном окне шлёт уведомление трея.
     /// </summary>
-    public static void NotifyBackgroundSetting(string what) => Application.Current?.Dispatcher.BeginInvoke(() =>
+    public static void NotifyBackgroundSetting(string what)
     {
-        var app = Application.Current;
-        if (app is null || App.Exiting)
-            return;
-
         PendingChangesService.Current.NotifyChanged();
+        NotifyTrayIfWindowNotSeen(what);
+    }
 
-        var window = app.Windows.OfType<MainWindow>().FirstOrDefault();
-        bool seen = window is { IsVisible: true, IsActive: true } && window.WindowState != WindowState.Minimized;
-
-        if (!seen)
-            TrayIcon.Current?.OfferRestart(what);
-    });
-
-    /// <summary>Отслеживаемая правка настроек или маршрутов в разделе окна — только виджет, без старого тоста.</summary>
+    /// <summary>Отслеживаемая правка настроек или маршрутов в разделе окна — только виджет слева.</summary>
     public static void Offer(this UserControl view, string what)
     {
         _ = what;
         RememberSettingHint(view);
         PendingChangesService.Current.NotifyChanged();
+    }
+
+    /// <summary>Нормализует часть ключа внешнего изменения (без пробелов и разницы регистра).</summary>
+    internal static string NormalizeKeyPart(string value) =>
+        value.Trim().ToLowerInvariant();
+
+    private static void NotifyTrayIfWindowNotSeen(string what)
+    {
+        if (string.IsNullOrWhiteSpace(what))
+            return;
+
+        Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            var app = Application.Current;
+            if (app is null || App.Exiting)
+                return;
+
+            var window = app.Windows.OfType<MainWindow>().FirstOrDefault();
+            bool seen = window is { IsVisible: true, IsActive: true } && window.WindowState != WindowState.Minimized;
+
+            if (!seen)
+                TrayIcon.Current?.OfferRestart(what);
+        });
+    }
+
+    private static string InferCategory(string reason)
+    {
+        if (reason.Contains("мод", StringComparison.OrdinalIgnoreCase))
+            return PendingChangesDiff.CategoryMods;
+        if (reason.Contains("hosts", StringComparison.OrdinalIgnoreCase)
+            || reason.Contains("пин", StringComparison.OrdinalIgnoreCase))
+            return PendingChangesDiff.CategoryHosts;
+        if (reason.Contains("подписк", StringComparison.OrdinalIgnoreCase)
+            || reason.Contains("ключ", StringComparison.OrdinalIgnoreCase)
+            || reason.Contains("REALITY", StringComparison.OrdinalIgnoreCase))
+            return PendingChangesDiff.CategoryVpn;
+        if (reason.Contains("пресет", StringComparison.OrdinalIgnoreCase)
+            || reason.Contains("модуль", StringComparison.OrdinalIgnoreCase))
+            return PendingChangesDiff.CategoryDesync;
+        if (reason.Contains("маршрут", StringComparison.OrdinalIgnoreCase)
+            || reason.Contains("Discord", StringComparison.OrdinalIgnoreCase)
+            || reason.Contains("Roblox", StringComparison.OrdinalIgnoreCase)
+            || reason.Contains("ARC Raiders", StringComparison.OrdinalIgnoreCase))
+            return PendingChangesDiff.CategoryRoutes;
+        return PendingChangesDiff.CategoryOther;
     }
 
     /// <summary>
@@ -121,14 +204,5 @@ public static class RestartOffer
             Apply();
         else
             _ = status.Dispatcher.BeginInvoke(Apply);
-    }
-
-    /// <summary>Неотслеживаемое внешнее действие в разделе окна (подписки, модули пресета) — старый тост + обновление виджета.</summary>
-    public static void OfferToast(this UserControl view, string what)
-    {
-        PendingChangesService.Current.NotifyChanged();
-        (Window.GetWindow(view) as MainWindow
-            ?? Application.Current?.Windows.OfType<MainWindow>().FirstOrDefault())
-        ?.OfferRestart(what);
     }
 }

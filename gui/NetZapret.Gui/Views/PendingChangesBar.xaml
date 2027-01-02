@@ -403,11 +403,20 @@
                                                                            TextWrapping="Wrap" />
                                                             </StackPanel>
                                                             <Button Grid.Column="1"
-                                                                    Style="{StaticResource PendingRevertButton}"
                                                                     Tag="{Binding Key, Mode=OneTime}"
                                                                     IsEnabled="{Binding CanRevert, Mode=OneTime}"
                                                                     VerticalAlignment="Center"
-                                                                    Click="OnRevertOneClick" />
+                                                                    Click="OnRevertOneClick">
+                                                                <Button.Style>
+                                                                    <Style TargetType="Button" BasedOn="{StaticResource PendingRevertButton}">
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding CanRevert, Mode=OneTime}" Value="False">
+                                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </Button.Style>
+                                                            </Button>
                                                         </Grid>
                                                     </DataTemplate>
                                                 </ItemsControl.ItemTemplate>

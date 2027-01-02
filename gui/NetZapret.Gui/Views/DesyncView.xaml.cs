@@ -1131,7 +1131,12 @@ public partial class DesyncView : UserControl, IConfigRefreshable
                 // Сбрасываем кэш пресета: файл на диске уже изменился, и каталог
                 // ниже должен перечитать новые --lua-init.
                 _loadedPresets.Remove(name);
-                this.OfferToast($"Модуль {module} подключён к пресету");
+                this.OfferExternal(
+                    key: $"ext:desync:module:{RestartOffer.NormalizeKeyPart(module)}",
+                    category: NetZapret.Core.PendingChanges.PendingChangesDiff.CategoryDesync,
+                    label: $"Модуль {module}",
+                    oldValue: string.Empty,
+                    newValue: "подключён к пресету");
             }
 
             Status.Text = result switch

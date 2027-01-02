@@ -224,7 +224,12 @@ public partial class RoutesSettingsWindow : Window
             Status.Text = outcome.Text;
 
             if (outcome.Changed)
-                (Owner as MainWindow)?.OfferRestart("Пины в hosts изменены");
+                RestartOffer.OfferExternal(
+                    key: "ext:hosts:pins",
+                    category: NetZapret.Core.PendingChanges.PendingChangesDiff.CategoryHosts,
+                    label: "Пины в hosts",
+                    oldValue: string.Empty,
+                    newValue: "изменены");
         }
         catch (Exception ex)
         {

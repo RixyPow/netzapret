@@ -2548,10 +2548,12 @@ public partial class VpnView : UserControl, IConfigRefreshable
             if (inPool)
             {
                 SubscriptionBook.SetWorking(url, true);
-                var note = addedExtra > 0
-                    ? $"Подписка «{name}» и ещё {addedExtra} из proxy-providers в работе"
-                    : $"Подписка «{name}» в работе";
-                this.OfferToast(note);
+                this.OfferExternal(
+                    key: $"ext:vpn:sub:{RestartOffer.NormalizeKeyPart(name)}",
+                    category: NetZapret.Core.PendingChanges.PendingChangesDiff.CategoryVpn,
+                    label: addedExtra > 0 ? $"Подписка «{name}» (+{addedExtra})" : $"Подписка «{name}»",
+                    oldValue: "не было",
+                    newValue: "в работе");
             }
             else
             {
@@ -2588,7 +2590,12 @@ public partial class VpnView : UserControl, IConfigRefreshable
             {
                 var firstUrl = book.Entries[^added].Url;
                 SubscriptionBook.SetWorking(firstUrl, true);
-                this.OfferToast($"Добавлено подписок из конфига: {added}");
+                this.OfferExternal(
+                    key: "ext:vpn:subs-config",
+                    category: NetZapret.Core.PendingChanges.PendingChangesDiff.CategoryVpn,
+                    label: "Подписки из конфига",
+                    oldValue: string.Empty,
+                    newValue: $"добавлено {added}");
             }
             else
             {
@@ -2665,7 +2672,12 @@ public partial class VpnView : UserControl, IConfigRefreshable
             if (inPool)
             {
                 SubscriptionBook.SetWorking(url, true);
-                this.OfferToast($"Подписка «{name}» в работе");
+                this.OfferExternal(
+                    key: $"ext:vpn:sub:{RestartOffer.NormalizeKeyPart(name)}",
+                    category: NetZapret.Core.PendingChanges.PendingChangesDiff.CategoryVpn,
+                    label: $"Подписка «{name}»",
+                    oldValue: "не было",
+                    newValue: "в работе");
             }
             else
             {
@@ -2730,7 +2742,12 @@ public partial class VpnView : UserControl, IConfigRefreshable
                     : $"«{name}» выведена из работы. В работе подписок: {inPool}. "
                       + "Применится при следующем запуске движков.";
 
-            this.OfferToast(working ? $"Подписка «{name}» в работе" : $"Подписка «{name}» выведена из работы");
+            this.OfferExternal(
+                key: $"ext:vpn:sub:{RestartOffer.NormalizeKeyPart(name)}",
+                category: NetZapret.Core.PendingChanges.PendingChangesDiff.CategoryVpn,
+                label: $"Подписка «{name}»",
+                oldValue: working ? "на паузе" : "в работе",
+                newValue: working ? "в работе" : "на паузе");
         }
         catch (Exception ex)
         {
@@ -2771,7 +2788,12 @@ public partial class VpnView : UserControl, IConfigRefreshable
             Status.Text = $"Ключ «{tag}» убран.";
 
             if (keysRow.Active)
-                this.OfferToast($"Ключ «{tag}» убран");
+                this.OfferExternal(
+                    key: $"ext:vpn:key-remove:{RestartOffer.NormalizeKeyPart(tag)}",
+                    category: NetZapret.Core.PendingChanges.PendingChangesDiff.CategoryVpn,
+                    label: $"Ключ «{tag}»",
+                    oldValue: "в работе",
+                    newValue: "убран");
         }
         catch (Exception ex)
         {
@@ -2822,7 +2844,12 @@ public partial class VpnView : UserControl, IConfigRefreshable
                   + (errors.Count > 0 ? $" Не разобрались: {errors.Count}." : string.Empty);
 
             if (added.Count > 0)
-                this.OfferToast($"Добавлено: {Count(added.Count, "ключ", "ключа", "ключей")}");
+                this.OfferExternal(
+                    key: "ext:vpn:keys-added",
+                    category: NetZapret.Core.PendingChanges.PendingChangesDiff.CategoryVpn,
+                    label: "Отдельные ключи",
+                    oldValue: string.Empty,
+                    newValue: $"добавлено {Count(added.Count, "ключ", "ключа", "ключей")}");
         }
         catch (Exception ex)
         {
@@ -3095,7 +3122,12 @@ public partial class VpnView : UserControl, IConfigRefreshable
                     : $"«{name}»: ссылка заменена. Применится при следующем запуске движков.";
 
             if ((window.ChosenUrl is not null || window.ChosenBody is not null) && entry.Working)
-                this.OfferToast(window.ChosenBody is not null ? $"У подписки «{name}» обновлён файл" : $"У подписки «{name}» новая ссылка");
+                this.OfferExternal(
+                    key: $"ext:vpn:sub-edit:{RestartOffer.NormalizeKeyPart(name)}",
+                    category: NetZapret.Core.PendingChanges.PendingChangesDiff.CategoryVpn,
+                    label: $"Подписка «{name}»",
+                    oldValue: string.Empty,
+                    newValue: window.ChosenBody is not null ? "файл обновлён" : "ссылка заменена");
         }
         catch (Exception ex)
         {
@@ -3118,7 +3150,12 @@ public partial class VpnView : UserControl, IConfigRefreshable
         SubscriptionBook.SaveKeys([], true);
         _ = LoadAsync();
         Status.Text = "Отдельные ключи удалены.";
-        this.OfferToast("Отдельные ключи удалены");
+        this.OfferExternal(
+            key: "ext:vpn:keys-cleared",
+            category: NetZapret.Core.PendingChanges.PendingChangesDiff.CategoryVpn,
+            label: "Отдельные ключи",
+            oldValue: "были",
+            newValue: "удалены");
     }
 
     private void ConfirmRemove(string name)
@@ -3166,6 +3203,14 @@ public partial class VpnView : UserControl, IConfigRefreshable
             // прочитаться пустой из-за порчи, и стёрлись бы запасы всех.
             if (removed is not null)
                 _ = Task.Run(() => KeepReserves(SubscriptionBook.Load(), AppSettings.Load(AppSettings.DefaultPath)));
+
+            if (removed is { InPool: true })
+                this.OfferExternal(
+                    key: $"ext:vpn:sub:{RestartOffer.NormalizeKeyPart(name)}",
+                    category: NetZapret.Core.PendingChanges.PendingChangesDiff.CategoryVpn,
+                    label: $"Подписка «{name}»",
+                    oldValue: "в работе",
+                    newValue: "удалена");
 
             _ = LoadAsync();
         }
@@ -3517,7 +3562,12 @@ public partial class VpnView : UserControl, IConfigRefreshable
                 {
                     Status.Text = $"Отвечают {alive} из {servers.Count}. Для {mlkemChanged} серверов REALITY подобран "
                         + "режим постквантового ключа — перезапустите движки, чтобы применить.";
-                    this.OfferToast("Для серверов REALITY подобран постквантовый ключ");
+                    this.OfferExternal(
+                        key: "ext:vpn:reality-mlkem",
+                        category: NetZapret.Core.PendingChanges.PendingChangesDiff.CategoryVpn,
+                        label: "Серверы REALITY",
+                        oldValue: string.Empty,
+                        newValue: "подобран постквантовый ключ");
                 }
                 else
                 {
