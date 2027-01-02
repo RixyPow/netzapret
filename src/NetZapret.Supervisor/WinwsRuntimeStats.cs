@@ -93,15 +93,74 @@ public sealed record WinwsRuntimeStats
     }
 
     /// <summary>
-    /// Снимает счётчики живого процесса по PID через <c>PROCESS_QUERY_LIMITED_INFORMATION</c>.
+    /// Снимает счётчики живого процесса по PID (на Windows через
+    /// <c>PROCESS_QUERY_LIMITED_INFORMATION</c>, на Linux через <see cref="Process"/> и <c>/proc</c>).
     /// Возвращает <c>null</c>, если процесс уже завершился или недоступен.
     /// </summary>
     public static WinwsRuntimeStats? TryCapture(int processId)
     {
-        if (!OperatingSystem.IsWindows() || processId <= 0)
+        if (processId <= 0)
             return null;
 
-        return CaptureWindows(processId);
+        if (OperatingSystem.IsWindows())
+            return CaptureWindows(processId);
+
+        if (OperatingSystem.IsLinux())
+            return CaptureLinux(processId);
+
+        return null;
+    }
+
+    private static WinwsRuntimeStats? CaptureLinux(int processId)
+    {
+        try
+        {
+            using var proc = Process.GetProcessById(processId);
+            if (proc.HasExited)
+                return null;
+
+            var uptime = DateTime.UtcNow - proc.StartTime.ToUniversalTime();
+            if (uptime < TimeSpan.Zero)
+                uptime = TimeSpan.Zero;
+
+            ulong readOps = 0;
+            ulong writeOps = 0;
+            try
+            {
+                var ioPath = $"/proc/{processId}/io";
+                if (File.Exists(ioPath))
+                {
+                    foreach (var line in File.ReadLines(ioPath))
+                    {
+                        if (line.StartsWith("syscr:", StringComparison.Ordinal))
+                            ulong.TryParse(line.AsSpan(6).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out readOps);
+                        else if (line.StartsWith("syscw:", StringComparison.Ordinal))
+                            ulong.TryParse(line.AsSpan(6).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out writeOps);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // /proc/<pid>/io может быть недоступен без прав владельца процесса.
+            }
+
+            return new WinwsRuntimeStats
+            {
+                ProcessId = processId,
+                Uptime = uptime,
+                KernelSeconds = Math.Max(0, proc.PrivilegedProcessorTime.TotalSeconds),
+                UserSeconds = Math.Max(0, proc.UserProcessorTime.TotalSeconds),
+                ReadOps = readOps,
+                WriteOps = writeOps,
+                OtherOps = 0,
+                OtherTransferBytes = 0,
+                WorkingSetMb = Math.Max(0, proc.WorkingSet64 / (1024 * 1024)),
+            };
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     [SupportedOSPlatform("windows")]

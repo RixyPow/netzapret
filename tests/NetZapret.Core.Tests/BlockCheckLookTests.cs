@@ -123,8 +123,11 @@ public sealed class BlockCheckLookTests
     [Fact]
     public void Probe_sockets_are_bound_to_the_adapter_only_inside_the_scope()
     {
-        using (var plain = ProbePorts.Client(AddressFamily.InterNetwork))
+        if (OperatingSystem.IsWindows())
+        {
+            using var plain = ProbePorts.Client(AddressFamily.InterNetwork);
             Assert.Equal(0, (int)plain.Client.GetSocketOption(SocketOptionLevel.IP, (SocketOptionName)31)!);
+        }
 
         // Адаптер — настоящий: к несуществующему Windows сокет не привязывает.
         // Без сети (CI без маршрута по умолчанию) проверять нечего.
@@ -135,8 +138,12 @@ public sealed class BlockCheckLookTests
         using (var bound = ProbePorts.Client(AddressFamily.InterNetwork))
         {
             Assert.Equal(adapter, ProbePorts.BoundAdapter);
-            // Задаётся в сетевом порядке байт, читается — в обычном (замер 27.10: 24).
-            Assert.Equal(adapter, (int)bound.Client.GetSocketOption(SocketOptionLevel.IP, (SocketOptionName)31)!);
+            if (OperatingSystem.IsWindows())
+            {
+                // IP_UNICAST_IF (31) — опция сокета Windows; задаётся в сетевом порядке байт,
+                // читается в обычном (замер 27.10: 24).
+                Assert.Equal(adapter, (int)bound.Client.GetSocketOption(SocketOptionLevel.IP, (SocketOptionName)31)!);
+            }
         }
 
         Assert.Null(ProbePorts.BoundAdapter);

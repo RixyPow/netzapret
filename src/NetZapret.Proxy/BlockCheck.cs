@@ -4700,8 +4700,11 @@ public static class BlockCheck
         if (!normalizedCurrent.StartsWith('/'))
             normalizedCurrent = "/" + normalizedCurrent;
 
+        // На Unix Uri.TryCreate("/en/", UriKind.Absolute) трактует путь от корня как file:///en/,
+        // поэтому абсолютным URL считаем только строки, не начинающиеся с '/' (protocol-relative
+        // "//..." уже развёрнуты в "https://..." выше).
         Uri? target;
-        if (Uri.TryCreate(raw, UriKind.Absolute, out var abs))
+        if (!raw.StartsWith('/') && Uri.TryCreate(raw, UriKind.Absolute, out var abs))
         {
             target = abs;
         }
