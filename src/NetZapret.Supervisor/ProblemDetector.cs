@@ -67,12 +67,14 @@ public static class ProblemDetector
 
         // Резолвер движка перестал отвечать полностью (кроме локальной блокировки брандмауэром /
         // сторонним VPN вроде Cloudflare WARP [NZ-FW-BLOCKED], полного обрыва прямого интернета
-        // [NZ-NO-INTERNET] и поднятого рядом чужого VPN-туннеля — отчёты NZ-CB0469, NZ-DA0B43, NZ-0B7883).
+        // [NZ-NO-INTERNET], режима «белых списков» / сбоя зарубежных IP [NZ-FOREIGN-BLOCKED]
+        // и поднятого рядом чужого VPN-туннеля — отчёты NZ-CB0469, NZ-DA0B43, NZ-0B7883, NZ-F20869).
         var dnsDown = ordered.FirstOrDefault(s =>
             s.DnsDown
             && (s.DnsNotice is null
                 || (!s.DnsNotice.Contains(DnsLadder.FirewallBlockedCode, StringComparison.OrdinalIgnoreCase)
                     && !s.DnsNotice.Contains(DnsLadder.NoInternetCode, StringComparison.OrdinalIgnoreCase)
+                    && !s.DnsNotice.Contains(DnsLadder.ForeignBlockedCode, StringComparison.OrdinalIgnoreCase)
                     && !s.DnsNotice.Contains(DnsLadder.ForeignTunnelMarker, StringComparison.OrdinalIgnoreCase))));
         if (dnsDown is not null)
         {

@@ -714,6 +714,10 @@ public sealed class ProcessSupervisor : IDisposable
                 // причина уже записана строкой «не запустился» — не путаем журнал ложным «процесс исчез».
                 if (_health[service.Name] != ServiceHealth.Dead)
                 {
+                    // Даём насосам stdout/stderr дочитать последние строки (FATAL / Go panic),
+                    // прежде чем снимать диагноз и перезапускать процесс (отчёт NZ-C0CECD, 02.01).
+                    await service.DrainOutputAsync(cancellationToken);
+
                     if (service.RecordUnexpectedExit() is { } exitCode)
                     {
                         var codeTag = !string.IsNullOrWhiteSpace(service.LastErrorCode)

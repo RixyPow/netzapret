@@ -251,46 +251,84 @@ public sealed record DnsUpstream(string Type, string Server, string? Name, strin
         }
     }
 
-    private static readonly IPAddress[] DirectInternetCanaries =
+    /// <summary>Результат быстрой проверки прямого выхода в интернет мимо TUN и десинка.</summary>
+    public enum DirectInternetState
+    {
+        /// <summary>Ни российские, ни зарубежные контрольные узлы не ответили по TCP:443.</summary>
+        Offline,
+
+        /// <summary>Российские узлы (Яндекс) отвечают, а зарубежные (1.1.1.1, 8.8.8.8) молчат — «белые списки» или сбой зарубежного канала.</summary>
+        DomesticOnly,
+
+        /// <summary>Зарубежные контрольные узлы отвечают по TCP:443 — прямой выход в интернет есть.</summary>
+        Full,
+    }
+
+    private static readonly IPAddress[] DomesticInternetCanaries =
     [
         IPAddress.Parse("77.88.55.242"), // Яндекс (не режется по IP в РФ)
         IPAddress.Parse("77.88.8.8"),    // Яндекс DNS DoH (443)
+    ];
+
+    private static readonly IPAddress[] ForeignInternetCanaries =
+    [
         IPAddress.Parse("1.1.1.1"),      // Cloudflare
         IPAddress.Parse("8.8.8.8"),      // Google
     ];
 
     /// <summary>
-    /// Быстрая проверка наличия прямого выхода в интернет мимо TUN и десинка (TCP:443 на 4 контрольных IP,
-    /// достаточно любого 1 ответа за 2,5 с). Отличает реальную поломку резолвера от полного обрыва прямой сети
-    /// на компьютере (отчёт NZ-DA0B43, 24.12).
+    /// Быстрая проверка прямого выхода в интернет мимо TUN и десинка (TCP:443 на российские
+    /// и зарубежные контрольные IP параллельно, до 2,5 с). Отличает полный обрыв сети (отчёт NZ-DA0B43, 24.12)
+    /// и режим «белых списков» / сбой зарубежных IP (отчёт NZ-F20869, 31.12) от поломки конкретного резолвера.
     /// </summary>
-    public static async Task<bool> IsDirectInternetReachableAsync(CancellationToken cancellationToken)
+    public static async Task<DirectInternetState> ProbeDirectInternetAsync(CancellationToken cancellationToken)
     {
         using var adapter = ProbePorts.Through(PhysicalNetwork.Interface());
         using var ports = ProbePorts.Use();
-        using var stopOthers = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
-        async Task<bool> TryOneAsync(IPAddress ip)
+        async Task<bool> ProbeGroupAsync(IPAddress[] ips)
         {
-            try
+            using var stopGroup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+            async Task<bool> TryOneAsync(IPAddress ip)
             {
-                using var client = ProbePorts.Client(ip.AddressFamily);
-                using var limit = CancellationTokenSource.CreateLinkedTokenSource(stopOthers.Token);
-                limit.CancelAfter(TimeSpan.FromMilliseconds(2500));
-                await client.ConnectAsync(ip, 443, limit.Token).ConfigureAwait(false);
-                stopOthers.Cancel();
-                return true;
+                try
+                {
+                    using var client = ProbePorts.Client(ip.AddressFamily);
+                    using var limit = CancellationTokenSource.CreateLinkedTokenSource(stopGroup.Token);
+                    limit.CancelAfter(TimeSpan.FromMilliseconds(2500));
+                    await client.ConnectAsync(ip, 443, limit.Token).ConfigureAwait(false);
+                    stopGroup.Cancel();
+                    return true;
+                }
+                catch (Exception ex) when (ex is SocketException or OperationCanceledException)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return false;
+                }
             }
-            catch (Exception ex) when (ex is SocketException or OperationCanceledException)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                return false;
-            }
+
+            var groupResults = await Task.WhenAll(ips.Select(TryOneAsync)).ConfigureAwait(false);
+            return groupResults.Any(ok => ok);
         }
 
-        var results = await Task.WhenAll(DirectInternetCanaries.Select(TryOneAsync)).ConfigureAwait(false);
-        return results.Any(ok => ok);
+        var domesticTask = ProbeGroupAsync(DomesticInternetCanaries);
+        var foreignTask = ProbeGroupAsync(ForeignInternetCanaries);
+        await Task.WhenAll(domesticTask, foreignTask).ConfigureAwait(false);
+
+        if (foreignTask.Result)
+            return DirectInternetState.Full;
+
+        return domesticTask.Result
+            ? DirectInternetState.DomesticOnly
+            : DirectInternetState.Offline;
     }
+
+    /// <summary>
+    /// Быстрая проверка наличия прямого выхода в интернет мимо TUN и десинка (любая из групп ответила).
+    /// </summary>
+    public static async Task<bool> IsDirectInternetReachableAsync(CancellationToken cancellationToken) =>
+        await ProbeDirectInternetAsync(cancellationToken).ConfigureAwait(false) != DirectInternetState.Offline;
 
     /// <summary>Результат прямой пробы резолвера с короткой причиной отказа для журнала.</summary>
     public readonly record struct DirectProbeResult(bool Ok, bool BlockedByFirewall, string? Failure = null);

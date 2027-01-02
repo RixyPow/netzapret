@@ -53,6 +53,12 @@ public static class DnsLadder
     /// <summary>Код в тексте <see cref="Notice"/>, когда на машине пропал прямой выход в интернет целиком.</summary>
     public const string NoInternetCode = "NZ-NO-INTERNET";
 
+    /// <summary>
+    /// Код в тексте <see cref="Notice"/>, когда российские контрольные серверы отвечают, а зарубежные
+    /// молчат («белые списки» или сбой зарубежного канала провайдера — отчёт NZ-F20869, 31.12).
+    /// </summary>
+    public const string ForeignBlockedCode = "NZ-FOREIGN-BLOCKED";
+
     /// <summary>Маркер в тексте <see cref="Notice"/> и <c>NZ-START-TIMEOUT</c>, когда рядом поднят чужой VPN-туннель.</summary>
     public const string ForeignTunnelMarker = "поднят чужой туннель";
 
@@ -73,13 +79,18 @@ public static class DnsLadder
     /// Название поднятого рядом чужого VPN-туннеля (например, <c>Tailscale (Tailscale Tunnel)</c> —
     /// отчёт NZ-0B7883, 25.12): объясняет отказ прямых DNS без ложного совета менять резолвер и без тоста отчёта.
     /// </param>
+    /// <param name="foreignBlocked">
+    /// <c>true</c>, если российские контрольные узлы (Яндекс) отвечают по TCP, а зарубежные (1.1.1.1, 8.8.8.8)
+    /// молчат, и у движка выбраны только зарубежные резолверы (отчёт NZ-F20869, 31.12).
+    /// </param>
     public static string? Notice(
         Step step,
         string primary,
         string? spare,
         bool blockedByFirewall = false,
         bool noInternet = false,
-        string? foreignTunnel = null) => step switch
+        string? foreignTunnel = null,
+        bool foreignBlocked = false) => step switch
     {
         Step.Direct => null,
         Step.Tcp => $"резолвер {primary} не отвечает по DoH — имена спрашиваются у него же по TCP",
@@ -92,6 +103,10 @@ public static class DnsLadder
             $"[{NoInternetCode}] нет прямого выхода в интернет (контрольные серверы не отвечают) — "
             + $"резолверы DNS ({primary}{(spare is null ? string.Empty : $", {spare}")}) недоступны; "
             + "проверьте подключение к сети, Wi-Fi или сторонний файрвол/VPN",
+        _ when foreignBlocked =>
+            $"[{ForeignBlockedCode}] зарубежные серверы сейчас недоступны (российские отвечают — похоже на «белые списки» "
+            + $"или сбой зарубежного канала) — резолверы DNS ({primary}{(spare is null ? string.Empty : $", {spare}")}) не отвечают; "
+            + "выберите российский резолвер (например, Яндекс 77.88.8.8) на вкладке DNS и перезапустите движки",
         _ when !string.IsNullOrWhiteSpace(foreignTunnel) =>
             $"резолвер {primary} не отвечает" + (spare is null ? string.Empty : $", запасной {spare} тоже")
             + $" — рядом {ForeignTunnelMarker} ({foreignTunnel}), отключите его и проверьте снова",

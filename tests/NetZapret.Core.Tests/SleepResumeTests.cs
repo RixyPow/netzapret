@@ -1160,6 +1160,117 @@ public sealed class SleepResumeTests : IDisposable
         Assert.DoesNotContain("снова отвечает", log);
     }
 
+    /// <summary>
+    /// Отчёт NZ-F20869 (31.12): когда зарубежные контрольные IP молчат, а российские отвечают
+    /// (<see cref="DnsUpstream.DirectInternetState.DomesticOnly"/>) при зарубежных основном и запасном
+    /// резолверах, <see cref="SingBoxService"/> выставляет <c>[NZ-FOREIGN-BLOCKED]</c>, пишет итог
+    /// контрольной пробы в журнал и не дёргает всплывающий тост отчёта.
+    /// </summary>
+    [Fact]
+    public async Task SingBoxService_DomesticOnlyInternetWithForeignResolversSetsForeignBlockedNotice()
+    {
+        const string secret = "foreign-blocked-secret";
+        await using var clash = StartClashMock(secret);
+        var config = WriteSplitDnsHybridConfig(clash.Port, secret);
+        var logPath = Path.Combine(_dir, "singbox-foreign-blocked.log");
+
+        using (var service = new SingBoxService("sing-box.exe", config, healthPort: clash.Port, dnsOnly: true, trafficCheckEvery: 6)
+        {
+            OutputLogPath = logPath,
+            NetworkUp = () => true,
+            ProbePrimaryDnsAsync = _ => Task.FromResult(false),
+            ProbeTcpDnsAsync = _ => Task.FromResult(false),
+            ProbeSpareDnsAsync = _ => Task.FromResult(false),
+            ProbeInternetStateAsync = _ => Task.FromResult(DnsUpstream.DirectInternetState.DomesticOnly),
+        })
+        {
+            await service.CheckFunctionalAsync(CancellationToken.None);
+            await service.CheckFunctionalAsync(CancellationToken.None);
+            Assert.False(service.DnsDown);
+
+            await service.CheckFunctionalAsync(CancellationToken.None);
+            Assert.True(service.DnsDown);
+            Assert.NotNull(service.DnsNotice);
+            Assert.Contains(DnsLadder.ForeignBlockedCode, service.DnsNotice, StringComparison.Ordinal);
+
+            var state = new SupervisorState
+            {
+                SupervisorProcessId = Environment.ProcessId,
+                StartedAt = DateTimeOffset.Now,
+                Services =
+                [
+                    new ServiceState { Name = DnsEngine.ServiceName, Health = ServiceHealth.Healthy, DnsNotice = service.DnsNotice, DnsDown = true },
+                ],
+            };
+            Assert.Null(ProblemDetector.DetectFromState(state, supervisorAlive: true));
+        }
+
+        var log = File.ReadAllText(logPath);
+        Assert.Contains(DnsLadder.ForeignBlockedCode, log);
+        Assert.Contains("контроль сети: РФ=да, зарубеж=нет", log);
+    }
+
+    /// <summary>
+    /// Если у пользователя уже выбран российский резолвер (Яндекс 77.88.8.8), ответ
+    /// <see cref="DnsUpstream.DirectInternetState.DomesticOnly"/> не должен выставлять
+    /// <c>[NZ-FOREIGN-BLOCKED]</c> с советом «выберите российский резолвер», но факт пробы всё равно пишется в журнал.
+    /// </summary>
+    [Fact]
+    public async Task SingBoxService_DomesticOnlyInternetWithRussianResolverDoesNotSetForeignBlockedNotice()
+    {
+        const string secret = "domestic-primary-secret";
+        await using var clash = StartClashMock(secret);
+        var config = Path.Combine(_dir, $"singbox-ru-dns-{Guid.NewGuid():N}.json");
+        File.WriteAllText(config, $$"""
+            {
+              "dns": {
+                "servers": [
+                  { "tag": "dns-direct", "type": "https", "server": "77.88.8.8", "tls": { "server_name": "common.dot.dns.yandex.net" } },
+                  { "tag": "remote-spare", "type": "https", "server": "8.8.4.4", "tls": { "server_name": "dns.google" } },
+                  { "tag": "bootstrap", "type": "local" }
+                ],
+                "rules": [
+                  { "clash_mode": "dns-spare", "server": "remote-spare" }
+                ],
+                "final": "dns-direct"
+              },
+              "outbounds": [
+                { "type": "direct", "tag": "direct" }
+              ],
+              "experimental": {
+                "clash_api": {
+                  "external_controller": "127.0.0.1:{{clash.Port}}",
+                  "secret": "{{secret}}"
+                }
+              }
+            }
+            """);
+        var logPath = Path.Combine(_dir, "singbox-ru-dns.log");
+
+        using (var service = new SingBoxService("sing-box.exe", config, healthPort: clash.Port, dnsOnly: true, trafficCheckEvery: 6)
+        {
+            OutputLogPath = logPath,
+            NetworkUp = () => true,
+            ProbePrimaryDnsAsync = _ => Task.FromResult(false),
+            ProbeTcpDnsAsync = _ => Task.FromResult(false),
+            ProbeSpareDnsAsync = _ => Task.FromResult(false),
+            ProbeInternetStateAsync = _ => Task.FromResult(DnsUpstream.DirectInternetState.DomesticOnly),
+        })
+        {
+            await service.CheckFunctionalAsync(CancellationToken.None);
+            await service.CheckFunctionalAsync(CancellationToken.None);
+            await service.CheckFunctionalAsync(CancellationToken.None);
+
+            Assert.True(service.DnsDown);
+            Assert.NotNull(service.DnsNotice);
+            Assert.DoesNotContain(DnsLadder.ForeignBlockedCode, service.DnsNotice, StringComparison.Ordinal);
+            Assert.Contains("77.88.8.8", service.DnsNotice, StringComparison.Ordinal);
+        }
+
+        var log = File.ReadAllText(logPath);
+        Assert.Contains("контроль сети: РФ=да, зарубеж=нет", log);
+    }
+
     private string WriteSplitDnsHybridConfig(int clashPort, string secret)
     {
         var path = Path.Combine(_dir, $"singbox-split-{Guid.NewGuid():N}.json");

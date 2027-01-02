@@ -141,6 +141,47 @@ public static class HostsTable
     /// </remarks>
     internal static Dictionary<int, string> SourcesOf(IReadOnlyList<string> lines)
     {
+        // Первый проход: спариваем только закрытые блоки # >>> … # <<<.
+        // Бесхозная незакрытая строка «# >>> netzapret begin >>>» (как в отчёте NZ-9CE964, 31.12)
+        // не должна помечать все чужие строки ниже неё как принадлежащие NetZapret,
+        // а чужой незакрытый маркер внутри нашего блока не должен рвать наш блок.
+        var matchedOpens = new HashSet<int>();
+        var matchedCloses = new HashSet<int>();
+        var openStack = new List<(int Index, bool IsOurs)>();
+
+        for (int i = 0; i < lines.Count; i++)
+        {
+            var line = lines[i].Trim().TrimStart('﻿');
+
+            if (line.StartsWith("# >>>", StringComparison.Ordinal))
+            {
+                bool isOurs = line.StartsWith(HostsEditor.BlockBegin, StringComparison.Ordinal);
+                openStack.Add((i, isOurs));
+                continue;
+            }
+
+            if (line.StartsWith("# <<<", StringComparison.Ordinal))
+            {
+                bool isOursEnd = line.StartsWith(HostsEditor.BlockEnd, StringComparison.Ordinal);
+                int match = -1;
+                for (int j = openStack.Count - 1; j >= 0; j--)
+                {
+                    if (openStack[j].IsOurs == isOursEnd)
+                    {
+                        match = j;
+                        break;
+                    }
+                }
+
+                if (match >= 0)
+                {
+                    matchedOpens.Add(openStack[match].Index);
+                    matchedCloses.Add(i);
+                    openStack.RemoveRange(match, openStack.Count - match);
+                }
+            }
+        }
+
         var result = new Dictionary<int, string>();
         var blocks = new Stack<string>();
         string? section = null;
@@ -151,14 +192,18 @@ public static class HostsTable
 
             if (line.StartsWith("# >>>", StringComparison.Ordinal))
             {
-                blocks.Push(Display(line.Trim('#', ' ', '>')));
-                section = null;
+                if (matchedOpens.Contains(i))
+                {
+                    blocks.Push(Display(line.Trim('#', ' ', '>')));
+                    section = null;
+                }
+
                 continue;
             }
 
             if (line.StartsWith("# <<<", StringComparison.Ordinal))
             {
-                if (blocks.Count > 0)
+                if (matchedCloses.Contains(i) && blocks.Count > 0)
                     blocks.Pop();
 
                 section = null;

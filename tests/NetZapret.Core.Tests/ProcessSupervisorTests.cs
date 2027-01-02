@@ -967,6 +967,85 @@ public sealed class ProcessSupervisorTests : IDisposable
             service.Dispose();
         }
     }
+
+    /// <summary>
+    /// Отчёт NZ-C0CECD (02.01): при неожиданном падении уже работавшего процесса супервизор
+    /// дочитывает последние строки stdout/stderr (<c>DrainOutputAsync</c>) до снятия диагноза,
+    /// чтобы строка FATAL/паники попала и в журнал службы, и в <see cref="SupervisedService.LastError"/>.
+    /// </summary>
+    [Fact]
+    public async Task UnexpectedExitDrainsFinalStderrBeforeDiagnosis()
+    {
+        var outputLog = Path.Combine(_dir, "crash-service.log");
+        var service = new CrashAfterReadyService("sing-box") { OutputLogPath = outputLog };
+        var options = Options(maxRestarts: 0);
+        var supervisor = new ProcessSupervisor([service], options);
+
+        using var cts = new CancellationTokenSource();
+        var run = supervisor.RunAsync(cts.Token);
+
+        try
+        {
+            var snap = await WaitFor(options, s => s.Health == ServiceHealth.Faulted, "служба упала после готовности");
+
+            Assert.NotNull(snap.LastError);
+            Assert.Contains("boom-after-ready", snap.LastError, StringComparison.Ordinal);
+
+            await Stop(cts, run);
+
+            var logText = File.ReadAllText(outputLog);
+            Assert.Contains("FATAL[0001] boom-after-ready", logText, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (!run.IsCompleted)
+            {
+                cts.Cancel();
+                try { await run.WaitAsync(TimeSpan.FromSeconds(10)); } catch { }
+            }
+            service.Dispose();
+        }
+    }
+
+    private sealed class CrashAfterReadyService(string name) : SupervisedService
+    {
+        public override string Name => name;
+
+        public override IReadOnlyList<string> EngineProcessNames => [];
+
+        public override string? ValidatePrerequisites() => null;
+
+        public override Task<ServiceCheck> CheckFunctionalAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(ServiceCheck.Healthy);
+
+        protected override ProcessStartInfo BuildStartInfo()
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                var info = new ProcessStartInfo("cmd.exe")
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                info.ArgumentList.Add("/c");
+                info.ArgumentList.Add("ping -n 2 127.0.0.1 >nul & echo FATAL[0001] boom-after-ready 1>&2 & exit /b 2");
+                return info;
+            }
+
+            var unix = new ProcessStartInfo("/bin/sh")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            unix.ArgumentList.Add("-c");
+            unix.ArgumentList.Add("sleep 0.3; echo 'FATAL[0001] boom-after-ready' >&2; exit 2");
+            return unix;
+        }
+    }
 }
 
 /// <summary>Состояние службы словами — одно для окна, трея и nz status.</summary>

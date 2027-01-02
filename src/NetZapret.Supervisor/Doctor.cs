@@ -390,6 +390,7 @@ public static class Doctor
         var said = char.ToUpper(service.DnsNotice![0]) + service.DnsNotice[1..] + ".";
         bool externalDnsCause = service.DnsNotice.Contains(DnsLadder.FirewallBlockedCode, StringComparison.OrdinalIgnoreCase)
             || service.DnsNotice.Contains(DnsLadder.NoInternetCode, StringComparison.OrdinalIgnoreCase)
+            || service.DnsNotice.Contains(DnsLadder.ForeignBlockedCode, StringComparison.OrdinalIgnoreCase)
             || service.DnsNotice.Contains(DnsLadder.ForeignTunnelMarker, StringComparison.OrdinalIgnoreCase);
 
         return service.DnsDown

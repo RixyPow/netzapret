@@ -195,4 +195,77 @@ public sealed class HostsTableTests : IDisposable
         Assert.Empty(pins);
         Assert.Single(bad);
     }
+
+    /// <summary>
+    /// Отчёт NZ-9CE964 (31.12): лишний незакрытый маркер <c># >>> netzapret begin >>></c>
+    /// после закрытия блока (или перед ним) не должен помечать чужие строки как наши,
+    /// а незакрытый чужой маркер внутри нашего блока не должен разрывать наш блок.
+    /// </summary>
+    [Fact]
+    public void Orphan_begin_markers_do_not_claim_foreign_lines_or_break_our_block()
+    {
+        File.WriteAllText(_file, """
+            # >>> netzapret begin >>>
+            1.1.1.1 foreign-above.example
+            # >>> netzapret begin >>>
+            83.217.211.149 claude.ai
+            # >>> stray-unclosed >>>
+            157.240.245.174 instagram.com # nz:desync
+            # <<< netzapret end <<<
+            # >>> netzapret begin >>>
+            2.2.2.2 foreign-below.example
+            """);
+
+        var rows = HostsTable.Read(_file);
+
+        Assert.Null(rows.Single(r => r.Name == "foreign-above.example").Source);
+        Assert.False(rows.Single(r => r.Name == "foreign-above.example").Ours);
+
+        Assert.Equal(HostsTable.OurSource, rows.Single(r => r.Name == "claude.ai").Source);
+        Assert.True(rows.Single(r => r.Name == "claude.ai").Ours);
+        Assert.Equal(HostsTable.OurSource, rows.Single(r => r.Name == "instagram.com").Source);
+        Assert.True(rows.Single(r => r.Name == "instagram.com").Ours);
+
+        Assert.Null(rows.Single(r => r.Name == "foreign-below.example").Source);
+        Assert.False(rows.Single(r => r.Name == "foreign-below.example").Ours);
+
+        // HostsEditor.Pins также видит обе наши записи несмотря на незакрытый # >>> внутри блока.
+        var pins = HostsEditor.Pins(_file);
+        Assert.Contains("claude.ai", pins.Keys);
+        Assert.Contains("instagram.com", pins.Keys);
+        Assert.DoesNotContain("foreign-below.example", pins.Keys);
+    }
+
+    /// <summary>
+    /// Отчёт NZ-9CE964 (31.12): запись и снятие пинов в <see cref="HostsEditor"/>
+    /// подчищают бесхозные маркеры NetZapret вне блока, не трогая чужие строки и чужие блоки.
+    /// </summary>
+    [Fact]
+    public void Pin_and_unpin_clean_orphan_our_markers_without_touching_foreign_lines()
+    {
+        File.WriteAllText(_file, """
+            # >>> netzapret begin >>>
+            83.217.211.149 claude.ai
+            # <<< netzapret end <<<
+            # >>> netzapret begin >>>
+            # >>> zapretgui:hosts managed begin >>>
+            5.5.5.5 foreign.example
+            # <<< zapretgui:hosts managed end <<<
+            """);
+
+        HostsEditor.Pin(new Dictionary<string, string> { ["new.example"] = "1.2.3.4" }, _file);
+
+        var afterPin = File.ReadAllLines(_file);
+        Assert.Equal(1, afterPin.Count(l => l.Trim() == HostsEditor.BlockBegin));
+        Assert.Equal(1, afterPin.Count(l => l.Trim() == HostsEditor.BlockEnd));
+        Assert.Contains(afterPin, l => l.Contains("5.5.5.5 foreign.example"));
+        Assert.Contains(afterPin, l => l.Contains("zapretgui:hosts managed begin"));
+
+        HostsEditor.Unpin(["claude.ai", "new.example"], _file);
+
+        var afterUnpin = File.ReadAllLines(_file);
+        Assert.DoesNotContain(afterUnpin, l => l.Trim() == HostsEditor.BlockBegin);
+        Assert.DoesNotContain(afterUnpin, l => l.Trim() == HostsEditor.BlockEnd);
+        Assert.Contains(afterUnpin, l => l.Contains("5.5.5.5 foreign.example"));
+    }
 }

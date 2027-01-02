@@ -472,6 +472,7 @@ public abstract class SupervisedService : IDisposable
             StartOutputPump(EngineProcess.StandardOutput),
             StartOutputPump(EngineProcess.StandardError),
         };
+        _outputPumps = pumps;
 
         StartedAt = DateTimeOffset.Now;
         StartedAtTicks = Stopwatch.GetTimestamp();
@@ -704,6 +705,7 @@ public abstract class SupervisedService : IDisposable
         }
         finally
         {
+            _outputPumps = null;
             EngineProcess?.Dispose();
             EngineProcess = null;
             StartedAt = null;
@@ -848,6 +850,32 @@ public abstract class SupervisedService : IDisposable
     /// не вылечить (например, застрявший в памяти ядра драйвер Wintun или WinDivert).
     /// </summary>
     public bool PermanentStartFailure { get; private set; }
+
+    /// <summary>Насосы чтения stdout/stderr текущего процесса — дожидаемся их при неожиданном падении.</summary>
+    private Task[]? _outputPumps;
+
+    /// <summary>
+    /// Дожидается дочитки stdout/stderr уже завершившегося процесса (до 500 мс), чтобы последние
+    /// строки (<c>FATAL</c>, стек Go-паники) успели попасть в журнал и в <see cref="_fatal"/>
+    /// до диагностики и перезапуска (отчёт NZ-C0CECD, 02.01).
+    /// </summary>
+    internal async Task DrainOutputAsync(CancellationToken cancellationToken)
+    {
+        var pumps = Interlocked.Exchange(ref _outputPumps, null);
+        if (pumps is null)
+            return;
+
+        try
+        {
+            await Task.WhenAll(pumps).WaitAsync(TimeSpan.FromMilliseconds(500), cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+        }
+    }
 
     private Task StartOutputPump(StreamReader reader) =>
         Task.Run(async () =>
@@ -1119,6 +1147,12 @@ public sealed class SingBoxService : SupervisedService
     /// <summary>При полном отказе прямых DNS-проб контрольные узлы интернета тоже не ответили по TCP (отчёт NZ-DA0B43, 24.12).</summary>
     private bool _dnsNoInternet;
 
+    /// <summary>Российские контрольные узлы отвечают, а зарубежные молчат при зарубежных резолверах (отчёт NZ-F20869, 31.12).</summary>
+    private bool _dnsForeignBlocked;
+
+    /// <summary>Итог последней контрольной пробы прямого интернета для записи в журнал sing-box.</summary>
+    private DnsUpstream.DirectInternetState? _lastInternetProbe;
+
     /// <summary>Имя поднятого рядом чужого VPN-туннеля при полном отказе прямых DNS-проб (отчёт NZ-0B7883, 25.12).</summary>
     private string? _dnsForeignTunnel;
 
@@ -1181,6 +1215,7 @@ public sealed class SingBoxService : SupervisedService
     internal Func<CancellationToken, Task<bool>>? ProbeSpareDnsAsync { get; init; }
     internal Func<CancellationToken, Task<DnsUpstream.DirectProbeResult>>? ProbeSpareDnsReasonAsync { get; init; }
     internal Func<CancellationToken, Task<bool>>? ProbeInternetAsync { get; init; }
+    internal Func<CancellationToken, Task<DnsUpstream.DirectInternetState>>? ProbeInternetStateAsync { get; init; }
     internal Func<int, CancellationToken, Task<bool>>? ProbeTrafficAsync { get; init; }
 
     internal void MarkWarmForTest() => _warm = true;
@@ -1267,6 +1302,8 @@ public sealed class SingBoxService : SupervisedService
             _spareOk = false;
             _dnsBlockedByFirewall = false;
             _dnsNoInternet = false;
+            _dnsForeignBlocked = false;
+            _lastInternetProbe = null;
             _dnsForeignTunnel = null;
             _lastPrimaryDnsFailure = null;
             _lastSpareDnsFailure = null;
@@ -1554,6 +1591,8 @@ public sealed class SingBoxService : SupervisedService
                 _networkReturnDnsSuppressNoted = false;
                 _dnsBlockedByFirewall = false;
                 _dnsNoInternet = false;
+                _dnsForeignBlocked = false;
+                _lastInternetProbe = null;
                 _dnsForeignTunnel = null;
                 _lastPrimaryDnsFailure = primaryFailure;
                 _lastSpareDnsFailure = spareFailure;
@@ -1620,23 +1659,34 @@ public sealed class SingBoxService : SupervisedService
             if (_dnsBlockedByFirewall)
             {
                 _dnsNoInternet = false;
+                _dnsForeignBlocked = false;
+                _lastInternetProbe = null;
                 _dnsForeignTunnel = null;
             }
             else
             {
-                if (ProbeInternetAsync is not null)
-                    _dnsNoInternet = !await ProbeInternetAsync(cancellationToken).ConfigureAwait(false);
+                DnsUpstream.DirectInternetState? internetState = null;
+
+                if (ProbeInternetStateAsync is not null)
+                    internetState = await ProbeInternetStateAsync(cancellationToken).ConfigureAwait(false);
+                else if (ProbeInternetAsync is not null)
+                    internetState = await ProbeInternetAsync(cancellationToken).ConfigureAwait(false)
+                        ? DnsUpstream.DirectInternetState.Full
+                        : DnsUpstream.DirectInternetState.Offline;
                 else if (!hasMockedDnsProbes)
-                    // Перед объявлением DnsDown убеждаемся, что на машине вообще есть прямой выход
-                    // в интернет (иначе это обрыв сети/Wi-Fi, а не поломка выбранного резолвера — NZ-DA0B43, 24.12).
-                    _dnsNoInternet = !await DnsUpstream.IsDirectInternetReachableAsync(cancellationToken).ConfigureAwait(false);
-                else
-                    _dnsNoInternet = false;
+                    // Перед объявлением DnsDown проверяем российские и зарубежные контрольные узлы по TCP:
+                    // отличаем полный обрыв сети (NZ-DA0B43) и «белые списки» (NZ-F20869) от поломки резолвера.
+                    internetState = await DnsUpstream.ProbeDirectInternetAsync(cancellationToken).ConfigureAwait(false);
 
                 if (IsSuspended || run != _run)
                     return false;
 
-                _dnsForeignTunnel = _dnsNoInternet
+                _lastInternetProbe = internetState;
+                _dnsNoInternet = internetState == DnsUpstream.DirectInternetState.Offline;
+                _dnsForeignBlocked = internetState == DnsUpstream.DirectInternetState.DomesticOnly
+                    && AreConfiguredDirectResolversForeign();
+
+                _dnsForeignTunnel = (_dnsNoInternet || _dnsForeignBlocked)
                     ? null
                     : DetectForeignTunnelForDns(hasMockedDnsProbes);
             }
@@ -1659,6 +1709,8 @@ public sealed class SingBoxService : SupervisedService
         _networkReturnDnsSuppressNoted = false;
         _dnsBlockedByFirewall = false;
         _dnsNoInternet = false;
+        _dnsForeignBlocked = false;
+        _lastInternetProbe = null;
         _dnsForeignTunnel = null;
         _lastPrimaryDnsFailure = null;
         _lastSpareDnsFailure = null;
@@ -1963,7 +2015,21 @@ public sealed class SingBoxService : SupervisedService
             && string.Equals(deferredCachedMode, clashMode, StringComparison.OrdinalIgnoreCase)
             ? $" (режим «{deferredCachedMode}» из кэша сохранён)"
             : string.Empty;
-        return prefix + DnsLadder.Notice(step, Primary, SpareWords, _dnsBlockedByFirewall, _dnsNoInternet, _dnsForeignTunnel) + kept + detail + modeTag + ".";
+        return prefix + DnsLadder.Notice(step, Primary, SpareWords, _dnsBlockedByFirewall, _dnsNoInternet, _dnsForeignTunnel, _dnsForeignBlocked) + kept + detail + modeTag + ".";
+    }
+
+    private bool AreConfiguredDirectResolversForeign()
+    {
+        if (_directDns is not { } upstream)
+            return false;
+
+        if (DnsSurvey.ByAddress(upstream.Server)?.IsRussian == true)
+            return false;
+
+        if (upstream.Spare is { } spare && DnsSurvey.ByAddress(spare.Server)?.IsRussian == true)
+            return false;
+
+        return true;
     }
 
     private string? DetectForeignTunnelForDns(bool hasMockedDnsProbes)
@@ -1987,13 +2053,23 @@ public sealed class SingBoxService : SupervisedService
     {
         if (step == DnsLadder.Step.None)
         {
-            if (_lastPrimaryDnsFailure is { Length: > 0 } p && _lastSpareDnsFailure is { Length: > 0 } s)
-                return $" (основной: {p}, запасной: {s})";
-            if (_lastPrimaryDnsFailure is { Length: > 0 } pOnly)
-                return $" (основной: {pOnly})";
-            if (_lastSpareDnsFailure is { Length: > 0 } sOnly)
-                return $" (запасной: {sOnly})";
-            return string.Empty;
+            var parts = new List<string>(3);
+            if (_lastPrimaryDnsFailure is { Length: > 0 } p)
+                parts.Add($"основной: {p}");
+            if (_lastSpareDnsFailure is { Length: > 0 } s)
+                parts.Add($"запасной: {s}");
+            if (_lastInternetProbe is { } net)
+            {
+                var probeText = net switch
+                {
+                    DnsUpstream.DirectInternetState.Offline => "РФ=нет, зарубеж=нет",
+                    DnsUpstream.DirectInternetState.DomesticOnly => "РФ=да, зарубеж=нет",
+                    _ => "зарубеж=да",
+                };
+                parts.Add($"контроль сети: {probeText}");
+            }
+
+            return parts.Count > 0 ? $" ({string.Join(", ", parts)})" : string.Empty;
         }
 
         return _lastPrimaryDnsFailure is { Length: > 0 } reason ? $" (проба: {reason})" : string.Empty;
@@ -2005,7 +2081,7 @@ public sealed class SingBoxService : SupervisedService
     /// </summary>
     private void ShowDns(DnsLadder.Step step)
     {
-        DnsNotice = DnsLadder.Notice(step, Primary, SpareWords, _dnsBlockedByFirewall, _dnsNoInternet, _dnsForeignTunnel);
+        DnsNotice = DnsLadder.Notice(step, Primary, SpareWords, _dnsBlockedByFirewall, _dnsNoInternet, _dnsForeignTunnel, _dnsForeignBlocked);
         DnsDown = step == DnsLadder.Step.None;
 
         if (!DnsDown)
@@ -2540,6 +2616,8 @@ public sealed class SingBoxService : SupervisedService
         _dnsDownRecheckTicks = 0;
         _dnsBlockedByFirewall = false;
         _dnsNoInternet = false;
+        _dnsForeignBlocked = false;
+        _lastInternetProbe = null;
         _dnsForeignTunnel = null;
         _lastPrimaryDnsFailure = null;
         _lastSpareDnsFailure = null;
@@ -2669,6 +2747,12 @@ public sealed class SingBoxService : SupervisedService
     public override TimeSpan? ReadinessTimeout => TimeSpan.FromSeconds(40);
 
     public override IReadOnlyList<string> EngineProcessNames => ["sing-box"];
+
+    protected override bool IsFailureLine(string line) =>
+        base.IsFailureLine(line)
+        || line.StartsWith("panic:", StringComparison.Ordinal)
+        || line.StartsWith("fatal error:", StringComparison.Ordinal)
+        || line.StartsWith("Exception 0x", StringComparison.OrdinalIgnoreCase);
 
     public override string? ValidatePrerequisites()
     {

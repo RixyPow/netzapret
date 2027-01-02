@@ -314,4 +314,46 @@ public sealed class DnsSpareTests
         // Ручной выбор запасного не перебивается автовыбором.
         Assert.Equal("94.140.14.14", DnsSpare.For("77.88.8.8", "94.140.14.14", mgts, now).TlsAddress);
     }
+
+    /// <summary>
+    /// Отчёт NZ-F20869 (31.12): при недоступности зарубежных контрольных IP и живых российских
+    /// («белые списки» / сбой зарубежного канала) DnsLadder выдаёт [NZ-FOREIGN-BLOCKED] с советом
+    /// выбрать российский DoH, Doctor не добавляет повторный совет, а ProblemDetector не дёргает тост отчёта.
+    /// </summary>
+    [Fact]
+    public void ForeignBlockedDnsDownExplainsWhitelistAndSkipsReportToast()
+    {
+        var notice = DnsLadder.Notice(
+            DnsLadder.Step.None,
+            "Google (8.8.4.4)",
+            "Cloudflare (1.1.1.1)",
+            foreignBlocked: true);
+
+        Assert.NotNull(notice);
+        Assert.Contains(DnsLadder.ForeignBlockedCode, notice);
+        Assert.Contains("77.88.8.8", notice);
+        Assert.Contains("белые списки", notice);
+
+        var (title, advice) = EngineErrors.DescribeKnownCode(DnsLadder.ForeignBlockedCode);
+        Assert.Contains("белые списки", title, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("77.88.8.8", advice, StringComparison.OrdinalIgnoreCase);
+
+        var state = new SupervisorState
+        {
+            SupervisorProcessId = Environment.ProcessId,
+            StartedAt = DateTimeOffset.Now,
+            Services =
+            [
+                new ServiceState { Name = "sing-box", Health = ServiceHealth.Healthy, DnsNotice = notice, DnsDown = true },
+            ],
+        };
+
+        var check = Doctor.EngineDns(state);
+        Assert.NotNull(check);
+        Assert.Equal(DoctorLevel.Bad, check.Level);
+        Assert.False(check.OfferReport);
+        Assert.DoesNotContain("Выберите другой резолвер", check.Text);
+
+        Assert.Null(ProblemDetector.DetectFromState(state, supervisorAlive: true));
+    }
 }

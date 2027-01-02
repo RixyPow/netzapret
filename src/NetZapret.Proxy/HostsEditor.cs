@@ -331,7 +331,16 @@ public static class HostsEditor
             var (start, end) = FindBlock(content);
 
             if (start >= 0 && !Own(content, start, end).Any(l => (Split(l) ?? SplitDisabled(l)) is not null))
+            {
                 DropBlock(content, start, end);
+                int unused = 0;
+                RemoveOrphanBlockMarkers(content, keepStart: -1, keepEnd: -1, ref unused);
+            }
+            else if (start >= 0)
+            {
+                int unused = 0;
+                RemoveOrphanBlockMarkers(content, start, end, ref unused);
+            }
 
             Write(target, content);
             return (backup, removed);
@@ -1147,6 +1156,10 @@ public static class HostsEditor
 
         int place = at >= 0 ? at : HeaderLength(lines);
 
+        // Убираем случайные бесхозные маркеры нашего блока вне основного блока (отчёт NZ-9CE964, 31.12),
+        // не трогая ни одной чужой строки и чужих маркеров.
+        RemoveOrphanBlockMarkers(lines, keepStart: -1, keepEnd: -1, ref place);
+
         // Пустая строка после блока уже есть — вторую не добавляем, иначе
         // каждая перезапись на прежнем месте копила бы их по одной.
         if (place < lines.Count && lines[place].Trim().Length == 0)
@@ -1227,6 +1240,15 @@ public static class HostsEditor
 
             if (start >= 0)
                 DropBlock(lines, start, end);
+
+            int unused = 0;
+            RemoveOrphanBlockMarkers(lines, keepStart: -1, keepEnd: -1, ref unused);
+        }
+        else
+        {
+            (start, end) = FindBlock(lines);
+            int unused = 0;
+            RemoveOrphanBlockMarkers(lines, start, end, ref unused);
         }
 
         Write(target, lines);
@@ -1583,23 +1605,52 @@ public static class HostsEditor
     private static HashSet<int> NestedLines(IReadOnlyList<string> lines, int start, int end)
     {
         var result = new HashSet<int>();
-        int depth = 0;
+        var openStack = new Stack<int>();
 
         for (int i = start + 1; i < end; i++)
         {
             var text = lines[i].Trim();
 
             if (text.StartsWith("# >>>", StringComparison.Ordinal))
-                depth++;
-
-            if (depth > 0)
-                result.Add(i);
-
-            if (depth > 0 && text.StartsWith("# <<<", StringComparison.Ordinal))
-                depth--;
+            {
+                openStack.Push(i);
+            }
+            else if (openStack.Count > 0 && text.StartsWith("# <<<", StringComparison.Ordinal))
+            {
+                int from = openStack.Pop();
+                if (openStack.Count == 0)
+                {
+                    for (int k = from; k <= i; k++)
+                        result.Add(k);
+                }
+            }
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Убирает одиночные бесхозные строки <see cref="BlockBegin"/> / <see cref="BlockEnd"/>
+    /// за пределами действующего блока, сдвигая позицию вставки <paramref name="anchor"/>.
+    /// </summary>
+    private static void RemoveOrphanBlockMarkers(List<string> lines, int keepStart, int keepEnd, ref int anchor)
+    {
+        for (int i = lines.Count - 1; i >= 0; i--)
+        {
+            if (keepStart >= 0 && i >= keepStart && i <= keepEnd)
+                continue;
+
+            var text = lines[i].Trim().TrimStart('﻿');
+            if (!text.StartsWith(BlockBegin, StringComparison.Ordinal)
+                && !text.StartsWith(BlockEnd, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            lines.RemoveAt(i);
+            if (i < anchor)
+                anchor--;
+        }
     }
 
     /// <summary>Вложенные чужие блоки дословно, в прежнем порядке.</summary>
