@@ -233,8 +233,17 @@ public static class Doctor
 
     private static IReadOnlyList<DoctorCheck> Elevation()
     {
-        using var identity = WindowsIdentity.GetCurrent();
-        bool elevated = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        bool elevated;
+        if (OperatingSystem.IsWindows())
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            elevated = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        else
+        {
+            // На не-Windows WindowsIdentity недоступен; проверяем привилегии процесса через штатный API .NET.
+            elevated = Environment.IsPrivilegedProcess;
+        }
 
         return
         [

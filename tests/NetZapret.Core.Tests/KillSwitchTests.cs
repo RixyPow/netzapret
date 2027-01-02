@@ -148,6 +148,10 @@ public sealed class KillSwitchTests
     [Fact]
     public void Windows_accepts_the_rules_in_a_transaction_that_is_then_aborted()
     {
+        // Пробная транзакция WFP (fwpuclnt.dll) работает только на Windows.
+        if (!OperatingSystem.IsWindows())
+            return;
+
         var self = Environment.ProcessPath!;
         var rules = KillSwitch.Plan([self], TunV4, TunV6);
         var dnsRules = KillSwitch.PlanDns([self], TunV4, TunV6);
@@ -187,6 +191,10 @@ public sealed class KillSwitchTests
     [Fact]
     public void Resolve_app_id_blobs_adds_lowercased_variant_for_uppercase_cyrillic_path()
     {
+        // FwpmGetAppIdFromFileName0 (WFP) доступен только на Windows.
+        if (!OperatingSystem.IsWindows())
+            return;
+
         var asciiExe = Path.Combine(Environment.SystemDirectory, "cmd.exe");
         var asciiBlobs = KillSwitch.ResolveAppIdBlobs(asciiExe);
         Assert.Single(asciiBlobs);
@@ -222,6 +230,9 @@ public sealed class KillSwitchTests
 
     private static bool IsAdministrator()
     {
+        if (!OperatingSystem.IsWindows())
+            return false;
+
         using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
         return new System.Security.Principal.WindowsPrincipal(identity)
             .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);

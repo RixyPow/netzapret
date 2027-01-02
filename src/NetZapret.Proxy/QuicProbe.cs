@@ -154,15 +154,22 @@ public static class QuicProbe
         long? transportErrorCode,
         long? applicationErrorCode)
     {
-        if (error is QuicError.ConnectionTimeout or QuicError.ConnectionIdle)
-            return false;
+        // System.Net.Quic помечен SupportedOSPlatform для windows/linux/macos; явная
+        // проверка платформ закрывает CA1416 здесь, не распространяя атрибут на вызывающих.
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+        {
+            if (error is QuicError.ConnectionTimeout or QuicError.ConnectionIdle)
+                return false;
 
-        return error is QuicError.TransportError
-                or QuicError.ConnectionAborted
-                or QuicError.ConnectionRefused
-                or QuicError.VersionNegotiationError
-                or QuicError.StreamAborted
-            || transportErrorCode is not null
-            || applicationErrorCode is not null;
+            return error is QuicError.TransportError
+                    or QuicError.ConnectionAborted
+                    or QuicError.ConnectionRefused
+                    or QuicError.VersionNegotiationError
+                    or QuicError.StreamAborted
+                || transportErrorCode is not null
+                || applicationErrorCode is not null;
+        }
+
+        return false;
     }
 }

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Quic;
+using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Json;
 using NetZapret.Core;
@@ -430,7 +431,12 @@ public sealed class AuditWave2NetWinwsTests : IDisposable
         Assert.Null(EchRecord.PublicNameOf(BuildEchConfig(goodKey, goodSuites, ".example.com", [])));
     }
 
+    // System.Net.Quic в .NET 10 помечен SupportedOSPlatform для windows/linux/macos;
+    // атрибуты нужны на методе, чтобы CA1416 не срабатывал на аргументах [InlineData(QuicError.*)].
     [Theory]
+    [SupportedOSPlatform("windows")]
+    [SupportedOSPlatform("linux")]
+    [SupportedOSPlatform("macos")]
     [InlineData(QuicError.TransportError, null, null, true)]
     [InlineData(QuicError.ConnectionRefused, null, null, true)]
     [InlineData(QuicError.ConnectionAborted, null, null, true)]
@@ -449,6 +455,9 @@ public sealed class AuditWave2NetWinwsTests : IDisposable
         long? appCode,
         bool expected)
     {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
+            return;
+
         Assert.Equal(expected, QuicProbe.IsPeerRejection(error, transportCode, appCode));
     }
 

@@ -70,6 +70,10 @@ public static class VanguardScan
     /// <summary>Проверяет текущее состояние Riot Vanguard на машине.</summary>
     public static VanguardState Detect()
     {
+        // Античит ядра Riot Vanguard (vgk.sys / vgc.exe) работает только на Windows.
+        if (!OperatingSystem.IsWindows())
+            return new VanguardState(GameRunning: false, GameProcess: null, ServiceRunning: false, DriverInstalled: false);
+
         var names = ProcessSnapshot.TryList(out var all)
             ? all.Select(p => p.Name).ToList()
             : [];
@@ -114,6 +118,9 @@ public static class VanguardScan
 
     private static bool IsDriverRegistered()
     {
+        if (!OperatingSystem.IsWindows())
+            return false;
+
         try
         {
             using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\vgk");

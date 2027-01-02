@@ -707,6 +707,10 @@ public static class InstalledPrograms
 
     private static string? FindSteamRoot()
     {
+        // Поиск корневой папки Steam через реестр и ProgramFilesX86 специфичен для Windows.
+        if (!OperatingSystem.IsWindows())
+            return null;
+
         try
         {
             using var hkcu = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam");
@@ -806,6 +810,10 @@ public static class InstalledPrograms
 
     private static IReadOnlyList<DiscoveredProgram> ScanUninstallRegistry()
     {
+        // Ветки Uninstall в реестре существуют только на Windows.
+        if (!OperatingSystem.IsWindows())
+            return [];
+
         var results = new List<DiscoveredProgram>();
         var windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
 
@@ -929,6 +937,10 @@ public static class InstalledPrograms
     /// <summary>Разрешает целевой путь ярлыка Windows (<c>.lnk</c>) через COM <c>IShellLinkW</c>.</summary>
     internal static string? ResolveShortcutTarget(string lnkPath)
     {
+        // Ярлыки .lnk и COM IShellLinkW доступны только на Windows.
+        if (!OperatingSystem.IsWindows())
+            return null;
+
         object? com = null;
         try
         {

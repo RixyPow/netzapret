@@ -58,7 +58,9 @@ public static class DnsCrypt
 
     /// <summary>Где движок лежит в поставке.</summary>
     public static string Executable(string? baseDirectory = null) =>
-        Path.Combine(ShippedDirectory(baseDirectory), ProcessName + ".exe");
+        Path.Combine(
+            ShippedDirectory(baseDirectory),
+            OperatingSystem.IsWindows() ? ProcessName + ".exe" : ProcessName);
 
     /// <summary>Папка движка: там же списки серверов, которыми он стартует.</summary>
     public static string ShippedDirectory(string? baseDirectory = null) =>

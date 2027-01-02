@@ -294,6 +294,9 @@ public static class NetworkSnapshot
     /// </remarks>
     private static IEnumerable<string> WinDivertDrivers()
     {
+        if (!OperatingSystem.IsWindows())
+            return ["только на Windows"];
+
         var scm = OpenSCManagerW(null, null, ScManagerConnect);
 
         if (scm == IntPtr.Zero)
@@ -346,6 +349,9 @@ public static class NetworkSnapshot
     /// </summary>
     private static IEnumerable<string> WintunDevices()
     {
+        if (!OperatingSystem.IsWindows())
+            return ["только на Windows"];
+
         var lines = new List<string>();
 
         var scm = OpenSCManagerW(null, null, ScManagerConnect);

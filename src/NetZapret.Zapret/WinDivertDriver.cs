@@ -508,6 +508,11 @@ public static class WinDivertDriver
     /// </summary>
     public static async Task<UnloadResult> TryUnloadDetailedAsync(CancellationToken cancellationToken)
     {
+        // Драйвер перехвата WinDivert существует только в Windows: на других ОС
+        // не опрашиваем процессы, реестр служб и sc.exe.
+        if (!OperatingSystem.IsWindows())
+            return new UnloadResult(false, "Драйвер перехвата WinDivert используется только в Windows.");
+
         // Движок, которого только что погасили, может ещё завершаться:
         // убит супервизор вместе с деревом, а ждали только его самого.
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
@@ -612,6 +617,10 @@ public static class WinDivertDriver
     /// <summary>Путь драйвера службы из реестра (только чтение); <c>null</c> — службы нет.</summary>
     private static string? ImagePath(string service)
     {
+        // Реестр служб существует только в Windows; проверка закрывает CA1416.
+        if (!OperatingSystem.IsWindows())
+            return null;
+
         try
         {
             using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{service}");
@@ -757,6 +766,9 @@ public static class WinDivertDriver
 
     private static List<string> Running()
     {
+        if (!OperatingSystem.IsWindows())
+            return [];
+
         if (!Core.ProcessSnapshot.TryList(out var processes))
         {
             // Перечисление могло отказать — тогда не выгружаем вслепую.
@@ -785,6 +797,10 @@ public static class WinDivertDriver
 
     private static async Task<(int Code, string Output)> ScAsync(string[] arguments, CancellationToken cancellationToken)
     {
+        // Утилита управления службами sc.exe существует только в Windows.
+        if (!OperatingSystem.IsWindows())
+            return (-1, "sc.exe доступен только в Windows");
+
         var start = new ProcessStartInfo
         {
             FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "sc.exe"),

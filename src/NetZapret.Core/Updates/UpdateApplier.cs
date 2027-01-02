@@ -432,6 +432,10 @@ public sealed class UpdateApplier
     /// </summary>
     private static bool IsOurDriverService(string serviceName, string targetRoot)
     {
+        // Службы драйверов ядра (.sys) в реестре существуют только на Windows.
+        if (!OperatingSystem.IsWindows())
+            return false;
+
         try
         {
             using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{serviceName}");

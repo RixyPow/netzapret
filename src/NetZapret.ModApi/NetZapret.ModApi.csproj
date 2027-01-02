@@ -13,6 +13,7 @@
     FileVersion и InformationalVersion по-прежнему приходят из Directory.Build.props.
   -->
   <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <AssemblyVersion>1.0.0.0</AssemblyVersion>
     <UseWPF>true</UseWPF>
     <InvariantGlobalization>false</InvariantGlobalization>

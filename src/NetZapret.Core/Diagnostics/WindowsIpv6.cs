@@ -54,6 +54,11 @@ public static class WindowsIpv6
     /// <summary>Выключен ли IPv6 в реестре Windows для адаптеров вроде нашего TUN.</summary>
     public static bool Disabled()
     {
+        // Параметр DisabledComponents живёт в реестре Windows; на других ОС системного
+        // запрета через реестр нет (состояние активных адаптеров проверяется отдельно).
+        if (!OperatingSystem.IsWindows())
+            return false;
+
         try
         {
             using var key = Registry.LocalMachine.OpenSubKey(Key);

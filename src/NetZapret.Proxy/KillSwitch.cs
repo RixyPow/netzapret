@@ -147,11 +147,13 @@ public sealed class KillSwitch : IDisposable
 
     /// <summary>Ставит правила; не вышло — исключение, и не стоит ни одно.</summary>
     /// <exception cref="InvalidOperationException">WFP отказал; в тексте — шаг и код.</exception>
+    /// <exception cref="PlatformNotSupportedException">Запуск вне Windows.</exception>
     public static KillSwitch Engage(IReadOnlyList<KillSwitchRule> rules) =>
         Apply(rules, commit: true, "NetZapret kill switch", "Блокирует трафик мимо туннеля, пока работают движки NetZapret.");
 
     /// <summary>Ставит правила защиты от утечки DNS (только порт 53 мимо TUN).</summary>
     /// <exception cref="InvalidOperationException">WFP отказал; в тексте — шаг и код.</exception>
+    /// <exception cref="PlatformNotSupportedException">Запуск вне Windows.</exception>
     public static KillSwitch EngageDns(IReadOnlyList<KillSwitchRule> rules) =>
         Apply(rules, commit: true, "NetZapret DNS guard", "Блокирует запросы DNS (порт 53) мимо туннеля, пока работает движок NetZapret.");
 
@@ -169,6 +171,10 @@ public sealed class KillSwitch : IDisposable
 
     private static KillSwitch Apply(IReadOnlyList<KillSwitchRule> rules, bool commit, string title, string description)
     {
+        // Фильтры kill switch и защиты DNS работают через Windows Filtering Platform (fwpuclnt.dll).
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Фильтры kill switch (WFP) поддерживаются только в Windows.");
+
         using var memory = new Unmanaged();
 
         var session = new Native.Session
@@ -279,6 +285,10 @@ public sealed class KillSwitch : IDisposable
     /// </remarks>
     internal static IReadOnlyList<byte[]> ResolveAppIdBlobs(string path)
     {
+        // FwpmGetAppIdFromFileName0 принадлежит fwpuclnt.dll и существует только в Windows.
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Определение ALE_APP_ID через WFP (fwpuclnt.dll) поддерживается только в Windows.");
+
         Check(Native.FwpmGetAppIdFromFileName0(path, out var ptr), "найти программу " + path);
         if (ptr == IntPtr.Zero)
             throw new InvalidOperationException($"kill switch: пустой указатель идентификатора программы {path}");
@@ -331,7 +341,7 @@ public sealed class KillSwitch : IDisposable
     {
         var engine = Interlocked.Exchange(ref _engine, IntPtr.Zero);
 
-        if (engine != IntPtr.Zero)
+        if (engine != IntPtr.Zero && OperatingSystem.IsWindows())
             Native.FwpmEngineClose0(engine);
     }
 

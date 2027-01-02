@@ -9,6 +9,7 @@
     тот же запрет на сборку не под x64, та же детерминированность.
   -->
   <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <OutputType>WinExe</OutputType>
     <UseWPF>true</UseWPF>
     <StartupObject>NetZapret.Gui.Program</StartupObject>

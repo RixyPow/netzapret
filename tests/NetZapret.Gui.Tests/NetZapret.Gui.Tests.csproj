@@ -9,6 +9,7 @@
     Собирается вместе с окном, из gui\NetZapret.Gui.sln.
   -->
   <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <IsPackable>false</IsPackable>
 
     <!--

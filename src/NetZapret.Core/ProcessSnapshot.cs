@@ -1,13 +1,17 @@
 using System.Buffers;
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text;
+using NetZapret.Core.Platform;
 
 namespace NetZapret.Core;
 
 /// <summary>
-/// Лёгкий снимок запущенных процессов (PID и имя без <c>.exe</c>) через
-/// <c>CreateToolhelp32Snapshot</c> — без создания сотен обёрток <see cref="Process"/>
-/// и их системных дескрипторов при каждом опросе.
+/// Лёгкий снимок запущенных процессов (PID и имя без расширения) — на Windows через
+/// <c>CreateToolhelp32Snapshot</c>, на Linux через <c>/proc</c> (без создания сотен обёрток
+/// <see cref="Process"/> и их системных дескрипторов при каждом опросе), с возможностью
+/// переопределения через <see cref="PlatformServices.Process"/>.
 /// </summary>
 public static class ProcessSnapshot
 {
@@ -85,12 +89,30 @@ public static class ProcessSnapshot
         out uint returnLength);
 
     /// <summary>
-    /// Возвращает полный путь к исполняемому файлу процесса по PID (Windows),
+    /// Возвращает полный путь к исполняемому файлу процесса по PID (Windows Win32,
+    /// Linux <c>/proc/&lt;pid&gt;/exe</c> или <see cref="PlatformServices.Process"/>),
     /// либо <c>null</c>, если процесс недоступен или уже завершился.
     /// </summary>
     public static string? TryGetExecutablePath(int pid)
     {
-        if (!OperatingSystem.IsWindows() || pid <= 0)
+        if (pid <= 0)
+            return null;
+
+        if (PlatformServices.Process is { } platform)
+            return platform.TryGetExecutablePath(pid);
+
+        if (OperatingSystem.IsWindows())
+            return TryGetExecutablePathWindows(pid);
+
+        if (OperatingSystem.IsLinux())
+            return TryGetExecutablePathLinux(pid);
+
+        return null;
+    }
+
+    private static string? TryGetExecutablePathWindows(int pid)
+    {
+        if (!OperatingSystem.IsWindows())
             return null;
 
         var handle = OpenProcess(ProcessQueryLimitedInformation, bInheritHandle: false, unchecked((uint)pid));
@@ -128,14 +150,46 @@ public static class ProcessSnapshot
         }
     }
 
+    private static string? TryGetExecutablePathLinux(int pid)
+    {
+        try
+        {
+            var target = File.ResolveLinkTarget($"/proc/{pid}/exe", returnFinalTarget: true);
+            return string.IsNullOrWhiteSpace(target?.FullName) ? null : target.FullName;
+        }
+        catch (Exception)
+        {
+            // Процесс завершился, это поток ядра либо не хватает прав на чтение /proc/<pid>/exe.
+            return null;
+        }
+    }
+
     /// <summary>
-    /// Возвращает командную строку процесса по PID через <c>NtQueryInformationProcess</c>
-    /// (<c>ProcessCommandLineInformation</c>, Windows 8.1+ — не требует <c>PROCESS_VM_READ</c>),
-    /// либо <c>null</c>, если процесс недоступен или уже завершился.
+    /// Возвращает командную строку процесса по PID: на Windows через <c>NtQueryInformationProcess</c>
+    /// (<c>ProcessCommandLineInformation</c>, без <c>PROCESS_VM_READ</c>), на Linux через
+    /// <c>/proc/&lt;pid&gt;/cmdline</c>, либо через <see cref="PlatformServices.Process"/>;
+    /// возвращает <c>null</c>, если процесс недоступен или уже завершился.
     /// </summary>
     public static string? TryGetCommandLine(int pid)
     {
-        if (!OperatingSystem.IsWindows() || pid <= 0)
+        if (pid <= 0)
+            return null;
+
+        if (PlatformServices.Process is { } platform)
+            return platform.TryGetCommandLine(pid);
+
+        if (OperatingSystem.IsWindows())
+            return TryGetCommandLineWindows(pid);
+
+        if (OperatingSystem.IsLinux())
+            return TryGetCommandLineLinux(pid);
+
+        return null;
+    }
+
+    private static string? TryGetCommandLineWindows(int pid)
+    {
+        if (!OperatingSystem.IsWindows())
             return null;
 
         var handle = OpenProcess(ProcessQueryLimitedInformation, bInheritHandle: false, unchecked((uint)pid));
@@ -191,13 +245,90 @@ public static class ProcessSnapshot
         }
     }
 
+    private static string? TryGetCommandLineLinux(int pid)
+    {
+        try
+        {
+            // Файлы procfs отдают st_size == 0, поэтому читаем потоком до EOF с верхним
+            // порогом 1 МБ (как в Windows-ветке), чтобы аномальный argv не раздул память.
+            const int maxBytes = 1024 * 1024;
+            using var stream = new FileStream(
+                $"/proc/{pid}/cmdline",
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            using var buffer = new MemoryStream(256);
+
+            var chunk = ArrayPool<byte>.Shared.Rent(4096);
+            try
+            {
+                int total = 0;
+                int read;
+                while (total < maxBytes
+                    && (read = stream.Read(chunk, 0, Math.Min(chunk.Length, maxBytes - total))) > 0)
+                {
+                    buffer.Write(chunk, 0, read);
+                    total += read;
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(chunk);
+            }
+
+            return ParseProcCmdline(buffer.ToArray());
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     /// <summary>
-    /// Снимает список процессов; при недоступности <c>CreateToolhelp32Snapshot</c>
-    /// падает на <see cref="Process.GetProcesses()"/>.
+    /// Разбирает сырое содержимое <c>/proc/&lt;pid&gt;/cmdline</c> Linux (аргументы через NUL-байт)
+    /// в одну командную строку; аргументы с пробелами берутся в кавычки, чтобы разборщики
+    /// аргументов не разрывали пути с пробелами.
+    /// </summary>
+    internal static string? ParseProcCmdline(byte[] raw)
+    {
+        if (raw is null || raw.Length == 0)
+            return null;
+
+        var parts = new List<string>();
+        int start = 0;
+
+        for (int i = 0; i <= raw.Length; i++)
+        {
+            if (i < raw.Length && raw[i] != 0)
+                continue;
+
+            int length = i - start;
+            if (length > 0)
+            {
+                var arg = Encoding.UTF8.GetString(raw, start, length);
+                parts.Add(arg.Any(char.IsWhiteSpace) ? $"\"{arg.Replace("\"", "\\\"")}\"" : arg);
+            }
+
+            start = i + 1;
+        }
+
+        return parts.Count == 0 ? null : string.Join(' ', parts);
+    }
+
+    /// <summary>
+    /// Снимает список процессов: через <see cref="PlatformServices.Process"/>,
+    /// <c>CreateToolhelp32Snapshot</c> (Windows), <c>/proc</c> (Linux) или запасной
+    /// <see cref="Process.GetProcesses()"/>.
     /// </summary>
     public static IReadOnlyList<ProcessEntry> List()
     {
+        if (PlatformServices.Process is { } platform)
+            return platform.ListProcesses();
+
         if (TryToolhelp(out var entries))
+            return entries;
+
+        if (TryProcFs(out entries))
             return entries;
 
         return FromManagedProcesses();
@@ -208,7 +339,24 @@ public static class ProcessSnapshot
     /// </summary>
     public static bool TryList(out IReadOnlyList<ProcessEntry> entries)
     {
+        if (PlatformServices.Process is { } platform)
+        {
+            try
+            {
+                entries = platform.ListProcesses();
+                return true;
+            }
+            catch (Exception)
+            {
+                entries = [];
+                return false;
+            }
+        }
+
         if (TryToolhelp(out entries))
+            return true;
+
+        if (TryProcFs(out entries))
             return true;
 
         try
@@ -294,6 +442,48 @@ public static class ProcessSnapshot
         finally
         {
             CloseHandle(snapshot);
+        }
+    }
+
+    private static bool TryProcFs(out IReadOnlyList<ProcessEntry> entries)
+    {
+        if (!OperatingSystem.IsLinux() || !Directory.Exists("/proc"))
+        {
+            entries = [];
+            return false;
+        }
+
+        try
+        {
+            var result = new List<ProcessEntry>(128);
+
+            foreach (var dir in Directory.EnumerateDirectories("/proc"))
+            {
+                var segment = Path.GetFileName(dir);
+                if (!int.TryParse(segment, NumberStyles.None, CultureInfo.InvariantCulture, out int pid) || pid <= 0)
+                    continue;
+
+                try
+                {
+                    // /proc/<pid>/comm хранит имя процесса до 15 байт с переводом строки
+                    // и читается быстрее и мягче по правам, чем разрешение симлинка /exe.
+                    var comm = File.ReadAllText(Path.Combine(dir, "comm"), Encoding.UTF8).TrimEnd('\r', '\n');
+                    if (comm.Length > 0)
+                        result.Add(new ProcessEntry(pid, comm));
+                }
+                catch (Exception)
+                {
+                    // Процесс успел завершиться или скрыт настройкой hidepid.
+                }
+            }
+
+            entries = result;
+            return true;
+        }
+        catch (Exception)
+        {
+            entries = [];
+            return false;
         }
     }
 

@@ -232,6 +232,10 @@ public static class BrowserDns
 
     private static (string Mode, string? Template)? FromPolicy(string key)
     {
+        // Политики браузеров в реестре существуют только на Windows.
+        if (!OperatingSystem.IsWindows())
+            return null;
+
         foreach (var hive in new[] { Registry.LocalMachine, Registry.CurrentUser })
         {
             try

@@ -253,7 +253,7 @@ public static class EngineControl
 
         // DNS адаптеров Windows применяем перед сборкой конфига, чтобы SystemResolvers.Discover()
         // сразу увидел обновлённые адреса и завёл их в TUN синхронно с перезапуском.
-        if (settings.AdapterDns != AdapterDnsMode.Keep)
+        if (OperatingSystem.IsWindows() && settings.AdapterDns != AdapterDnsMode.Keep)
         {
             try
             {

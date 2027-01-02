@@ -30,6 +30,7 @@ namespace NetZapret.Supervisor;
 public static class ConsoleInterrupt
 {
     private const uint CtrlCEvent = 0;
+    private const int SigInt = 2;
 
     /// <summary>Одна консоль на процесс: два подсоединения разом невозможны.</summary>
     private static readonly SemaphoreSlim Gate = new(1, 1);
@@ -51,6 +52,9 @@ public static class ConsoleInterrupt
     /// </summary>
     public static async Task<StopResult> StopDetailedAsync(Process process, TimeSpan wait, CancellationToken cancellationToken)
     {
+        if (!OperatingSystem.IsWindows())
+            return await StopUnixAsync(process, wait, cancellationToken).ConfigureAwait(false);
+
         await Gate.WaitAsync(cancellationToken);
         var sw = Stopwatch.StartNew();
 
@@ -120,7 +124,65 @@ public static class ConsoleInterrupt
         }
     }
 
+    /// <summary>
+    /// Мягкая остановка дочернего процесса на не-Windows через POSIX <c>SIGINT</c>:
+    /// позволяет sing-box штатно закрыть кэш FakeIP без Win32-консоли.
+    /// </summary>
+    private static async Task<StopResult> StopUnixAsync(Process process, TimeSpan wait, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var sw = Stopwatch.StartNew();
+
+        try
+        {
+            if (process.HasExited)
+                return new StopResult(true, null, 0);
+
+            int pid = process.Id;
+
+            // В POSIX kill(0, sig) бьёт всю группу процессов, а kill(-1, sig) —
+            // все доступные процессы пользователя, поэтому допускаем только положительный PID.
+            if (pid <= 0)
+                return new StopResult(false, "некорректный PID процесса", (int)sw.ElapsedMilliseconds);
+
+            if (PosixKill(pid, SigInt) != 0)
+            {
+                int err = Marshal.GetLastPInvokeError();
+
+                if (process.HasExited)
+                    return new StopResult(true, null, (int)sw.ElapsedMilliseconds);
+
+                return new StopResult(false, $"kill(SIGINT) отказал (errno {err})", (int)sw.ElapsedMilliseconds);
+            }
+
+            try
+            {
+                await process.WaitForExitAsync(cancellationToken).WaitAsync(wait, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+            }
+
+            sw.Stop();
+            if (process.HasExited)
+                return new StopResult(true, null, (int)sw.ElapsedMilliseconds);
+
+            return new StopResult(false, $"не вышел за {wait.TotalSeconds:0.#} с", (int)sw.ElapsedMilliseconds);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return new StopResult(false, $"SIGINT недоступен: {ex.GetBaseException().Message}", (int)sw.ElapsedMilliseconds);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return new StopResult(false, ex.GetBaseException().Message, (int)sw.ElapsedMilliseconds);
+        }
+    }
+
     private delegate bool HandlerRoutine(uint controlType);
+
+    [DllImport("libc", EntryPoint = "kill", SetLastError = true)]
+    private static extern int PosixKill(int pid, int sig);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool AttachConsole(uint processId);

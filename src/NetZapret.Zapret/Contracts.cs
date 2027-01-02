@@ -36,7 +36,7 @@ public sealed record ZapretPaths
     /// </summary>
     /// <remarks>
     /// Подъём по каталогам нужен только разработчику: программа запускается
-    /// из <c>bin/Release/net8.0-windows</c>, а пресеты лежат в корне проекта.
+    /// из <c>bin/Release/net10.0</c>, а пресеты лежат в корне проекта.
     /// В поставке первая же проверка попадает в цель.
     /// </remarks>
     private static string FindPresetDirectory(string programDirectory)

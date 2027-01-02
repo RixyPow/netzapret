@@ -80,6 +80,9 @@ public sealed class EngineLoad
     /// </remarks>
     private static (TimeSpan Cpu, long Memory)? Read(int pid)
     {
+        if (!OperatingSystem.IsWindows())
+            return ReadPortable(pid);
+
         nint handle = OpenProcess(QueryLimitedInformation, false, pid);
 
         if (handle == 0)
@@ -105,6 +108,35 @@ public sealed class EngineLoad
         finally
         {
             CloseHandle(handle);
+        }
+    }
+
+    /// <summary>
+    /// Переносимый запасной путь для не-Windows, где нет Win32 <c>OpenProcess</c>
+    /// и <c>K32GetProcessMemoryInfo</c>.
+    /// </summary>
+    private static (TimeSpan Cpu, long Memory)? ReadPortable(int pid)
+    {
+        if (pid <= 0)
+            return null;
+
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            if (process.HasExited)
+                return null;
+
+            var cpu = process.TotalProcessorTime;
+            var memory = process.WorkingSet64;
+
+            if (process.HasExited)
+                return null;
+
+            return (cpu, memory);
+        }
+        catch (Exception)
+        {
+            return null;
         }
     }
 

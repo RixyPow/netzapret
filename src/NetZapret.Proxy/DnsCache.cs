@@ -25,6 +25,11 @@ public static class DnsCache
     /// <summary>Все имена кэша; пусто, если прочитать не вышло.</summary>
     public static IReadOnlyList<string> Names()
     {
+        // Кэш DNS через dnsapi.dll существует только в Windows — на других ОС
+        // сразу возвращаем пустой список, не вызывая P/Invoke.
+        if (!OperatingSystem.IsWindows())
+            return [];
+
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         try

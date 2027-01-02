@@ -42,6 +42,10 @@ public static class PinnedIcon
     /// <param name="notify">Известить оболочку; тесты — нет: проводник перерисовывал бы значки на каждом прогоне.</param>
     public static int Apply(byte[] ico, string exe, string iconFolder, string? pinnedFolder = null, bool notify = true)
     {
+        // Закреплённые ярлыки панели задач (.lnk) и shell32.dll существуют только на Windows.
+        if (!OperatingSystem.IsWindows())
+            return 0;
+
         var folder = pinnedFolder ?? PinnedFolder;
 
         if (!Directory.Exists(folder))
@@ -169,6 +173,9 @@ public static class PinnedIcon
     /// <summary>Ярлык для тестов: <paramref name="link"/> ведёт на <paramref name="target"/>.</summary>
     public static void CreateShortcut(string link, string target)
     {
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Ярлыки Windows (.lnk) поддерживаются только на Windows.");
+
         var shortcut = (IShellLinkW)new ShellLink();
         try
         {
@@ -184,6 +191,9 @@ public static class PinnedIcon
     /// <summary>Значок ярлыка — путь и номер.</summary>
     public static (string Path, int Index) IconOf(string link)
     {
+        if (!OperatingSystem.IsWindows())
+            return (string.Empty, 0);
+
         var shortcut = Load(link);
         try
         {
@@ -199,7 +209,8 @@ public static class PinnedIcon
 
     private static void Release(object? comObject)
     {
-        if (comObject is not null && Marshal.IsComObject(comObject))
+        // Освобождение COM-объекта поддерживается только на Windows (CA1416).
+        if (OperatingSystem.IsWindows() && comObject is not null && Marshal.IsComObject(comObject))
             Marshal.FinalReleaseComObject(comObject);
     }
 

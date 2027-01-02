@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using NetZapret.Core.Platform;
 
 namespace NetZapret.Proxy;
 
@@ -31,6 +32,9 @@ public static class SystemResolvers
     /// </remarks>
     public static IReadOnlyList<string> Discover()
     {
+        if (PlatformServices.Dns is { } platformDns)
+            return platformDns.DiscoverSystemResolvers();
+
         var result = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 

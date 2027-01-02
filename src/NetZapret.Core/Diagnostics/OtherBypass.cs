@@ -150,8 +150,13 @@ public static class OtherBypassScan
     /// здесь чужое. Остановленная сейчас служба всё равно в счёт: при следующем
     /// старте Windows она поднимется раньше нас.
     /// </remarks>
-    private static IEnumerable<(string Service, string Image)> AutoServices()
+    private static IReadOnlyList<(string Service, string Image)> AutoServices()
     {
+        // Ветка служб HKLM\SYSTEM\CurrentControlSet\Services существует только на Windows.
+        if (!OperatingSystem.IsWindows())
+            return [];
+
+        var result = new List<(string Service, string Image)>();
         RegistryKey? services = null;
 
         try
@@ -163,7 +168,7 @@ public static class OtherBypassScan
         }
 
         if (services is null)
-            yield break;
+            return result;
 
         using (services)
         {
@@ -184,8 +189,10 @@ public static class OtherBypassScan
                 }
 
                 if (auto && !string.IsNullOrWhiteSpace(image))
-                    yield return (name, image);
+                    result.Add((name, image));
             }
         }
+
+        return result;
     }
 }

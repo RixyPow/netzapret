@@ -163,6 +163,10 @@ public static class AdapterDns
     /// </remarks>
     private static IReadOnlyList<string> NameServers(string stack, string id)
     {
+        // Реестр служб Tcpip/Tcpip6 существует только в Windows; проверка закрывает CA1416.
+        if (!OperatingSystem.IsWindows())
+            return [];
+
         try
         {
             using var key = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{stack}\Parameters\Interfaces\{id}");
@@ -343,6 +347,10 @@ public static class AdapterDns
         if (mode == AdapterDnsMode.Keep)
             return AdapterDnsResult.Nothing;
 
+        // Смена DNS адаптеров через реестр и netsh.exe работает только в Windows.
+        if (!OperatingSystem.IsWindows())
+            return new AdapterDnsResult([], [], "Настройка DNS адаптеров поддерживается только в Windows.");
+
         IReadOnlyList<string> addresses = [];
         IReadOnlyList<string> addressesV6 = [];
 
@@ -386,6 +394,10 @@ public static class AdapterDns
 
     private static bool Elevated()
     {
+        // WindowsIdentity и WindowsPrincipal доступны только в Windows; проверка закрывает CA1416.
+        if (!OperatingSystem.IsWindows())
+            return false;
+
         using var identity = WindowsIdentity.GetCurrent();
 
         return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
@@ -393,6 +405,9 @@ public static class AdapterDns
 
     private static async Task<bool> NetshAsync(string[] arguments, CancellationToken cancellationToken)
     {
+        if (!OperatingSystem.IsWindows())
+            return false;
+
         try
         {
             var netsh = Path.Combine(Environment.SystemDirectory, "netsh.exe");

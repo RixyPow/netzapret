@@ -28,6 +28,11 @@ public sealed class ProcessJob : IDisposable
 
     public ProcessJob()
     {
+        // Объекты заданий (Job Objects) — механизм ядра Windows; на других ОС
+        // IsAvailable остаётся false, а Assign/Dispose безопасно ничего не делают.
+        if (!OperatingSystem.IsWindows())
+            return;
+
         var handle = CreateJobObjectW(IntPtr.Zero, null);
 
         if (handle == IntPtr.Zero)

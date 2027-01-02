@@ -191,7 +191,7 @@ function Deploy-ForkBinaries {
         [Parameter(Mandatory = $true)][string]$ForkPath,
         [Parameter(Mandatory = $true)][string]$Config
     )
-    $nzOut = Join-Path (Join-Path (Join-Path (Join-Path $ForkPath 'tools') 'nz') 'bin') (Join-Path $Config 'net10.0-windows')
+    $nzOut = Join-Path (Join-Path (Join-Path (Join-Path $ForkPath 'tools') 'nz') 'bin') (Join-Path $Config 'net10.0')
     $guiOut = Join-Path (Join-Path (Join-Path (Join-Path $ForkPath 'gui') 'NetZapret.Gui') 'bin') (Join-Path $Config 'net10.0-windows')
     $targetDir = Join-Path $ForkPath 'build'
 

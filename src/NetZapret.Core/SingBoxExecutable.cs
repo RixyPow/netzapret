@@ -11,12 +11,12 @@ namespace NetZapret.Core;
 /// </para>
 /// <para>
 /// Каталог <c>tools/</c>, наоборот, ищется с подъёмом вверх — в сборках разработки программа
-/// и тесты запускаются из <c>bin\Debug\net8.0-windows</c>, а движки лежат в корне репозитория.
+/// и тесты запускаются из <c>bin\Debug\net10.0</c>, а движки лежат в корне репозитория.
 /// </para>
 /// </remarks>
 public static class SingBoxExecutable
 {
-    private const string FileName = "sing-box.exe";
+    private static string FileName => OperatingSystem.IsWindows() ? "sing-box.exe" : "sing-box";
 
     /// <summary>Штатный путь поставки <c>engines\sing-box\sing-box.exe</c> рядом с программой.</summary>
     public static string Shipped(string? baseDirectory = null) =>

@@ -7,6 +7,7 @@
     контракт всегда берётся из самого NetZapret.exe, класть его в архив мода не нужно.
   -->
   <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
     <InvariantGlobalization>false</InvariantGlobalization>
     <EnableDynamicLoading>true</EnableDynamicLoading>

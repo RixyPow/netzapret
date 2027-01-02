@@ -95,6 +95,10 @@ public static class AutostartTask
     /// </remarks>
     public static string CurrentUserId()
     {
+        // WindowsIdentity и SID есть только на Windows; на других ОС возвращаем имя пользователя.
+        if (!OperatingSystem.IsWindows())
+            return Environment.UserName;
+
         using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
         return identity.User?.Value ?? Environment.UserName;
     }
@@ -158,6 +162,9 @@ public static class AutostartTask
     /// <summary>Регистрирует задачу. Требует прав администратора.</summary>
     public static (bool Ok, string Output) Install(AutostartOptions options)
     {
+        if (!OperatingSystem.IsWindows())
+            return (false, "автозапуск через планировщик заданий доступен только на Windows");
+
         var xmlPath = Path.Combine(Path.GetTempPath(), $"netzapret-task-{Guid.NewGuid():N}.xml");
 
         try
@@ -181,13 +188,18 @@ public static class AutostartTask
     }
 
     public static (bool Ok, string Output) Remove(string taskName) =>
-        RunSchtasks("/delete", "/tn", taskName, "/f");
+        OperatingSystem.IsWindows()
+            ? RunSchtasks("/delete", "/tn", taskName, "/f")
+            : (false, "автозапуск через планировщик заданий доступен только на Windows");
 
     public static bool IsInstalled(string taskName) =>
-        RunSchtasks("/query", "/tn", taskName).Ok;
+        OperatingSystem.IsWindows() && RunSchtasks("/query", "/tn", taskName).Ok;
 
     private static (bool Ok, string Output) RunSchtasks(params string[] arguments)
     {
+        if (!OperatingSystem.IsWindows())
+            return (false, "автозапуск через планировщик заданий доступен только на Windows");
+
         var startInfo = new ProcessStartInfo
         {
             FileName = Path.Combine(Environment.SystemDirectory, "schtasks.exe"),

@@ -3,6 +3,7 @@ using System.IO;
 using System.Net;
 using System.Text.Json;
 using NetZapret.Core;
+using NetZapret.Core.Platform;
 using NetZapret.Proxy;
 using NetZapret.Subscriptions;
 using NetZapret.Zapret;
@@ -175,7 +176,8 @@ public static class SupervisorHost
             apps.Add(crypt);
 
         // Консольная утилита рядом с окном (nz dns, nz doctor).
-        if (Path.Combine(AppPaths.ProgramDirectory, "nz.exe") is var nz && File.Exists(nz))
+        var nzName = OperatingSystem.IsWindows() ? "nz.exe" : "nz";
+        if (Path.Combine(AppPaths.ProgramDirectory, nzName) is var nz && File.Exists(nz))
             apps.Add(nz);
 
         if (extraAllowedApps is not null)
@@ -218,7 +220,7 @@ public static class SupervisorHost
         return (v4, v6);
     }
 
-    private static KillSwitch? EngageKillSwitch(Options options, AppSettings settings, IReadOnlyList<string>? extraAllowedApps = null)
+    private static IDisposable? EngageKillSwitch(Options options, AppSettings settings, IReadOnlyList<string>? extraAllowedApps = null)
     {
         if (!settings.KillSwitchActive)
             return null;
@@ -234,11 +236,35 @@ public static class SupervisorHost
         if (SingBoxExecutable.Find() is not { } singBox)
             return null;
 
+        var allowed = WfpAllowedApps(singBox, extraAllowedApps);
         var (v4, v6) = TunAddresses(settings, options.ProxyConfig);
+
+        if (PlatformServices.Firewall is { IsSupported: true } platformFirewall)
+        {
+            try
+            {
+                var engaged = platformFirewall.EngageKillSwitch(allowed, v4, v6);
+                if (engaged is not null)
+                    Console.WriteLine("Kill switch: трафик мимо туннеля заблокирован платформенным фаерволом, снимется с остановкой движков.");
+                return engaged;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Kill switch не включился ({ex.GetBaseException().Message}) — движки поднимаются без него.");
+                return null;
+            }
+        }
+
+        // Штатный kill switch на Windows работает через Windows Filtering Platform (WFP).
+        if (!OperatingSystem.IsWindows())
+        {
+            Console.WriteLine("Kill switch: платформенный фаервол не зарегистрирован — движки поднимаются без него.");
+            return null;
+        }
 
         try
         {
-            var engaged = KillSwitch.Engage(KillSwitch.Plan(WfpAllowedApps(singBox, extraAllowedApps), v4, v6));
+            var engaged = KillSwitch.Engage(KillSwitch.Plan(allowed, v4, v6));
             Console.WriteLine($"Kill switch: трафик мимо туннеля заблокирован ({engaged.RuleCount} правил WFP), снимется с остановкой движков.");
             return engaged;
         }
@@ -250,22 +276,22 @@ public static class SupervisorHost
     }
 
     /// <summary>
-    /// Управляет фильтрами WFP на порт 53 мимо TUN (<see cref="AppSettings.DnsLeakGuard"/>):
+    /// Управляет фильтрами на порт 53 мимо TUN (<see cref="AppSettings.DnsLeakGuard"/>):
     /// держит их, пока поднимается или работает sing-box, и снимает, если он упал,
     /// чтобы в «Гибриде» и «Десинке» оставшийся десинк не потерял разрешение имён.
     /// </summary>
     private sealed class DnsGuardKeeper : IDisposable
     {
         private readonly object _sync = new();
-        private readonly IReadOnlyList<KillSwitchRule> _rules;
-        private KillSwitch? _active;
+        private readonly Func<(IDisposable? Handle, string? Detail)> _engage;
+        private IDisposable? _active;
         private bool _desired;
         private bool _reconciling;
         private Task? _worker;
         private bool _disposed;
         private string _lastService = "sing-box";
 
-        private DnsGuardKeeper(IReadOnlyList<KillSwitchRule> rules) => _rules = rules;
+        private DnsGuardKeeper(Func<(IDisposable? Handle, string? Detail)> engage) => _engage = engage;
 
         public static DnsGuardKeeper? TryStart(Options options, AppSettings settings, IReadOnlyList<string>? extraAllowedApps = null)
         {
@@ -282,8 +308,30 @@ public static class SupervisorHost
             if (SingBoxExecutable.Find() is not { } singBox)
                 return null;
 
+            var allowed = WfpAllowedApps(singBox, extraAllowedApps);
             var (v4, v6) = TunAddresses(settings, options.ProxyConfig);
-            var keeper = new DnsGuardKeeper(KillSwitch.PlanDns(WfpAllowedApps(singBox, extraAllowedApps), v4, v6));
+
+            if (PlatformServices.Firewall is { IsSupported: true } platformFirewall)
+            {
+                var customKeeper = new DnsGuardKeeper(() =>
+                    (platformFirewall.EngageDnsGuard(allowed, v4, v6), "платформенный фаервол"));
+                customKeeper.EngageInitial();
+                return customKeeper;
+            }
+
+            // Штатная защита от утечки DNS на Windows использует фильтры WFP.
+            if (!OperatingSystem.IsWindows())
+            {
+                Console.WriteLine("Защита DNS: платформенный фаервол не зарегистрирован — движки работают без неё.");
+                return null;
+            }
+
+            var rules = KillSwitch.PlanDns(allowed, v4, v6);
+            var keeper = new DnsGuardKeeper(() =>
+            {
+                var ks = KillSwitch.EngageDns(rules);
+                return (ks, $"{ks.RuleCount} правил WFP");
+            });
             keeper.EngageInitial();
             return keeper;
         }
@@ -312,7 +360,7 @@ public static class SupervisorHost
                 if (!_reconciling)
                 {
                     _reconciling = true;
-                    // Блокирующие WFP RPC выполняются в фоне вне колбэка ProcessSupervisor.SetHealth
+                    // Блокирующие вызовы фаервола выполняются в фоне вне колбэка ProcessSupervisor.SetHealth
                     // и вне блокировки _sync; задачу сохраняем под _sync, чтобы Dispose() дождался её завершения.
                     _worker = Task.Run(ReconcileLoop);
                 }
@@ -321,11 +369,14 @@ public static class SupervisorHost
 
         private void EngageInitial()
         {
-            KillSwitch? engaged;
+            IDisposable? engaged;
             try
             {
-                engaged = KillSwitch.EngageDns(_rules);
-                Console.WriteLine($"Защита DNS: порт 53 мимо туннеля заблокирован ({engaged.RuleCount} правил WFP), снимется с остановкой движков.");
+                var (handle, detail) = _engage();
+                engaged = handle;
+                if (engaged is null)
+                    return;
+                Console.WriteLine($"Защита DNS: порт 53 мимо туннеля заблокирован ({detail}), снимется с остановкой движков.");
             }
             catch (Exception ex)
             {
@@ -354,7 +405,7 @@ public static class SupervisorHost
             while (true)
             {
                 bool want;
-                KillSwitch? toDispose = null;
+                IDisposable? toDispose = null;
                 string serviceName;
 
                 lock (_sync)
@@ -391,16 +442,17 @@ public static class SupervisorHost
                     continue;
                 }
 
-                KillSwitch? engaged = null;
+                IDisposable? engaged = null;
                 try
                 {
-                    engaged = KillSwitch.EngageDns(_rules);
-                    Console.WriteLine("Защита DNS: движок снова работает — блок порта 53 возвращён.");
+                    engaged = _engage().Handle;
+                    if (engaged is not null)
+                        Console.WriteLine("Защита DNS: движок снова работает — блок порта 53 возвращён.");
                 }
                 catch (Exception ex)
                 {
                     Console.Error.WriteLine($"Защита DNS не включилась ({ex.GetBaseException().Message}) — движки работают без неё.");
-                    // Не уходим в бесконечный цикл попыток при отказе WFP до следующего события здоровья.
+                    // Не уходим в бесконечный цикл попыток при отказе фаервола до следующего события здоровья.
                     lock (_sync)
                     {
                         if (_desired)
@@ -421,13 +473,13 @@ public static class SupervisorHost
                 }
 
                 if (discard)
-                    engaged.Dispose();
+                    engaged?.Dispose();
             }
         }
 
         public void Dispose()
         {
-            KillSwitch? toDispose;
+            IDisposable? toDispose;
             Task? worker;
             lock (_sync)
             {
@@ -946,7 +998,8 @@ public static class SupervisorHost
 
         var head = targets.Count == 0 ? "Супервизор не запущен." : "Остановлено.";
 
-        if (!unloadDriver)
+        // Драйвер перехвата WinDivert (служба Monkey) существует только на Windows.
+        if (!unloadDriver || !OperatingSystem.IsWindows())
             return head;
 
         // Драйвер выгружается и без супервизора: WinDivert от прошлого

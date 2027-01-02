@@ -72,11 +72,15 @@ public enum DesyncBypass
 /// </remarks>
 public static class HostsFile
 {
-    public static string DefaultPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.System),
-        "drivers",
-        "etc",
-        "hosts");
+    // На Windows системный файл hosts лежит в System32\drivers\etc\hosts,
+    // на не-Windows (Linux/macOS) — в /etc/hosts.
+    public static string DefaultPath => OperatingSystem.IsWindows()
+        ? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.System),
+            "drivers",
+            "etc",
+            "hosts")
+        : "/etc/hosts";
 
     /// <summary>
     /// Возвращает соответствие «имя — прибитые адреса».
