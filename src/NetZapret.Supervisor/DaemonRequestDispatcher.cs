@@ -190,7 +190,7 @@ public sealed class DaemonRequestDispatcher
     }
 
     /// <summary>Короткий идентификатор ОС и архитектуры для ответа <c>ping</c> (например, <c>linux-x64</c>).</summary>
-    internal static string CurrentPlatform()
+    public static string CurrentPlatform()
     {
         var os = OperatingSystem.IsWindows()
             ? "windows"

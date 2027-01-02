@@ -43,6 +43,9 @@ tools/netzapretd/obj/
 # Переключатель Prod <-> Fork для локальной проверки веток рядом с рабочей установкой.
 !tools/dev/
 
+# Скрипты загрузки движков, предпрогона и systemd-установки под Linux.
+!tools/linux/
+
 # Пост о выпуске в Telegram — наш скрипт, его зовёт workflow telegram-release.
 # 26.09 правило tools/* спрятало его, и workflow ушёл в коммит без скрипта.
 !tools/telegram/

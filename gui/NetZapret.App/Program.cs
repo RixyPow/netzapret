@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using Avalonia;
 using NetZapret.Core;
+using NetZapret.Platform.Linux;
 using NetZapret.Supervisor;
 
 namespace NetZapret.App;
@@ -29,9 +30,30 @@ internal static class Program
         if (headless != HeadlessKind.None)
             return RunHeadless(headless, args);
 
-        InstallRoot.MoveTo();
+        ConfigurePaths();
         SupervisorJournal.Attach();
         return RunAvalonia(args);
+    }
+
+    private static void ConfigurePaths()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            InstallRoot.MoveTo();
+            return;
+        }
+
+        if (InstallRoot.Find(Directory.GetCurrentDirectory(), AppPaths.ProgramDirectory) is { } localRoot)
+        {
+            Directory.SetCurrentDirectory(localRoot);
+            LinuxPaths.Apply(portableRoot: localRoot);
+        }
+        else
+        {
+            LinuxPaths.Apply();
+        }
+
+        LinuxPlatform.Register();
     }
 
     internal static HeadlessKind ClassifyHeadless(IReadOnlyList<string> args)
@@ -61,7 +83,7 @@ internal static class Program
 
     private static int RunHeadless(HeadlessKind kind, string[] args)
     {
-        InstallRoot.MoveTo();
+        ConfigurePaths();
         SupervisorJournal.Attach();
 
         return kind switch

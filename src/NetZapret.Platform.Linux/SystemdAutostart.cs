@@ -344,6 +344,7 @@ public static class LinuxPlatform
 
         Register(
             v => PlatformServices.Firewall = v,
+            v => PlatformServices.DesyncFirewall = v,
             v => PlatformServices.Dns = v,
             v => PlatformServices.Autostart = v,
             firewallOptions,
@@ -355,9 +356,20 @@ public static class LinuxPlatform
         Action<IPlatformDns> setDns,
         Action<IPlatformAutostart> setAutostart,
         NftablesFirewallOptions? firewallOptions = null,
+        INftExecutor? nftExecutor = null) =>
+        Register(setFirewall, _ => { }, setDns, setAutostart, firewallOptions, nftExecutor);
+
+    internal static void Register(
+        Action<IPlatformFirewall> setFirewall,
+        Action<IPlatformDesyncFirewall> setDesyncFirewall,
+        Action<IPlatformDns> setDns,
+        Action<IPlatformAutostart> setAutostart,
+        NftablesFirewallOptions? firewallOptions = null,
         INftExecutor? nftExecutor = null)
     {
-        setFirewall(new NftablesFirewall(nftExecutor, firewallOptions));
+        var firewall = new NftablesFirewall(nftExecutor, firewallOptions);
+        setFirewall(firewall);
+        setDesyncFirewall(firewall);
         setDns(new LinuxDns());
         setAutostart(new SystemdAutostart());
     }

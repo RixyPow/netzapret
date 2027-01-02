@@ -29,6 +29,25 @@ public interface IPlatformFirewall
 }
 
 /// <summary>
+/// Платформенный фаервол перехвата десинка (на Linux — атомарная таблица <c>nftables</c>
+/// для очереди NFQUEUE <c>nfqws2</c>).
+/// </summary>
+public interface IPlatformDesyncFirewall
+{
+    /// <summary>Доступен ли механизм перехвата пакетов (например, системный <c>nft</c>) на текущей ОС.</summary>
+    bool IsSupported { get; }
+
+    /// <summary>Применяет атомарный сценарий фаервола (например, <c>nft -f -</c>).</summary>
+    bool ApplyScript(string script, out string? error);
+
+    /// <summary>Снимает таблицу перехвата десинка (идемпотентно, безопасно при отсутствии таблицы).</summary>
+    void ClearDesync();
+
+    /// <summary>Аварийно снимает все таблицы фаервола NetZapret (десинк, kill-switch, DNS guard).</summary>
+    void ClearAll();
+}
+
+/// <summary>
 /// Обнаружение системных DNS-резолверов текущей ОС (только чтение).
 /// </summary>
 /// <remarks>
@@ -90,6 +109,7 @@ public interface IPlatformAutostart
 public static class PlatformServices
 {
     private static volatile IPlatformFirewall? _firewall;
+    private static volatile IPlatformDesyncFirewall? _desyncFirewall;
     private static volatile IPlatformDns? _dns;
     private static volatile IPlatformProcess? _process;
     private static volatile IPlatformAutostart? _autostart;
@@ -99,6 +119,13 @@ public static class PlatformServices
     {
         get => _firewall;
         set => _firewall = value;
+    }
+
+    /// <summary>Платформенный фаервол перехвата десинка (<c>nftables</c> на Linux); <c>null</c> — не задан.</summary>
+    public static IPlatformDesyncFirewall? DesyncFirewall
+    {
+        get => _desyncFirewall;
+        set => _desyncFirewall = value;
     }
 
     /// <summary>Платформенное чтение системных DNS-резолверов; <c>null</c> — штатное поведение.</summary>

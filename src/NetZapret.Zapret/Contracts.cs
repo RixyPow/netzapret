@@ -104,14 +104,34 @@ public sealed record ZapretPaths
         return full.StartsWith(modsRoot, StringComparison.OrdinalIgnoreCase);
     }
     /// <summary>
-    /// Путь к winws2.exe.
+    /// Путь к исполняемому файлу десинка (<c>exe/winws2.exe</c> на Windows,
+    /// <c>exe/nfqws2</c> или <c>nfqws2</c> на Linux).
     /// </summary>
     /// <remarks>
-    /// Движок лежит в подкаталоге <c>exe</c> рядом с WinDivert.dll (и cygwin1.dll,
-    /// если сборка под Cygwin), а не в корне установки. Рабочим каталогом при запуске всё равно должен
-    /// быть <see cref="Root"/>: пути к спискам в пресетах заданы относительно него.
+    /// На Windows движок лежит в подкаталоге <c>exe</c> рядом с WinDivert.dll (и cygwin1.dll,
+    /// если сборка под Cygwin). Рабочим каталогом при запуске всё равно должен быть <see cref="Root"/>:
+    /// пути к спискам в пресетах заданы относительно него.
     /// </remarks>
-    public string ExecutablePath => Path.Combine(Root, "exe", "winws2.exe");
+    public string ExecutablePath => OperatingSystem.IsLinux()
+        ? Nfqws2ExecutablePath
+        : Path.Combine(Root, "exe", "winws2.exe");
+
+    /// <summary>Путь к Linux-движку <c>nfqws2</c> (<c>exe/nfqws2</c> либо <c>nfqws2</c> в корне Zapret).</summary>
+    public string Nfqws2ExecutablePath
+    {
+        get
+        {
+            var inExe = Path.Combine(Root, "exe", "nfqws2");
+            if (File.Exists(inExe))
+                return inExe;
+
+            var direct = Path.Combine(Root, "nfqws2");
+            if (File.Exists(direct))
+                return direct;
+
+            return inExe;
+        }
+    }
 
     /// <summary>
     /// Папка модулей Lua.

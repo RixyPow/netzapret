@@ -43,7 +43,11 @@ public sealed class SupervisorLock : IDisposable
             if (!string.IsNullOrEmpty(directory))
                 Directory.CreateDirectory(directory);
 
-            var file = new FileStream(target, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+            // На Windows FileShare.Read запрещает второе открытие на запись, разрешая чтение PID;
+            // на Linux .NET ставит эксклюзивный flock(LOCK_EX | LOCK_NB) только при FileShare.None,
+            // тогда как FileShare.ReadWrite открывает файл без flock и позволяет прочитать PID.
+            var share = OperatingSystem.IsWindows() ? FileShare.Read : FileShare.None;
+            var file = new FileStream(target, FileMode.OpenOrCreate, FileAccess.ReadWrite, share);
 
             try
             {
@@ -76,8 +80,10 @@ public sealed class SupervisorLock : IDisposable
 
         try
         {
-            // Открылся на запись — значит, не держит никто: номер внутри от умершего.
-            using var probe = new FileStream(target, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+            // Открылся без отказа — значит, не держит никто: номер внутри от умершего.
+            // На Linux пробуем FileShare.None (flock LOCK_EX | LOCK_NB), на Windows — FileShare.ReadWrite.
+            var probeShare = OperatingSystem.IsWindows() ? FileShare.ReadWrite : FileShare.None;
+            using var probe = new FileStream(target, FileMode.Open, FileAccess.ReadWrite, probeShare);
             return null;
         }
         catch (Exception ex) when (SupervisorState.IsBusy(ex))
@@ -109,13 +115,20 @@ public sealed class SupervisorLock : IDisposable
         return null;
     }
 
+    private static readonly string[] KnownHostProcessNames =
+    [
+        "NetZapret",
+        "NetZapret.App",
+        "netzapretd",
+    ];
+
     /// <summary>
     /// Жив ли процесс и тот ли это exe, что у нас.
     /// </summary>
     /// <remarks>
-    /// Номер процесса Windows отдаёт заново: по старому номеру из файла
-    /// можно снять чужую программу. Имя супервизора то же, что у окна, —
-    /// это и проверяется.
+    /// Номер процесса ОС отдаёт заново: по старому номеру из файла можно снять
+    /// чужую программу. Принимаем либо собственное имя процесса, либо один из
+    /// штатных хостов супервизора NetZapret (окно WPF, окно Avalonia, демон netzapretd).
     /// </remarks>
     public static bool IsOurs(int processId)
     {
@@ -125,10 +138,22 @@ public sealed class SupervisorLock : IDisposable
         try
         {
             using var process = Process.GetProcessById(processId);
-            using var self = Process.GetCurrentProcess();
+            if (process.HasExited)
+                return false;
 
-            return !process.HasExited
-                && string.Equals(process.ProcessName, self.ProcessName, StringComparison.OrdinalIgnoreCase);
+            using var self = Process.GetCurrentProcess();
+            var name = process.ProcessName;
+
+            if (string.Equals(name, self.ProcessName, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            foreach (var known in KnownHostProcessNames)
+            {
+                if (string.Equals(name, known, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+
+            return false;
         }
         catch (Exception)
         {

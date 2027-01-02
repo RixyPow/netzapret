@@ -61,8 +61,23 @@ public static class DaemonProtocol
     /// </summary>
     public const int MaxMessageBytes = 256 * 1024;
 
-    /// <summary>Путь к Unix-сокету по умолчанию (вычисляется динамически от <see cref="AppPaths.RuntimeDirectory"/>).</summary>
-    public static string DefaultSocketPath => AppPaths.RuntimePath("netzapretd.sock");
+    /// <summary>Переменная среды для явного переопределения пути Unix-сокета демона.</summary>
+    public const string SocketEnvVar = "NETZAPRET_SOCKET";
+
+    /// <summary>
+    /// Путь к Unix-сокету по умолчанию: сначала переменная <c>NETZAPRET_SOCKET</c>,
+    /// затем динамический путь <c>netzapretd.sock</c> в <see cref="AppPaths.RuntimeDirectory"/>.
+    /// </summary>
+    public static string DefaultSocketPath
+    {
+        get
+        {
+            var fromEnv = Environment.GetEnvironmentVariable(SocketEnvVar);
+            return !string.IsNullOrWhiteSpace(fromEnv)
+                ? fromEnv.Trim()
+                : AppPaths.RuntimePath("netzapretd.sock");
+        }
+    }
 
     /// <summary>
     /// Единые настройки JSON для клиента и сервера: <c>camelCase</c>, пропуск <c>null</c>

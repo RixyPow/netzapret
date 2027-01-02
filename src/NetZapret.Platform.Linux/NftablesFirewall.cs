@@ -162,9 +162,10 @@ public sealed record NftablesFirewallOptions
 
 /// <summary>
 /// Платформенный фаервол Linux поверх <c>nftables</c>: реализует <see cref="IPlatformFirewall"/>
-/// (атомарные таблицы <c>inet netzapret_killswitch</c> и <c>inet netzapret_dnsguard</c>).
+/// (атомарные таблицы <c>inet netzapret_killswitch</c> и <c>inet netzapret_dnsguard</c>)
+/// и <see cref="IPlatformDesyncFirewall"/> (таблица <c>inet netzapret_desync</c>).
 /// </summary>
-public sealed class NftablesFirewall : IPlatformFirewall
+public sealed class NftablesFirewall : IPlatformFirewall, IPlatformDesyncFirewall
 {
     public const string KillSwitchTable = "netzapret_killswitch";
     public const string DnsGuardTable = "netzapret_dnsguard";
@@ -235,6 +236,50 @@ public sealed class NftablesFirewall : IPlatformFirewall
         }
 
         return new TableLease(_executor, DnsGuardTable);
+    }
+
+    /// <inheritdoc />
+    public bool ApplyScript(string script, out string? error)
+    {
+        ArgumentNullException.ThrowIfNull(script);
+
+        var result = _executor.Execute(script);
+        if (result.Success)
+        {
+            error = null;
+            return true;
+        }
+
+        error = !string.IsNullOrWhiteSpace(result.StandardError)
+            ? result.StandardError
+            : $"код выхода {result.ExitCode}";
+        return false;
+    }
+
+    /// <inheritdoc />
+    public void ClearDesync()
+    {
+        try
+        {
+            _executor.Execute(NftablesDesyncFirewall.BuildTeardownScript());
+        }
+        catch (Exception)
+        {
+            // Очистка при остановке не должна ронять супервизор.
+        }
+    }
+
+    /// <inheritdoc />
+    public void ClearAll()
+    {
+        try
+        {
+            _executor.Execute(BuildEmergencyCleanupScript());
+        }
+        catch (Exception)
+        {
+            // Аварийная очистка при остановке не должна ронять супервизор.
+        }
     }
 
     /// <summary>

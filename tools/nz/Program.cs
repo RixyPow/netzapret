@@ -1,6 +1,8 @@
 using System.Text;
 using NetZapret.Core;
+using NetZapret.Core.Ipc;
 using NetZapret.Core.Rules;
+using NetZapret.Platform.Linux;
 using NetZapret.Supervisor;
 
 // Лёгкий инструмент для разбора неисправностей.
@@ -31,9 +33,26 @@ using NetZapret.Supervisor;
 
 Console.OutputEncoding = new UTF8Encoding(false);
 
-// Корень установки — тем же поиском, что у окна: пути в настройках
-// считаются от него, и nz из build\ иначе читала бы пустые настройки.
-InstallRoot.MoveTo();
+// Корень установки — тем же поиском, что у окна и netzapretd:
+// на Linux поддерживается переносная папка (NETZAPRET_PORTABLE=1 или локальный config/rules.yaml) и FHS.
+if (OperatingSystem.IsLinux())
+{
+    if (InstallRoot.Find(Directory.GetCurrentDirectory(), AppPaths.ProgramDirectory) is { } localRoot)
+    {
+        Directory.SetCurrentDirectory(localRoot);
+        LinuxPaths.Apply(portableRoot: localRoot);
+    }
+    else
+    {
+        LinuxPaths.Apply();
+    }
+
+    LinuxPlatform.Register();
+}
+else
+{
+    InstallRoot.MoveTo();
+}
 
 using var appStop = new CancellationTokenSource();
 int cancelPresses = 0;
@@ -56,6 +75,7 @@ try
     return command switch
     {
         "status" or "состояние" => await StatusAsync(ct),
+        "daemon" or "демон" => await DaemonCommandAsync(args.Skip(1).ToList(), ct),
         "start" or "запуск" => await Engines(EngineVerb.Start, args.Skip(1).ToList(), ct),
         "stop" or "остановка" => await Engines(EngineVerb.Stop, args.Skip(1).ToList(), ct),
         "restart" or "перезапуск" => await Engines(EngineVerb.Restart, args.Skip(1).ToList(), ct),
@@ -124,10 +144,39 @@ async Task<int> StatusAsync(CancellationToken token)
 {
     var state = SupervisorState.Load(SupervisorState.DefaultPath);
     var settings = AppSettings.Load(AppSettings.DefaultPath);
+    var socketPath = DaemonProtocol.DefaultSocketPath;
+    DaemonPingResult? daemonPing = null;
+    DaemonStatusResult? daemonStatus = null;
+
+    if (await DaemonIpcClient.IsListeningAsync(socketPath, token))
+    {
+        try
+        {
+            var client = new DaemonIpcClient(socketPath);
+            daemonPing = await client.PingAsync(TimeSpan.FromSeconds(3), token);
+            if (state is null)
+                daemonStatus = await client.GetStatusAsync(TimeSpan.FromSeconds(3), token);
+        }
+        catch (Exception)
+        {
+        }
+    }
 
     Console.WriteLine($"режим:   {settings.Engines.Describe()}");
     Console.WriteLine($"пресет:  {settings.PresetName ?? "не выбран"}");
     Console.WriteLine($"DNS:     {DnsModes.FormatCompact(settings)}");
+    if (daemonPing is not null)
+        Console.WriteLine($"демон:   netzapretd {daemonPing.Version} (PID {daemonPing.ProcessId}, {daemonPing.Platform})");
+
+    if (state is null && daemonStatus is not null)
+    {
+        Console.WriteLine($"надзор:  {(daemonStatus.SupervisorPid is { } dPid ? $"жив (PID {dPid})" : "не запущен")}");
+        foreach (var svc in daemonStatus.Services)
+            Console.WriteLine($"  {svc.Name,-10} {svc.Health}{(svc.LastError is not null ? " — " + LogSecrets.Scrub(svc.LastError) : string.Empty)}");
+        Console.WriteLine();
+        Console.WriteLine(daemonStatus.Running ? "итог: движки подняты" : "итог: движки остановлены");
+        return daemonStatus.Running ? 0 : 1;
+    }
 
     if (state is null)
     {
@@ -188,11 +237,67 @@ async Task<int> StatusAsync(CancellationToken token)
     return EngineHealth.Running(state) ? 0 : 1;
 }
 
-// Запустить, погасить, перезапустить движки — просьбой к открытому окну.
+// Проверка и управление фоновым демоном netzapretd по Unix Domain Socket.
+async Task<int> DaemonCommandAsync(List<string> subArgs, CancellationToken token)
+{
+    var sub = subArgs.FirstOrDefault()?.ToLowerInvariant() ?? "ping";
+    var socketPath = DaemonProtocol.DefaultSocketPath;
+
+    if (!await DaemonIpcClient.IsListeningAsync(socketPath, token))
+    {
+        Console.Error.WriteLine($"демон netzapretd не отвечает по сокету {socketPath}");
+        return 2;
+    }
+
+    var client = new DaemonIpcClient(socketPath);
+
+    switch (sub)
+    {
+        case "ping":
+        {
+            var ping = await client.PingAsync(cancellationToken: token);
+            Console.WriteLine($"netzapretd {ping.Version} | PID {ping.ProcessId} | {ping.Platform} | протокол v{ping.ProtocolVersion}");
+            Console.WriteLine($"сокет: {client.SocketPath}");
+            return 0;
+        }
+
+        case "status" or "состояние":
+        {
+            var status = await client.GetStatusAsync(cancellationToken: token);
+            Console.WriteLine($"режим:   {status.Mode}");
+            Console.WriteLine($"пресет:  {status.PresetName ?? "не выбран"}");
+            Console.WriteLine($"надзор:  {(status.SupervisorPid is { } pid ? $"PID {pid}" : "остановлен")}");
+            foreach (var svc in status.Services)
+            {
+                var suffix = svc.LastError is not null
+                    ? " — " + LogSecrets.Scrub(svc.LastError)
+                    : svc.Remark is not null
+                        ? " — " + LogSecrets.Scrub(svc.Remark)
+                        : string.Empty;
+                Console.WriteLine($"  {svc.Name,-10} {svc.Health}{suffix}");
+            }
+
+            Console.WriteLine(status.Running ? "итог: движки подняты" : "итог: движки остановлены");
+            return status.Running ? 0 : 1;
+        }
+
+        case "stop" or "shutdown" or "остановка":
+        {
+            var res = await client.ShutdownAsync(cancellationToken: token);
+            Console.WriteLine(LogSecrets.Scrub(res.Message));
+            return res.Ok ? 0 : 1;
+        }
+
+        default:
+            Console.Error.WriteLine($"не знаю подкоманду «{LogSecrets.Scrub(sub)}». Используйте: nz daemon [ping|status|stop]");
+            return 2;
+    }
+}
+
+// Запустить, погасить, перезапустить движки — через netzapretd (Unix-сокет) или просьбой к открытому окну.
 //
-// Прав у nz нет и не будет, а у окна они есть: оно делает то же, что его
-// кнопка, и отвечает её же словами (EngineRequests). Здесь — только оставить
-// просьбу и дождаться: ни сборки конфига, ни запуска процессов.
+// Прав у nz нет и не будет, а у демона/окна они есть: они делают то же, что
+// кнопка интерфейса, и отвечают теми же словами.
 async Task<int> Engines(EngineVerb verb, List<string> options, CancellationToken token)
 {
     bool wait = true;
@@ -207,6 +312,47 @@ async Task<int> Engines(EngineVerb verb, List<string> options, CancellationToken
             Console.Error.WriteLine($"не знаю параметр «{LogSecrets.Scrub(opt)}». Используйте: nz {verb.ToString().ToLowerInvariant()} [--no-wait]");
             return 2;
         }
+    }
+
+    var socketPath = DaemonProtocol.DefaultSocketPath;
+    if (await DaemonIpcClient.IsListeningAsync(socketPath, token))
+    {
+        var client = new DaemonIpcClient(socketPath);
+        Console.WriteLine($"демон netzapretd принял команду ({socketPath})");
+
+        DaemonActionResult res = verb switch
+        {
+            EngineVerb.Start => await client.StartAsync("nz", cancellationToken: token),
+            EngineVerb.Stop => await client.StopAsync("nz", unloadDriver: OperatingSystem.IsLinux(), cancellationToken: token),
+            EngineVerb.Restart => await client.RestartAsync("nz", cancellationToken: token),
+            _ => new DaemonActionResult(false, "Неизвестная команда."),
+        };
+
+        Console.WriteLine(LogSecrets.Scrub(res.Message.Trim()));
+
+        if (!res.Ok)
+            return 1;
+
+        if (!wait)
+            return 0;
+
+        bool daemonUp = verb != EngineVerb.Stop;
+        if (await EngineRequests.WaitAsync(daemonUp, TimeSpan.FromSeconds(daemonUp ? 90 : 20), token))
+        {
+            Console.WriteLine(daemonUp ? "итог: движки подняты" : "итог: движки остановлены");
+            return 0;
+        }
+
+        Console.WriteLine(daemonUp
+            ? "итог: " + LogSecrets.Scrub(EngineHealth.Complaint(SupervisorState.Load(SupervisorState.DefaultPath)))
+            : "итог: надзор ещё жив");
+        return 1;
+    }
+
+    if (OperatingSystem.IsLinux())
+    {
+        Console.Error.WriteLine($"демон netzapretd не запущен (сокет {socketPath}). Запустите его через tools/linux/dev-run.sh или systemctl start netzapret.");
+        return 2;
     }
 
     var asked = await EngineRequests.SendAsync(
@@ -1420,8 +1566,10 @@ int Help()
     Console.WriteLine("nz — разбор неисправностей NetZapret.");
     Console.WriteLine();
     Console.WriteLine("  nz status    что сейчас поднято");
+    Console.WriteLine("  nz daemon [ping|status|stop]");
+    Console.WriteLine("               проверить или остановить фоновый демон netzapretd по Unix-сокету");
     Console.WriteLine("  nz start | stop | restart [--no-wait]");
-    Console.WriteLine("               запустить, погасить, перезапустить движки — просьбой к открытому окну");
+    Console.WriteLine("               запустить, погасить, перезапустить движки — через netzapretd или открытое окно");
     Console.WriteLine("               (оно делает то же, что его кнопки); ждёт, пока движки поднимутся");
     Console.WriteLine("  nz doctor [--net]  те же проверки, что раздел «Диагностика» окна (--net: канал провайдера)");
     Console.WriteLine("  nz where <имя|программа.exe|адрес>");

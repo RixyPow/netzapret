@@ -228,8 +228,12 @@ public static class EngineControl
 
         // Проверяем целостность папки установки и наличие выхода VPN ДО мутации адаптеров Windows
         // и записи временных файлов (отчёты NZ-DA0A32 и NZ-749961).
+        // На Linux при FHS-раскладке базовый rules.yaml может лежать в AppPaths.ConfigPath (/etc/netzapret/rules.yaml).
         var installDir = Path.GetFullPath(".");
-        if (InstallRoot.IsIncomplete(installDir))
+        bool hasRules = !InstallRoot.IsIncomplete(installDir)
+            || File.Exists(AppPaths.ConfigPath("rules.yaml"))
+            || InstallRoot.Is(AppPaths.ProgramDirectory);
+        if (!hasRules)
             return new EngineOutcome(false, InstallRoot.DescribeIncomplete(installDir));
 
         if (TunnelConfig.MissingTunnelExit(settings) is { } missingExit)

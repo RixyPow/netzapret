@@ -5019,7 +5019,7 @@ public sealed class SingBoxConfigCompiler
         {
             rules.Add(new JsonObject
             {
-                ["process_name"] = new JsonArray { NetZapret.Core.DnsCrypt.ProcessName + ".exe" },
+                ["process_name"] = new JsonArray { NetZapret.Core.DnsCrypt.ProcessName + ".exe", NetZapret.Core.DnsCrypt.ProcessName },
                 ["outbound"] = "direct",
             });
         }
@@ -5143,7 +5143,7 @@ public sealed class SingBoxConfigCompiler
         {
             rules.Add(new JsonObject
             {
-                ["process_name"] = new JsonArray { "tg-ws-proxy.exe" },
+                ["process_name"] = new JsonArray { "tg-ws-proxy.exe", "tg-ws-proxy" },
                 ["outbound"] = "direct",
             });
         }

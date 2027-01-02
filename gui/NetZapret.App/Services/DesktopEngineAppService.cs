@@ -1,5 +1,6 @@
 using NetZapret.App.Theme;
 using NetZapret.Core;
+using NetZapret.Core.Ipc;
 using NetZapret.Core.Profiles;
 using NetZapret.Core.Rules;
 using NetZapret.Subscriptions;
@@ -52,14 +53,56 @@ public sealed class DesktopEngineAppService : IEngineAppService
             PendingChangesCount: PendingChangesService.Current.Count);
     }
 
-    public Task<EngineOutcome> StartAsync(CancellationToken cancellationToken = default) =>
-        EngineControl.StartAsync(CallerName, cancellationToken);
+    public async Task<EngineOutcome> StartAsync(CancellationToken cancellationToken = default)
+    {
+        var socketPath = DaemonProtocol.DefaultSocketPath;
+        if (await DaemonIpcClient.IsListeningAsync(socketPath, cancellationToken).ConfigureAwait(false))
+        {
+            var result = await new DaemonIpcClient(socketPath)
+                .StartAsync(CallerName, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+            return new EngineOutcome(result.Ok, result.Message);
+        }
 
-    public Task<string> StopAsync(CancellationToken cancellationToken = default) =>
-        EngineControl.StopAsync(CallerName, cancellationToken, unloadDriver: false);
+        if (OperatingSystem.IsLinux())
+            return new EngineOutcome(false, $"Демон netzapretd не запущен (сокет {socketPath}). Запустите службу или tools/linux/dev-run.sh.");
 
-    public Task<EngineOutcome> RestartAsync(CancellationToken cancellationToken = default) =>
-        EngineControl.RestartAsync(CallerName, cancellationToken);
+        return await EngineControl.StartAsync(CallerName, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<string> StopAsync(CancellationToken cancellationToken = default)
+    {
+        var socketPath = DaemonProtocol.DefaultSocketPath;
+        if (await DaemonIpcClient.IsListeningAsync(socketPath, cancellationToken).ConfigureAwait(false))
+        {
+            var result = await new DaemonIpcClient(socketPath)
+                .StopAsync(CallerName, unloadDriver: OperatingSystem.IsLinux(), cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+            return result.Message;
+        }
+
+        if (OperatingSystem.IsLinux())
+            return $"Демон netzapretd не запущен (сокет {socketPath}).";
+
+        return await EngineControl.StopAsync(CallerName, cancellationToken, unloadDriver: false).ConfigureAwait(false);
+    }
+
+    public async Task<EngineOutcome> RestartAsync(CancellationToken cancellationToken = default)
+    {
+        var socketPath = DaemonProtocol.DefaultSocketPath;
+        if (await DaemonIpcClient.IsListeningAsync(socketPath, cancellationToken).ConfigureAwait(false))
+        {
+            var result = await new DaemonIpcClient(socketPath)
+                .RestartAsync(CallerName, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+            return new EngineOutcome(result.Ok, result.Message);
+        }
+
+        if (OperatingSystem.IsLinux())
+            return new EngineOutcome(false, $"Демон netzapretd не запущен (сокет {socketPath}). Запустите службу или tools/linux/dev-run.sh.");
+
+        return await EngineControl.RestartAsync(CallerName, cancellationToken).ConfigureAwait(false);
+    }
 
     public SubscriptionOverview LoadSubscriptions(AppSettings settings)
     {

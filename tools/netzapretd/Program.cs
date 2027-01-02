@@ -1,9 +1,13 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Net;
 using System.Text;
 using NetZapret.Core;
 using NetZapret.Core.Ipc;
 using NetZapret.Core.Updates;
 using NetZapret.Platform.Linux;
 using NetZapret.Supervisor;
+using NetZapret.Zapret;
 
 // Фоновый демон NetZapret поверх Unix Domain Socket.
 // Единая точка управления движками для CLI и графического интерфейса без привязки к WPF/Win32.
@@ -21,22 +25,27 @@ catch (IOException)
 // с ключами --supervisor / --stop, поэтому netzapretd обслуживает обе роли сам.
 if (args.Contains(SupervisorHost.Switch, StringComparer.Ordinal))
 {
-    ConfigurePaths(portable: args.Contains("--portable", StringComparer.Ordinal));
+    ConfigurePaths(portable: args.Contains("--portable", StringComparer.Ordinal)
+        || IsPortableEnvEnabled());
     SupervisorJournal.Attach();
     return await SupervisorHost.RunAsync(args, SupervisorStop.Listen());
 }
 
 if (args.Contains(SupervisorHost.StopSwitch, StringComparer.Ordinal))
 {
-    ConfigurePaths(portable: args.Contains("--portable", StringComparer.Ordinal));
+    ConfigurePaths(portable: args.Contains("--portable", StringComparer.Ordinal)
+        || IsPortableEnvEnabled());
     SupervisorJournal.Attach();
     var outcome = await SupervisorHost.StopAsync(CancellationToken.None);
     Console.WriteLine(outcome);
     return 0;
 }
 
-bool portable = false;
+bool portable = IsPortableEnvEnabled();
+bool checkLinux = false;
+string? checkPreset = null;
 string? socketPath = null;
+int? socketModeOctal = null;
 
 for (int i = 0; i < args.Length; i++)
 {
@@ -58,6 +67,20 @@ for (int i = 0; i < args.Length; i++)
             portable = true;
             break;
 
+        case "--check-linux":
+            checkLinux = true;
+            break;
+
+        case "--preset":
+            if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
+            {
+                Console.Error.WriteLine("Ключу --preset требуется имя пресета.");
+                return 2;
+            }
+
+            checkPreset = args[++i];
+            break;
+
         case "--socket":
             if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
             {
@@ -66,6 +89,17 @@ for (int i = 0; i < args.Length; i++)
             }
 
             socketPath = args[++i];
+            break;
+
+        case "--socket-mode":
+            if (i + 1 >= args.Length || !TryParseOctalMode(args[i + 1], out int parsedMode))
+            {
+                Console.Error.WriteLine("Ключу --socket-mode требуется восьмеричный режим доступа (например, 0660).");
+                return 2;
+            }
+
+            socketModeOctal = parsedMode;
+            i++;
             break;
 
         default:
@@ -82,6 +116,25 @@ for (int i = 0; i < args.Length; i++)
                 break;
             }
 
+            if (arg.StartsWith("--socket-mode=", StringComparison.Ordinal))
+            {
+                var value = arg["--socket-mode=".Length..];
+                if (!TryParseOctalMode(value, out int eqMode))
+                {
+                    Console.Error.WriteLine("Ключу --socket-mode требуется восьмеричный режим доступа (например, 0660).");
+                    return 2;
+                }
+
+                socketModeOctal = eqMode;
+                break;
+            }
+
+            if (arg.StartsWith("--preset=", StringComparison.Ordinal))
+            {
+                checkPreset = arg["--preset=".Length..].Trim();
+                break;
+            }
+
             Console.Error.WriteLine($"Неизвестный аргумент: {arg}");
             Console.Error.WriteLine("Запустите «netzapretd --help» для списка доступных ключей.");
             return 2;
@@ -90,10 +143,13 @@ for (int i = 0; i < args.Length; i++)
 
 ConfigurePaths(portable);
 
+if (checkLinux)
+    return await RunLinuxSelfCheckAsync(checkPreset);
+
 var lifetime = new DaemonLifetime();
 SupervisorJournal.Attach();
 EngineHostHooks.IsHostExiting = () => lifetime.IsExiting;
-EngineHostHooks.SupervisorExecutablePath = static () => Environment.ProcessPath;
+EngineHostHooks.SupervisorExecutablePath = ResolveSupervisorExecutablePath;
 
 // SupervisorStop.Listen() перехватывает SIGTERM/SIGINT на Linux и именованное событие на Windows;
 // связываем его с локальным токеном, чтобы одинаково реагировать и на Ctrl+C, и на команду IPC shutdown.
@@ -112,7 +168,7 @@ void RequestShutdown(string reason)
 
 ConsoleCancelEventHandler onCancelKey = (_, e) =>
 {
-    // Первое нажатие Ctrl+C инициирует мягкий выход с очисткой сокета, второе — немедленный.
+    // Первое нажатие Ctrl+C инициирует мягкий выход с очисткой сокета и движков, второе — немедленный.
     if (lifetime.TryClaimFirstCancelKey())
     {
         e.Cancel = true;
@@ -135,6 +191,7 @@ try
         onLog: message => SupervisorJournal.Write("демон", message));
 
     await server.StartAsync(daemonCts.Token);
+    ApplyLinuxSocketPermissions(server.SocketPath, socketModeOctal ?? 0x1B0 /* 0660 */);
 
     SupervisorJournal.Write("демон", $"запущен (PID {Environment.ProcessId}), сокет: {server.SocketPath}");
     Console.WriteLine($"netzapretd {UpdateCheck.Current} слушает {server.SocketPath}");
@@ -145,6 +202,21 @@ try
     }
     catch (OperationCanceledException)
     {
+    }
+
+    // При штатной остановке демона гасим поднятый супервизор и снимаем таблицы nftables,
+    // чтобы Ctrl+C или systemctl stop не оставляли осиротевших движков и правил фаервола.
+    if (SupervisorHost.IsRunning() || OperatingSystem.IsLinux())
+    {
+        try
+        {
+            var stopped = await SupervisorHost.StopAsync(CancellationToken.None, unloadDriver: true);
+            SupervisorJournal.Write("демон", "остановка движков при выходе: " + stopped);
+        }
+        catch (Exception ex)
+        {
+            SupervisorJournal.Write("демон", "ошибка остановки движков при выходе: " + LogSecrets.Scrub(ex.GetBaseException().Message));
+        }
     }
 
     SupervisorJournal.Write("демон", "завершил работу");
@@ -163,6 +235,76 @@ finally
     Console.CancelKeyPress -= onCancelKey;
 }
 
+static string? ResolveSupervisorExecutablePath()
+{
+    var current = Environment.ProcessPath;
+    if (!string.IsNullOrWhiteSpace(current))
+    {
+        var name = Path.GetFileNameWithoutExtension(current);
+        if (!string.Equals(name, "dotnet", StringComparison.OrdinalIgnoreCase))
+            return current;
+    }
+
+    // Если демон запустили через «dotnet netzapretd.dll», дочерний --supervisor
+    // обязан стартовать нативный apphost netzapretd рядом с dll, а не «dotnet --supervisor».
+    var apphostName = OperatingSystem.IsWindows() ? "netzapretd.exe" : "netzapretd";
+    var candidate = Path.Combine(AppContext.BaseDirectory, apphostName);
+    return File.Exists(candidate) ? candidate : current;
+}
+
+static bool IsPortableEnvEnabled()
+{
+    var raw = Environment.GetEnvironmentVariable(LinuxPaths.PortableEnvVar);
+    return !string.IsNullOrWhiteSpace(raw)
+        && raw.Trim().ToLowerInvariant() is "1" or "true" or "yes" or "on";
+}
+
+static bool TryParseOctalMode(string? text, out int mode)
+{
+    mode = 0;
+    if (string.IsNullOrWhiteSpace(text))
+        return false;
+
+    var trimmed = text.Trim();
+    if (trimmed.Length is 0 or > 4)
+        return false;
+
+    foreach (char c in trimmed)
+    {
+        if (c is < '0' or > '7')
+            return false;
+    }
+
+    try
+    {
+        int parsed = Convert.ToInt32(trimmed, 8);
+        if (parsed is < 0 or > 0x1FF)
+            return false;
+
+        mode = parsed;
+        return true;
+    }
+    catch (Exception)
+    {
+        return false;
+    }
+}
+
+static void ApplyLinuxSocketPermissions(string socketPath, int modeOctal)
+{
+    if (!OperatingSystem.IsLinux())
+        return;
+
+    try
+    {
+        File.SetUnixFileMode(socketPath, (UnixFileMode)modeOctal);
+    }
+    catch (Exception ex)
+    {
+        SupervisorJournal.Write("демон", $"не удалось выставить права 0{Convert.ToString(modeOctal, 8)} на сокет: {ex.GetBaseException().Message}");
+    }
+}
+
 static void ConfigurePaths(bool portable)
 {
     // На Windows и при явном --portable используем переносную раскладку относительно корня установки.
@@ -170,7 +312,15 @@ static void ConfigurePaths(bool portable)
     {
         InstallRoot.MoveTo();
         if (OperatingSystem.IsLinux())
+        {
+            var root = Directory.GetCurrentDirectory();
+            // Пробрасываем переносной режим и корень в дочерний процесс --supervisor.
+            Environment.SetEnvironmentVariable(LinuxPaths.PortableEnvVar, "1");
+            Environment.SetEnvironmentVariable(LinuxPaths.ProgramDirEnvVar, root);
+            LinuxPaths.Apply(portableRoot: root);
             LinuxPlatform.Register();
+        }
+
         return;
     }
 
@@ -179,6 +329,8 @@ static void ConfigurePaths(bool portable)
     if (InstallRoot.Find(Directory.GetCurrentDirectory(), AppPaths.ProgramDirectory) is { } localRoot)
     {
         Directory.SetCurrentDirectory(localRoot);
+        Environment.SetEnvironmentVariable(LinuxPaths.PortableEnvVar, "1");
+        Environment.SetEnvironmentVariable(LinuxPaths.ProgramDirEnvVar, localRoot);
         LinuxPaths.Apply(portableRoot: localRoot);
     }
     else
@@ -189,20 +341,266 @@ static void ConfigurePaths(bool portable)
     LinuxPlatform.Register();
 }
 
+static async Task<int> RunLinuxSelfCheckAsync(string? presetName)
+{
+    int issues = 0;
+
+    Console.WriteLine($"NetZapret Linux self-check (v{UpdateCheck.Current}, {DaemonRequestDispatcher.CurrentPlatform()})");
+    Console.WriteLine($"  ProgramDirectory : {AppPaths.ProgramDirectory}");
+    Console.WriteLine($"  ConfigDirectory  : {AppPaths.ConfigPath()}");
+    Console.WriteLine($"  RuntimeDirectory : {AppPaths.RuntimePath()}");
+    Console.WriteLine($"  LogsDirectory    : {AppPaths.LogPath()}");
+    Console.WriteLine($"  Socket           : {DaemonProtocol.DefaultSocketPath}");
+    Console.WriteLine();
+
+    // 1. Проверка движков
+    var singBox = SingBoxExecutable.Find();
+    var zapret = ZapretPaths.Discover();
+    var nfqws2 = zapret?.Nfqws2ExecutablePath;
+    var dnsCrypt = DnsCrypt.Executable();
+    var tgProxy = TgWsProxy.Executable();
+
+    PrintBinaryCheck("sing-box", singBox, required: true, ref issues);
+    PrintBinaryCheck("nfqws2", nfqws2, required: true, ref issues);
+    PrintBinaryCheck("dnscrypt-proxy", dnsCrypt, required: false, ref issues);
+    PrintBinaryCheck("tg-ws-proxy", tgProxy, required: false, ref issues);
+
+    var nftExe = ResolveNftBinary();
+    Console.WriteLine($"  {(nftExe is not null ? "[OK]  " : "[FAIL]")} nft            : {nftExe ?? "не найден (установите пакет nftables)"}");
+    if (nftExe is null && OperatingSystem.IsLinux())
+        issues++;
+
+    Console.WriteLine();
+
+    // 2. Перевод пресета в аргументы nfqws2 + генерация 3 таблиц nftables
+    var settings = AppSettings.Load(AppSettings.DefaultPath);
+    var wantedPreset = string.IsNullOrWhiteSpace(presetName)
+        ? (settings.PresetName ?? AppSettings.DefaultPresetName)
+        : presetName;
+    var presetPath = ZapretPaths.FindPreset(wantedPreset);
+
+    if (presetPath is null)
+    {
+        Console.WriteLine($"  [FAIL] Пресет «{wantedPreset}» не найден в {ZapretPaths.PresetDirectory}");
+        issues++;
+    }
+    else
+    {
+        var preset = new PresetReader().Load(presetPath);
+        var host = new Nfqws2DesktopHost
+        {
+            ZapretRoot = zapret?.Root,
+            Executable = nfqws2,
+        };
+
+        var launch = Nfqws2CommandLine.Build(preset, host, gameFilter: settings.GameFilter, zapretRoot: zapret?.Root);
+        Console.WriteLine($"  [OK]   Пресет «{preset.Name}» переведён для nfqws2: {launch.Arguments.Count} аргументов, "
+            + $"TCP-out={launch.Capture.TcpOut.Count}, UDP-out={launch.Capture.UdpOut.Count}, "
+            + $"бюджет={launch.Capture.Budget.TcpOut}/{launch.Capture.Budget.UdpOut}");
+
+        foreach (var note in launch.Capture.Dropped)
+            Console.WriteLine($"         [info] {note}");
+
+        // 3. Проверка синтаксиса всех трёх таблиц nftables через `nft -c -f -` (без изменения ядра!)
+        var desyncScript = NftablesDesyncFirewall.BuildApplyScript(
+            launch.Capture,
+            new FirewallExclusions { FakeRange = "198.18.0.0/15" },
+            host.QueueNumber,
+            host.DesyncMark);
+        var killSwitchScript = NftablesFirewall.BuildKillSwitchScript(
+            ["sing-box", "netzapretd"],
+            IPAddress.Parse("172.19.0.1"),
+            IPAddress.Parse("fdfe:dcba:9876::1"));
+        var dnsGuardScript = NftablesFirewall.BuildDnsGuardScript(
+            ["sing-box", "netzapretd"],
+            IPAddress.Parse("172.19.0.1"),
+            null);
+
+        if (OperatingSystem.IsLinux() && nftExe is not null)
+        {
+            CheckNftScript(nftExe, "inet netzapret_desync", desyncScript, ref issues);
+            CheckNftScript(nftExe, "inet netzapret_killswitch", killSwitchScript, ref issues);
+            CheckNftScript(nftExe, "inet netzapret_dnsguard", dnsGuardScript, ref issues);
+        }
+        else
+        {
+            Console.WriteLine($"  [SKIP] Проверка nft -c пропущена (ОС: {DaemonRequestDispatcher.CurrentPlatform()})");
+        }
+
+        // 4. Прогон nfqws2 --dry-run, если движок и корень Zapret на месте
+        if (OperatingSystem.IsLinux() && zapret is not null && !string.IsNullOrWhiteSpace(nfqws2) && File.Exists(nfqws2))
+        {
+            var dryArgs = Nfqws2CommandLine.DryRun(launch.Arguments);
+            var (ok, detail) = await RunDryCheckAsync(nfqws2, dryArgs, zapret.Root);
+            Console.WriteLine($"  {(ok ? "[OK]  " : "[FAIL]")} nfqws2 --dry-run ({preset.Name}): {detail}");
+            if (!ok)
+                issues++;
+        }
+    }
+
+    // 5. Проверка версии sing-box, если движок на месте
+    if (OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(singBox) && File.Exists(singBox))
+    {
+        var (ok, detail) = await RunDryCheckAsync(singBox, ["version"], AppPaths.ProgramDirectory);
+        Console.WriteLine($"  {(ok ? "[OK]  " : "[FAIL]")} sing-box version: {detail}");
+        if (!ok)
+            issues++;
+    }
+
+    Console.WriteLine();
+    Console.WriteLine(issues == 0
+        ? "Итог: все Linux-проверки пройдены."
+        : $"Итог: найдено проблем — {issues}.");
+
+    return issues == 0 ? 0 : 1;
+}
+
+static void PrintBinaryCheck(string label, string? path, bool required, ref int issues)
+{
+    bool exists = !string.IsNullOrWhiteSpace(path) && File.Exists(path);
+    var tag = exists ? "[OK]  " : (required ? "[FAIL]" : "[WARN]");
+    Console.WriteLine($"  {tag} {label,-14} : {(exists ? path : "не найден" + (path is not null ? $" ({path})" : string.Empty))}");
+    if (!exists && required && OperatingSystem.IsLinux())
+        issues++;
+}
+
+static string? ResolveNftBinary()
+{
+    foreach (var candidate in new[] { "/usr/sbin/nft", "/sbin/nft", "/usr/bin/nft", "/bin/nft" })
+    {
+        if (File.Exists(candidate))
+            return candidate;
+    }
+
+    return null;
+}
+
+static void CheckNftScript(string nftExe, string label, string script, ref int issues)
+{
+    var psi = new ProcessStartInfo
+    {
+        FileName = nftExe,
+        RedirectStandardInput = true,
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        UseShellExecute = false,
+        CreateNoWindow = true,
+        StandardInputEncoding = new UTF8Encoding(false),
+        StandardOutputEncoding = Encoding.UTF8,
+        StandardErrorEncoding = Encoding.UTF8,
+    };
+    psi.ArgumentList.Add("-c");
+    psi.ArgumentList.Add("-f");
+    psi.ArgumentList.Add("-");
+
+    try
+    {
+        using var proc = Process.Start(psi);
+        if (proc is null)
+        {
+            Console.WriteLine($"  [FAIL] nft -c ({label}): не удалось запустить {nftExe}");
+            issues++;
+            return;
+        }
+
+        var outTask = proc.StandardOutput.ReadToEndAsync();
+        var errTask = proc.StandardError.ReadToEndAsync();
+        proc.StandardInput.Write(script);
+        proc.StandardInput.Flush();
+        proc.StandardInput.Close();
+
+        if (!proc.WaitForExit(10_000))
+        {
+            try { proc.Kill(entireProcessTree: true); } catch { }
+            Console.WriteLine($"  [FAIL] nft -c ({label}): таймаут 10 с");
+            issues++;
+            return;
+        }
+
+        Task.WaitAll([outTask, errTask], 2_000);
+        var err = errTask.IsCompletedSuccessfully ? errTask.Result.Trim() : string.Empty;
+
+        if (proc.ExitCode == 0)
+        {
+            Console.WriteLine($"  [OK]   nft -c ({label}): синтаксис принят ядром");
+        }
+        else if (err.Contains("Operation not permitted", StringComparison.OrdinalIgnoreCase)
+            || err.Contains("Permission denied", StringComparison.OrdinalIgnoreCase))
+        {
+            Console.WriteLine($"  [WARN] nft -c ({label}): требуются права CAP_NET_ADMIN (запустите с sudo для полной проверки ядром)");
+        }
+        else
+        {
+            Console.WriteLine($"  [FAIL] nft -c ({label}): {err}");
+            issues++;
+        }
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"  [FAIL] nft -c ({label}): {ex.GetBaseException().Message}");
+        issues++;
+    }
+}
+
+static async Task<(bool Ok, string Detail)> RunDryCheckAsync(string executable, IReadOnlyList<string> arguments, string workingDirectory)
+{
+    var psi = new ProcessStartInfo
+    {
+        FileName = executable,
+        WorkingDirectory = Directory.Exists(workingDirectory) ? workingDirectory : Directory.GetCurrentDirectory(),
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        UseShellExecute = false,
+        CreateNoWindow = true,
+        StandardOutputEncoding = Encoding.UTF8,
+        StandardErrorEncoding = Encoding.UTF8,
+    };
+
+    foreach (var arg in arguments)
+        psi.ArgumentList.Add(arg);
+
+    try
+    {
+        using var proc = Process.Start(psi);
+        if (proc is null)
+            return (false, "процесс не запустился");
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var outTask = proc.StandardOutput.ReadToEndAsync(cts.Token);
+        var errTask = proc.StandardError.ReadToEndAsync(cts.Token);
+        await proc.WaitForExitAsync(cts.Token);
+        var stdout = (await outTask).Trim();
+        var stderr = (await errTask).Trim();
+
+        var firstLine = (stdout.Length > 0 ? stdout : stderr)
+            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            .FirstOrDefault() ?? $"код {proc.ExitCode}";
+
+        return (proc.ExitCode == 0, firstLine);
+    }
+    catch (Exception ex)
+    {
+        return (false, ex.GetBaseException().Message);
+    }
+}
+
 static void PrintHelp()
 {
     Console.WriteLine($"netzapretd {UpdateCheck.Current} — фоновый демон управления движками NetZapret");
     Console.WriteLine();
     Console.WriteLine("Использование:");
-    Console.WriteLine("  netzapretd [--socket <путь>] [--portable]");
+    Console.WriteLine("  netzapretd [--socket <путь>] [--socket-mode <0660>] [--portable]");
+    Console.WriteLine("  netzapretd --check-linux [--preset <имя>] [--portable]");
     Console.WriteLine("  netzapretd --version");
     Console.WriteLine("  netzapretd --help");
     Console.WriteLine();
     Console.WriteLine("Ключи:");
-    Console.WriteLine("  --socket <путь>  Путь к Unix Domain Socket (по умолчанию runtime/netzapretd.sock).");
-    Console.WriteLine("  --portable       Использовать переносную раскладку каталогов (config/, runtime/, logs/).");
-    Console.WriteLine("  --version, -v    Вывести версию демона и завершить работу.");
-    Console.WriteLine("  --help, -h       Показать эту справку.");
+    Console.WriteLine("  --socket <путь>       Путь к Unix Domain Socket (по умолчанию runtime/netzapretd.sock).");
+    Console.WriteLine("  --socket-mode <mode>  Восьмеричные права сокета на Linux (по умолчанию 0660).");
+    Console.WriteLine("  --portable            Переносная раскладка каталогов (config/, runtime/, logs/).");
+    Console.WriteLine("  --check-linux         Проверить движки, пресет (nfqws2 --dry-run) и таблицы nft -c без правок системы.");
+    Console.WriteLine("  --version, -v         Вывести версию демона и завершить работу.");
+    Console.WriteLine("  --help, -h            Показать эту справку.");
 }
 
 /// <summary>Потокобезопасное состояние жизненного цикла хоста без захвата ref-переменных в замыканиях.</summary>

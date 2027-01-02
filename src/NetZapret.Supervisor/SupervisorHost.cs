@@ -998,6 +998,17 @@ public static class SupervisorHost
 
         var head = targets.Count == 0 ? "Супервизор не запущен." : "Остановлено.";
 
+        // На Linux гарантированно снимаем таблицы nftables при остановке, даже если
+        // прежний супервизор был снят аварийно и не успел выполнить OnStopped().
+        if (OperatingSystem.IsLinux())
+        {
+            if (unloadDriver)
+                PlatformServices.DesyncFirewall?.ClearAll();
+            else
+                PlatformServices.DesyncFirewall?.ClearDesync();
+            return head;
+        }
+
         // Драйвер перехвата WinDivert (служба Monkey) существует только на Windows.
         if (!unloadDriver || !OperatingSystem.IsWindows())
             return head;
@@ -1530,9 +1541,57 @@ public static class SupervisorHost
         // папку — у нас её нет, и без неё winws2 не поднимается (08.10).
         WinwsCommandLine.PrepareWritable(arguments, paths.Root);
 
+        if (OperatingSystem.IsLinux())
+        {
+            AddLinuxNfqws2(services, paths, preset.Name, arguments, servers, fakeRange, udpOff, lans);
+            return;
+        }
+
         services.Add(new WinwsService(paths.ExecutablePath, arguments, paths.Root)
         {
             OutputLogPath = AppPaths.RuntimePath("winws2.log"),
+        });
+    }
+
+    private static void AddLinuxNfqws2(
+        List<SupervisedService> services,
+        ZapretPaths paths,
+        string presetName,
+        IReadOnlyList<string> winwsArguments,
+        IReadOnlyList<IPAddress> servers,
+        string? fakeRange,
+        IReadOnlyList<string> udpOff,
+        IReadOnlyList<string> lans)
+    {
+        var host = new Nfqws2DesktopHost
+        {
+            ZapretRoot = paths.Root,
+            Executable = paths.Nfqws2ExecutablePath,
+        };
+
+        var launch = Nfqws2CommandLine.Build(winwsArguments, host);
+        var exclusions = new FirewallExclusions
+        {
+            Servers = servers,
+            FakeRange = fakeRange,
+            UdpOff = udpOff,
+            Lans = lans,
+        };
+
+        foreach (var dropped in launch.Capture.Dropped)
+            Console.WriteLine($"nfqws2 ({presetName}): {dropped}");
+
+        if (launch.Capture.BeyondBudget.Count > 0)
+        {
+            Console.WriteLine($"nfqws2: секции с окном шире бюджета nftables ({Nfqws2CommandLine.BudgetCeiling}): "
+                + string.Join(", ", launch.Capture.BeyondBudget));
+        }
+
+        Console.WriteLine($"Десинк Linux (nfqws2 + nftables): очередь {host.QueueNumber}, метка {Nfqws2CommandLine.Mark(host.DesyncMark)}, аргументов {launch.Arguments.Count}");
+
+        services.Add(new Nfqws2Service(paths.Nfqws2ExecutablePath, launch, paths.Root, exclusions, host)
+        {
+            OutputLogPath = AppPaths.RuntimePath("nfqws2.log"),
         });
     }
 
@@ -1593,6 +1652,12 @@ public static class SupervisorHost
             + $", TCP-адресов — {tcpTargets.Addresses.Count}, порты — {string.Join(",", tcpTargets.Ports)}.");
 
         WinwsCommandLine.WriteArgsSnapshot("Серверы VPN (только туннель)", line, tcpTargets.Addresses);
+
+        if (OperatingSystem.IsLinux())
+        {
+            AddLinuxNfqws2(services, paths, "Серверы VPN (только туннель)", line, [], null, [], []);
+            return;
+        }
 
         services.Add(new WinwsService(paths.ExecutablePath, line, paths.Root)
         {

@@ -137,7 +137,7 @@ public sealed class TunnelServerDesyncTests : IDisposable
         Assert.Equal(["198.51.100.10", "2001:db8::1"], ips);
 
         var apps = File.ReadAllLines(writtenApp);
-        Assert.Equal(["sing-box.exe"], apps);
+        Assert.Equal([OperatingSystem.IsWindows() ? "sing-box.exe" : "sing-box"], apps);
     }
 
     [Fact]

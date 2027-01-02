@@ -81,3 +81,19 @@ jobs:
 
       - name: Прогнать headless-тесты Avalonia (Linux)
         run: dotnet test gui/NetZapret.App.sln --no-build --configuration Release --verbosity normal
+
+      - name: Проверить синтаксис Linux-скриптов и живой обмен netzapretd <-> nz
+        run: |
+          for f in tools/linux/*.sh; do bash -n "$f"; done
+          SOCK="/tmp/nz-ci-$$.sock"
+          NETZAPRET_PORTABLE=1 NETZAPRET_PROGRAM_DIR="$PWD" \
+            tools/netzapretd/bin/Release/net10.0/netzapretd --portable --socket "$SOCK" --socket-mode 0600 &
+          DPID=$!
+          for _ in $(seq 1 40); do [ -S "$SOCK" ] && break; sleep 0.15; done
+          test -S "$SOCK"
+          NETZAPRET_PORTABLE=1 NETZAPRET_PROGRAM_DIR="$PWD" NETZAPRET_SOCKET="$SOCK" \
+            tools/nz/bin/Release/net10.0/nz daemon ping
+          NETZAPRET_PORTABLE=1 NETZAPRET_PROGRAM_DIR="$PWD" NETZAPRET_SOCKET="$SOCK" \
+            tools/nz/bin/Release/net10.0/nz daemon stop
+          wait "$DPID"
+          test ! -e "$SOCK"

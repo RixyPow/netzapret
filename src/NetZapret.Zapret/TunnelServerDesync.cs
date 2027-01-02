@@ -138,7 +138,8 @@ public static class TunnelServerDesync
                 ? string.Join(Environment.NewLine, lines) + Environment.NewLine
                 : "# empty" + Environment.NewLine);
 
-        AtomicFile.WriteAllText(appTarget, "sing-box.exe" + Environment.NewLine);
+        var singBoxProcess = OperatingSystem.IsWindows() ? "sing-box.exe" : "sing-box";
+        AtomicFile.WriteAllText(appTarget, singBoxProcess + Environment.NewLine);
 
         return (ipTarget, appTarget);
     }
